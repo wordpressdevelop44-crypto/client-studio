@@ -1,5 +1,6 @@
 # Full test on a Mac, like Jeff's computer. Runs only when started by hand:
 # GitHub > Actions > "Mac test" > Run workflow. About 10-15 minutes (macOS minutes cost more).
+# Uses the real installer ("Install Client Studio.command --yes"), then the launcher, then renders a sample Short.
 name: Mac test
 on:
   workflow_dispatch:
@@ -10,32 +11,40 @@ permissions:
 jobs:
   mac:
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: engine/package-lock.json
-      - run: pip install pillow==12.3.0 edge-tts==7.4.1
-      - name: Install video engine
-        working-directory: engine
-        run: npm ci
+      - name: Installer (uv, Python, Node.js, engine packages, render browser)
+        run: ./"Install Client Studio.command" --yes
+      - name: Installer again (should skip everything)
+        run: ./"Install Client Studio.command" --yes | tee second-run.txt && ! grep -q "Step " second-run.txt
+      - name: Launcher starts the dashboard and all setup checks pass (except the AI agent)
+        run: |
+          ./"Start Client Studio.command" > launcher.txt 2>&1 &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:3838/api/setup -o setup.json && break; sleep 1; done
+          cat setup.json
+          .venv/bin/python - <<'PY'
+          import json, sys
+          checks = json.load(open("setup.json"))["checks"]
+          bad = [c for c in checks if not c["ok"] and c["id"] != "agent" and c["level"] == "bad"]
+          for c in checks:
+              print(f"{c['level']:4} {c['label']}: {c['value']}")
+          sys.exit(1 if bad else 0)
+          PY
+          pkill -f "server.py" || true
       - name: Server tests (sample data)
-        run: python3 tests/test_server.py
-      - name: Mac launcher is executable
-        run: test -x "Start Client Studio.command" && bash -n "Start Client Studio.command"
+        run: PATH="$HOME/.client-studio/node/bin:$PATH" .venv/bin/python tests/test_server.py
+      - name: Update mechanism tests
+        run: .venv/bin/python tests/test_update.py
       - name: Render a sample Short (voice, render, QC, posting pack)
-        run: python3 tests/render_smoke.py --keep sample-output
+        run: PATH="$HOME/.client-studio/node/bin:$PATH" .venv/bin/python tests/render_smoke.py --keep sample-output
       - name: Keep the sample video
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: mac-sample-video
-          path: sample-output/
+          path: |
+            sample-output/
+            launcher.txt
           retention-days: 7
           if-no-files-found: ignore

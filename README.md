@@ -5,7 +5,10 @@ Hanya berjalan di komputer ini (`127.0.0.1:3838`), tidak terbuka ke internet, da
 
 ## Menyalakan
 - **Windows:** klik dua kali **`Mulai Client Studio.bat`**. Jendela hitam = servernya; tutup untuk mematikan.
-- **Mac:** klik dua kali **`Start Client Studio.command`** (pertama kali: klik kanan → Open).
+- **Mac:** pertama kali, klik dua kali **`Install Client Studio.command`** (klik kanan → Open). Pemasang bertanya dulu sebelum
+  setiap unduhan, dan hanya memasang di folder pengguna (tanpa password admin). Setelah itu, klik dua kali **`Start Client Studio.command`**.
+
+Ada masalah? Buka **Setup & help** di dashboard: daftar cek kesiapan, tombol pembaruan, dan tombol untuk menyimpan file diagnostik.
 
 Browser terbuka di http://127.0.0.1:3838.
 

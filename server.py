@@ -13,6 +13,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
 import agents
+import maintenance
 
 HOST = "127.0.0.1"                                   # never anything else: local only
 PORT = int(os.environ.get("CLIENT_STUDIO_PORT") or 3838)   # tests run a second copy on another port
@@ -1249,6 +1250,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(d) if d else self.fail("Post not found", 404)
         if parts == ["api", "ready"]:
             return self.send_json({"items": ready_items()})
+        if parts == ["api", "setup"]:
+            checks = maintenance.setup_checks(ENGINE, WORK, agents.detect(agent_id()))
+            return self.send_json({"checks": checks, "update": maintenance.update_status(STUDIO),
+                                   "system": {"os": platform_name(), "studio": maintenance.short_path(STUDIO),
+                                              "work": maintenance.short_path(WORK)}})
+        if parts == ["api", "update"]:
+            return self.send_json(maintenance.update_status(STUDIO, fetch=True))
+        if parts == ["api", "diagnostics.zip"]:
+            checks = maintenance.setup_checks(ENGINE, WORK, agents.detect(agent_id()))
+            data = maintenance.diagnostics_zip(STUDIO, ENGINE, WORK, LOGS, checks, [agents.detect(a) for a in agents.AGENTS],
+                                               get_settings(), job_info())
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="client-studio-diagnostics-{time.strftime("%Y%m%d-%H%M")}.zip"')
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if parts == ["api", "agents"]:
             fresh = "fresh=1" in (urllib.parse.urlparse(self.path).query or "")
             found = {}
@@ -1388,6 +1408,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(str(e))
             return self.fail("Not found", 404)
 
+        if parts == ["api", "update"]:
+            if busy():
+                return self.fail("Wait until the current job has finished.", 409)
+            try:
+                res = maintenance.install_update(STUDIO, ENGINE)
+            except ValueError as e:
+                return self.fail(str(e))
+            return self.send_json({"ok": True, **res})
         if parts == ["api", "agents", "test"]:
             aid = self.json_body().get("agent")
             if aid not in agents.AGENTS:
@@ -1493,6 +1521,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True})
 
         return self.fail("Not found", 404)
+
+
+def platform_name():
+    import platform
+    return {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, sys.platform) + " " + platform.release()
 
 
 def main():

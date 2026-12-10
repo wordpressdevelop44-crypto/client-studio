@@ -394,9 +394,10 @@ function parseRoute() {
   if (a === "shorts") return b ? { page: "short", slug: decodeURIComponent(b) } : { page: "shorts" };
   if (a === "ready") return { page: "ready" };
   if (a === "settings") return { page: "settings" };
+  if (a === "setup") return { page: "setup" };
   if (a === "posts") return b ? { page: "post", slug: decodeURIComponent(b) } : { page: "posts" };
   if (a === "soon") return { page: "soon", key: b };
-  const RESERVED = ["overview", "plan", "shorts", "posts", "ready", "soon", "settings"];
+  const RESERVED = ["overview", "plan", "shorts", "posts", "ready", "soon", "settings", "setup"];
   if (/^[a-z0-9]+(-[a-z0-9]+)+$/.test(a) && !RESERVED.includes(a)) { location.replace("#/shorts/" + a); return { page: "short", slug: a }; }   // old links
   return { page: "overview" };
 }
@@ -434,6 +435,7 @@ async function refresh(force = false) {
   if (route.page === "short") return refreshShort(data, force);
   if (route.page === "post") return refreshPost(data, force);
   if (route.page === "settings") { if (force && !renderSettings.dirty) { pageSig = "settings"; renderSettings(); } return; }
+  if (route.page === "setup") { if (force) loadSetup(); return; }
   const job = route.page === "plan" ? (plan.job || data.job) : data.job;
   const sig = JSON.stringify([route, planFilter, videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, readyFilter, plan.items, plan.suggestions,
     job && [job.id, job.running, job.ok, route.page === "plan" ? (job.log || []).length : 0]]);
@@ -996,3 +998,79 @@ document.addEventListener("submit", async (e) => {
 
 
 go();
+
+
+// ---------------------------------------------------------------- Setup & help ----
+let setupData = null, updateInfo = null;
+const LEVEL_ICON = { ok: "✓", warn: "!", bad: "✕" };
+async function loadSetup() {
+  if (!setupData) $("#main").innerHTML = skeletonHtml();
+  try { setupData = await api("/api/setup"); } catch (e) { toast(e.message, true); return; }
+  markSetupCount();
+  if (route.page === "setup") renderSetup();
+}
+function markSetupCount() {
+  const bad = (setupData?.checks || []).filter((c) => c.level === "bad").length;
+  const el = $("#setupCount"); if (el) { el.textContent = bad ? String(bad) : ""; el.title = bad ? `${bad} thing(s) to fix` : ""; }
+}
+function renderSetup() {
+  const d = setupData, u = updateInfo || d.update;
+  const bad = d.checks.filter((c) => c.level === "bad").length, warn = d.checks.filter((c) => c.level === "warn").length;
+  $("#main").innerHTML = `
+    <div class="head"><div><div class="eyebrow">Setup &amp; help</div><h1>${bad ? "Some things need fixing" : "Everything is ready"}</h1>
+      <div class="sub">${esc(d.system.os)} · code in <code>${esc(d.system.studio)}</code> · your content in <code>${esc(d.system.work)}</code></div></div>
+      <div class="row"><button class="btn" data-uact="recheck">Check again</button></div></div>
+
+    <section class="card"><h2><span class="n">1</span>Ready to work?</h2>
+      <p class="muted" style="margin-top:0">${bad ? `${bad} item(s) must be fixed before everything works.` : warn ? "All required parts work. The notes below are optional." : "All parts are installed and working."}</p>
+      <div class="checks">${d.checks.map((c) => `<div class="check ${c.level}">
+        <span class="check-ico" aria-hidden="true">${LEVEL_ICON[c.level]}</span>
+        <div><b>${esc(c.label)}</b> <span class="muted small">${esc(c.value || "")}</span>
+          ${c.fix ? `<div class="check-fix small">${esc(c.fix)}</div>` : ""}</div></div>`).join("")}</div>
+    </section>
+
+    <section class="card"><h2><span class="n">2</span>Updates</h2>
+      ${!u.git ? `<p class="muted" style="margin-top:0">${esc(u.note)}</p>` : `
+      <div class="sys">
+        <div><span>Installed version</span><b>${esc(u.commit)}</b> <span class="muted small">${esc(u.date || "")}</span></div>
+        <div><span>Last checked</span><b>${esc(u.checked || "not yet")}</b></div>
+      </div>
+      ${u.error ? `<p class="check-fix">${esc(u.error)}</p>` : ""}
+      ${u.behind ? `<div class="update-box"><b>${u.behind} update(s) available</b>
+          <ul class="small">${(u.changes || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+          <p class="muted small">Updating changes only the program. Your plan, posts, scripts, photos and videos are in a separate folder and are not touched.</p>
+          ${u.dirty ? `<p class="check-fix small">The code folder was changed by hand, so updating is blocked. Ask your developer.</p>` : ""}
+          <button class="btn primary" data-uact="install" ${u.dirty ? "disabled" : ""}>Install update</button></div>`
+        : u.behind === 0 && u.checked ? `<p class="muted">You have the latest version.</p>` : ""}
+      <button class="btn" data-uact="check">Check for updates</button>`}
+    </section>
+
+    <section class="card"><h2><span class="n">3</span>Something not working?</h2>
+      <p class="muted" style="margin-top:0">Save a diagnostics file and send it to your developer. It contains the checks above,
+        program versions and the last 5 job logs (these can include topic titles and script text).
+        It does <b>not</b> contain photos, videos, account handles, passwords or keys. Your home folder name is replaced by “~”.</p>
+      <a class="btn" href="/api/diagnostics.zip" download>Save diagnostics file</a>
+    </section>`;
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-uact]"); if (!b) return;
+  const a = b.dataset.uact;
+  if (a === "recheck") { b.disabled = true; setupData = null; updateInfo = null; await loadSetup(); toast("Checked again"); }
+  if (a === "check") {
+    b.disabled = true; b.textContent = "Checking…";
+    try { updateInfo = await api("/api/update"); } catch (err) { toast(err.message, true); }
+    renderSetup();
+  }
+  if (a === "install") {
+    if (!confirm("Install the update now?\n\nOnly the program changes. Your content is not touched.")) return;
+    b.disabled = true; b.textContent = "Installing…";
+    try {
+      const r = await post("/api/update", {});
+      const extra = r.packagesChanged || r.pythonChanged ? "\n\nThis update also needs new packages: run the installer again before restarting." : "";
+      alert(`Update installed (version ${r.commit}).\n\nClose the Client Studio window and start it again to use the new version.${extra}`);
+      updateInfo = null; setupData = null; loadSetup();
+    } catch (err) { toast(err.message, true); b.disabled = false; b.textContent = "Install update"; }
+  }
+});
+// show the red count in the menu even before Setup is opened
+setTimeout(() => { if (!setupData) api("/api/setup").then((d) => { setupData = d; markSetupCount(); }).catch(() => {}); }, 1500);

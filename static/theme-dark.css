@@ -74,3 +74,8 @@ html.theme-switching .theme-toggle svg { transition: transform .55s cubic-bezier
 @media (prefers-reduced-motion: reduce) {
   .theme-toggle svg, html.theme-switching .theme-toggle svg { transition: none !important; }
 }
+
+/* Setup & help */
+:root[data-theme="dark"] .check.bad { border-color: #5A2A25; }
+:root[data-theme="dark"] .check.bad .check-ico { background: #3A1A17; }
+:root[data-theme="dark"] .check.warn .check-ico, :root[data-theme="dark"] .check.warn .check-fix { color: #F5B166; }

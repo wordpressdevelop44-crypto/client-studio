@@ -310,11 +310,37 @@ def agent_tests():
     check("job folders removed afterwards", set(tmp.glob("cs-agent-*")) == jobs_before)
 
 
+
+def setup_tests():
+    print("\n== F. Setup, diagnostics, updates")
+    import io, zipfile
+    s, d, _ = call("/api/setup")
+    ids = [c["id"] for c in d.get("checks", [])]
+    check("setup: checks listed", s == 200 and {"python", "pil", "edge_tts", "node", "engine", "work", "disk", "agent"} <= set(ids), ids)
+    check("setup: python, Pillow and work folder OK", all(c["ok"] for c in d["checks"] if c["id"] in ("python", "pil", "work")),
+          [c for c in d["checks"] if not c["ok"]])
+    check("setup: failed checks say how to fix", all(c["fix"] for c in d["checks"] if not c["ok"]))
+    check("setup: update info present", "git" in d["update"], d["update"])
+    call("/api/settings", {"platforms": {"x": {"on": True, "account": "@zz_secret_handle"}}})
+    s, raw, h = call("/api/diagnostics.zip", raw=True)
+    z = zipfile.ZipFile(io.BytesIO(raw))
+    names = z.namelist()
+    text = "".join(z.read(n).decode("utf-8", "replace") for n in names)
+    check("diagnostics: zip with report and logs", s == 200 and h.get("Content-Type") == "application/zip" and "report.txt" in names
+          and any(n.startswith("logs/") for n in names), names)
+    check("diagnostics: no account handles", "zz_secret_handle" not in text)
+    check("diagnostics: home folder hidden", str(Path.home()) not in text and str(Path.home()).replace("\\", "/") not in text)
+    check("diagnostics: no client media or briefs", not any(n.endswith((".jpg", ".mp4", ".json")) for n in names), names)
+    (DATA / "_settings.json").unlink(missing_ok=True)
+    check("update: foreign Origin refused", call("/api/update", {}, origin="http://evil.example")[0] == 403)
+
+
 if __name__ == "__main__":
     proc = start_server()
     try:
         tests()
         agent_tests()
+        setup_tests()
     finally:
         proc.terminate()
         try:

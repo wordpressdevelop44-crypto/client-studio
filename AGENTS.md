@@ -36,7 +36,16 @@ ENGINE = ./engine   (clean Remotion 4.0.549 project, only OrangeShort; env CLIEN
 WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides; passed to make_video.py)
 ```
 - Cross-platform (Windows + macOS): no hard-coded Windows paths. `WINDOWS` switches taskkill/killpg, explorer/open,
-  PowerShell rules; `PY` = `python` on Windows, the running interpreter on macOS. Mac launcher: `Start Client Studio.command`.
+  PowerShell rules; `PY` = `python` on Windows, the running interpreter on macOS.
+- macOS install: `Install Client Studio.command` (asks before each download, `--yes` for CI; user folder only, no admin):
+  uv 0.13.13 → `~/.client-studio/uv`, Python 3.12 → `.venv` (+ `requirements.txt`), Node v24.24.0 → `~/.client-studio/node`,
+  `npm ci` + `npx remotion browser ensure`, writes `engine/node_modules/.cs-lock-hash`. Downloads checked against published SHA-256.
+  Re-run is safe (skips what is there). Launcher `Start Client Studio.command`: puts that Node first in PATH, uses `.venv/bin/python`,
+  `caffeinate` while running, opens the browser, detects an already running copy.
+- Setup & help page (`maintenance.py`): `GET /api/setup` (checks with fixes), `GET /api/update` (git fetch + behind count),
+  `POST /api/update` (fast-forward only; refused if tracked files were changed by hand or a job runs; reports if engine
+  packages / requirements changed → run the installer again; restart needed), `GET /api/diagnostics.zip` (report + last 5 logs,
+  home folder → "~", no media/briefs/posts/handles). Updates never touch WORK.
 - Code and content are separate: code in this repo, content in WORK (`data/`, `briefs/`, `public/images|audio/`, `out/`).
   Old layout → `python tools/migrate_data.py --engine <old engine> [--apply]` (copies only, never overwrites).
   On this PC the old engine `C:\Ghatfan\Coba\short-explainer` is left untouched; `engine/node_modules` is a junction to its node_modules.
@@ -122,10 +131,11 @@ Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/med
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
 python tests\test_server.py      # 123 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_update.py      # update mechanism on throw-away git repos
 python tests\render_smoke.py     # full voice -> render -> QC -> pack of a sample Short (~4 min, needs internet for the voice)
 ```
 GitHub Actions: `.github/workflows/tests.yml` (Linux, every push: server tests + brief check + TypeScript check),
-`mac.yml` (macOS, only by hand: Actions > Mac test > Run workflow; server tests + render smoke, sample video kept 7 days).
+`mac.yml` (macOS, only by hand: Actions > Mac test > Run workflow; real installer twice, launcher + setup checks, server/update tests, render smoke, sample video kept 7 days).
 Test switches: `CLIENT_STUDIO_PORT` (server port), `CLIENT_STUDIO_TEST=1` (engine skips AgentOS / Obsidian copies).
 
 ## Status (2026-12-10)
@@ -137,7 +147,7 @@ Overview · Content plan · Shorts · X & text posts · Ready to post · Setting
 Built: Overview, Content plan (list sorted by date, Claude topic suggestions), Shorts, X & text posts, Ready to post (manual posting + "Mark as posted"), Settings. All menus are built.
 Build order agreed: Overview + Content plan → X & text posts → Ready to post → Settings. Calendar view later.
 Client (Jeff) wants everything fully automatic; automation and the posting method are decided later (posting still needs the user's OK).
-UI routes: `#/overview`, `#/plan`, `#/shorts`, `#/shorts/<slug>`, `#/posts`, `#/posts/<slug>`, `#/ready`, `#/settings` (old `#<slug>` links redirect).
+UI routes: `#/overview`, `#/plan`, `#/shorts`, `#/shorts/<slug>`, `#/posts`, `#/posts/<slug>`, `#/ready`, `#/settings`, `#/setup` (old `#<slug>` links redirect).
 
 ## Open items
 1. **Posting** not wired. Options researched: Upload-Post (free 10 uploads/mo, no TikTok on free; paid ~USD 16–24/mo), Blotato (~USD 29/mo), official APIs (YouTube/TikTok unaudited apps post private only; Meta Graph works for own accounts; X pay-per-use; LinkedIn page posting needs approval). User must choose; every post needs confirmation; set the AI label correctly.
