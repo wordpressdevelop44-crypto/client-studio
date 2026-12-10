@@ -18,7 +18,8 @@ B = f"http://127.0.0.1:{PORT}"
 WORK = Path(tempfile.mkdtemp(prefix="cs-test-"))
 DATA = WORK / "data"
 ENV = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(PORT),
-       "CLIENT_STUDIO_TEST": "1", "PYTHONIOENCODING": "utf-8"}
+       "CLIENT_STUDIO_TEST": "1", "PYTHONIOENCODING": "utf-8", "CLIENT_STUDIO_OFFLINE": "1",
+       "CLIENT_STUDIO_FAKE_AGENT": str(Path(__file__).resolve().parent / "fake_agent.py")}
 OK, FAIL = [], []
 
 
@@ -49,15 +50,17 @@ def start_server():
         if s.connect_ex(("127.0.0.1", PORT)) == 0:
             raise SystemExit(f"Port {PORT} is already in use; set CLIENT_STUDIO_TEST_PORT to another port.")
     fixtures.make_work(WORK)
+    out = open(WORK / "server-output.txt", "w", encoding="utf-8")       # a file, not a pipe: a full pipe would block the server
     proc = subprocess.Popen([sys.executable, str(STUDIO / "server.py")], env=ENV, cwd=str(STUDIO),
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+                            stdout=out, stderr=subprocess.STDOUT)
     for _ in range(100):
         try:
             urllib.request.urlopen(B + "/api/videos", timeout=2).read()
+            proc.output_file = out
             return proc
         except OSError:
             if proc.poll() is not None:
-                raise SystemExit("server.py stopped:\n" + proc.stdout.read())
+                raise SystemExit("server.py stopped:\n" + (WORK / "server-output.txt").read_text(encoding="utf-8", errors="replace"))
             time.sleep(0.2)
     proc.kill()
     raise SystemExit("server.py did not start")
@@ -226,16 +229,99 @@ def tests():
 
 
 
+
+def wait_job(timeout=60):
+    end = time.time() + timeout
+    while time.time() < end:
+        job = call("/api/videos")[1].get("job")
+        if job and not job["running"]:
+            return job
+        time.sleep(0.3)
+    return call("/api/videos")[1].get("job")
+
+
+def agent_tests():
+    print("\n== E. AI agents (fake agent: no account, no cost)")
+    plan_before = (DATA / "_plan.json").read_bytes()
+    posted_before = (DATA / "_posted.json").read_bytes()
+    tmp = Path(tempfile.gettempdir())
+    jobs_before = set(tmp.glob("cs-agent-*"))
+    s, d, _ = call("/api/agents")
+    check("agents: all three listed", s == 200 and [a["id"] for a in d["agents"]] == ["claude", "codex", "gemini"], d)
+    check("agents: detected with version", all(a["installed"] and "fake" in (a["version"] or "") for a in d["agents"]), d)
+    check("agents: default is Claude", d["use"] == "claude")
+    check("settings: unknown agent refused", call("/api/settings", {"agent": "skynet"})[0] == 400)
+    try:
+        for aid, name in (("codex", "Codex"), ("gemini", "Gemini"), ("claude", "Claude")):
+            check(f"settings: choose {name}", call("/api/settings", {"agent": aid})[0] == 200)
+            slug = f"zz-agent-{aid}"
+            s, d, _ = call("/api/draft", {"topic": f"ZZ agent test {aid}", "slug": slug})
+            check(f"{name}: draft started", s == 200, d)
+            job = wait_job()
+            log = "\n".join(job["log"])
+            check(f"{name}: job finished OK", job["ok"] is True and job["label"] == f"{name} is writing the script", log[-600:])
+            check(f"{name}: tool use shown in the log", f"› {name} " in log, log[-600:])
+            check(f"{name}: brief and photo phrases saved", "[saved] briefs/" in log and "[saved] data/" in log, log[-600:])
+            b = json.loads((WORK / "briefs" / f"{slug}.json").read_text(encoding="utf-8"))
+            check(f"{name}: brief forced back to draft", b["status"] == "draft" and b["slug"] == slug, b.get("status"))
+            st = call(f"/api/video/{slug}")[1]
+            check(f"{name}: photo search kept, bad names dropped", st.get("state", {}).get("photoSearch") == {"bg-1.jpg": "hoi an lantern night", "bg-2.jpg": "beach"},
+                  st.get("state", {}).get("photoSearch"))
+            for f in (WORK / "briefs" / f"{slug}.json", DATA / f"{slug}.json", DATA / f"{slug}.photos.json"):
+                f.unlink(missing_ok=True)
+
+        call("/api/settings", {"agent": "gemini"})
+        s, d, _ = call("/api/posts/draft", {"topic": "ZZ agent post", "type": "x"})
+        check("Gemini: post draft started", s == 200, d)
+        pslug = d.get("slug")
+        job = wait_job()
+        check("Gemini: post job OK", job["ok"] is True, job["log"][-5:])
+        pd = call(f"/api/post/{pslug}")[1]
+        check("Gemini: post saved, unknown block dropped", [b["key"] for b in pd["content"]["blocks"]] == ["x1", "x2", "x3", "reply"],
+              pd.get("content"))
+        check("Gemini: saved post passes the rules", pd["problems"] == [], pd["problems"])
+        for f in (DATA / "posts" / f"{pslug}.json", DATA / "posts" / f"{pslug}.content.json"):
+            f.unlink(missing_ok=True)
+
+        call("/api/settings", {"agent": "codex"})
+        s, d, _ = call("/api/suggest", {"count": 3})
+        job = wait_job()
+        sg = json.loads((DATA / "_suggestions.json").read_text(encoding="utf-8"))
+        check("Codex: suggestions cleaned", job["ok"] and [(i["topic"], i["url"]) for i in sg["items"]] ==
+              [("Fake topic one", "https://dreamsalesjobs.com/blog/x"), ("Fake topic two", "")], sg)
+        (DATA / "_suggestions.json").unlink()
+
+        s, d, _ = call("/api/draft", {"topic": "ZZ broken [bad-json]", "slug": "zz-agent-broken", "notes": "[bad-json]"})
+        job = wait_job()
+        check("broken agent output: job fails", job["ok"] is False and any("[not saved] briefs/" in l for l in job["log"]), job["log"][-4:])
+        check("broken agent output: nothing saved", not (WORK / "briefs" / "zz-agent-broken.json").exists())
+        (DATA / "zz-agent-broken.json").unlink(missing_ok=True)
+
+        s, d, _ = call("/api/agents/test", {"agent": "gemini"})
+        job = wait_job()
+        check("agent test button works", s == 200 and job["ok"] and call("/api/agents")[1]["lastTest"]["agent"] == "gemini", job["log"][-4:])
+        check("agent test: unknown agent refused", call("/api/agents/test", {"agent": "x"})[0] == 400)
+        check("agent test: foreign Origin refused", call("/api/agents/test", {"agent": "claude"}, origin="http://evil.example")[0] == 403)
+    finally:
+        (DATA / "_agent-test.json").unlink(missing_ok=True)
+        (DATA / "_settings.json").unlink(missing_ok=True)
+    check("agents never changed the plan or posted record", (DATA / "_plan.json").read_bytes() == plan_before
+          and (DATA / "_posted.json").read_bytes() == posted_before)
+    check("job folders removed afterwards", set(tmp.glob("cs-agent-*")) == jobs_before)
+
+
 if __name__ == "__main__":
     proc = start_server()
     try:
         tests()
+        agent_tests()
     finally:
         proc.terminate()
         try:
             proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             proc.kill()
+        proc.output_file.close()
         shutil.rmtree(WORK, ignore_errors=True)
     print(f"\n{len(OK)} passed, {len(FAIL)} failed")
     for f in FAIL:

@@ -128,8 +128,8 @@ const words = (b) => (b.scenes || []).reduce((n, s) => n + (s.voiceover || "").t
 function jobBox(job) {
   if (!job) return "";
   const cls = job.running ? "" : job.ok ? "okd" : "failed";
-  const done = /^Claude is /.test(job.label)
-    ? job.label.replace(/^Claude is /, job.ok ? "Claude finished " : "Claude stopped ") + (job.ok ? "" : " (failed or stopped)")
+  const m = /^(\w+) is (.*)$/.exec(job.label);
+  const done = m ? `${m[1]} ${job.ok ? "finished" : "stopped"} ${m[2]}${job.ok ? "" : " (failed or stopped)"}`
     : `${job.label} ${job.ok ? "finished" : "failed or stopped"}`;
   const status = job.running ? `<span class="dot busy"></span>${esc(job.label)}…` : `${job.ok ? "✓" : "✕"} ${esc(done)}`;
   return `<div class="job ${cls}" id="job">
@@ -153,7 +153,7 @@ function scriptCard(d) {
     <div class="subh">Facts & sources (must match the source)</div>
     <table><thead><tr><th>Claim</th><th>Source</th></tr></thead><tbody>${facts}</tbody></table>
     <ul class="sources">${sources}</ul>
-    <div class="subh">Ask Claude for a revision</div>
+    <div class="subh">Ask ${AGENT} for a revision</div>
     <textarea id="fb" rows="3" placeholder="e.g. Scene 2 is too long; turn the hook into a question about rent">${esc(keep.fb || "")}</textarea>
     <div class="row" style="margin-top:10px">
       <button class="btn" data-act="revise" ${running ? "disabled" : ""}>Send revision</button>
@@ -247,7 +247,7 @@ function renderDetail(d) {
 
 function renderWaiting(job) {
   $("#main").innerHTML = `<div class="head"><div><h1>${esc(current)}</h1><div class="slug">draft in progress</div></div></div>${jobBox(job)}
-    <p class="muted">Claude is reading the source and writing the script. This page fills in automatically once the brief is saved.</p>`;
+    <p class="muted">${AGENT} is reading the source and writing the script. This page fills in automatically once the brief is saved.</p>`;
 }
 
 
@@ -307,7 +307,7 @@ function renderOverview(job) {
             <div class="un-main"><div class="tt">${esc(i.topic)}</div>
               <div class="un-meta"><span class="type">${esc(TYPES[i.type])}</span>${platformChips(i.platforms)}</div></div>
             ${statusBadge(i)}</li>`).join("")}</ul>`
-          : `<p class="muted">The plan is empty. <a href="#/plan">Add topics</a> or ask Claude to suggest some.</p>`}
+          : `<p class="muted">The plan is empty. <a href="#/plan">Add topics</a> or ask ${AGENT} to suggest some.</p>`}
       </section>
     </div>`;
 }
@@ -318,7 +318,7 @@ function suggestionsBox(job) {
   const running = job && job.running && job.slug === "content-plan";
   const failed = job && !job.running && job.ok === false && job.slug === "content-plan";
   if (!items.length && !running && !failed) return "";
-  return `<section class="card sugg"><h2>Suggested by Claude${sg.at ? `<span class="muted small">· ${esc(sg.at)}</span>` : ""}</h2>
+  return `<section class="card sugg"><h2>Suggested by ${AGENT}${sg.at ? `<span class="muted small">· ${esc(sg.at)}</span>` : ""}</h2>
     ${running || failed ? jobBox(job) : ""}
     ${items.length ? `<p class="muted" style="margin-top:0">Pick the ones you like. Adding opens a form so you can set the date and platforms.</p>
       <div class="sugg-grid">${items.map((s, i) => `<div class="sg">
@@ -339,7 +339,7 @@ function renderPlan(job) {
   const rows = items.map((i) => {
     const late = i.status !== "posted" && i.date && i.date < t;
     const action = i.link ? `<a class="btn small" href="#/${esc(i.link.route)}">Open</a>`
-      : ["short", "x", "text"].includes(i.type) ? `<button class="btn small primary" data-pact="start" data-id="${esc(i.id)}" ${busy ? "disabled" : ""} title="Claude writes the first draft">Start</button>`
+      : ["short", "x", "text"].includes(i.type) ? `<button class="btn small primary" data-pact="start" data-id="${esc(i.id)}" ${busy ? "disabled" : ""} title="${AGENT} writes the first draft">Start</button>`
       : `<button class="btn small" disabled title="This content type is not built yet">Start</button>`;
     return `<tr>
       <td class="d ${late ? "late" : ""}">${niceDate(i.date)}${late ? `<div class="late-tag">overdue</div>` : ""}</td>
@@ -363,7 +363,7 @@ function renderPlan(job) {
       <div class="tabs">${tab("all", "All", plan.items.length)}${Object.entries(STATUS).map(([k, l]) => tab(k, l, counts[k])).join("")}</div>
       ${items.length ? `<table class="plan"><thead><tr><th>Date</th><th>Topic</th><th>Type</th><th>Platforms</th><th>Status</th><th></th></tr></thead>
         <tbody>${rows}</tbody></table>`
-        : `<div class="empty small">${plan.items.length ? "Nothing with this status." : "No topics yet. Click “+ Add topic”, or let Claude suggest some."}</div>`}
+        : `<div class="empty small">${plan.items.length ? "Nothing with this status." : "No topics yet. Click “+ Add topic”, or let ${AGENT} suggest some."}</div>`}
     </section>`;
 }
 
@@ -401,6 +401,13 @@ function parseRoute() {
   return { page: "overview" };
 }
 
+let AGENT = "Claude";          // name of the AI agent chosen in Settings (from /api/videos)
+function setAgentName(name) {
+  if (!name || name === AGENT && setAgentName.done) return;
+  AGENT = name; setAgentName.done = true;
+  document.querySelectorAll(".agent-name").forEach((el) => { el.textContent = name; });
+}
+
 let navToken = 0;               // bumps on every page change; late answers for an old page are dropped
 const stale = (tok) => tok !== navToken;
 
@@ -416,6 +423,7 @@ async function refresh(force = false) {
   if (stale(tok)) return;
   if (vRes.error) { $("#main").innerHTML = `<div class="empty">Server unreachable: ${esc(vRes.error.message)}</div>`; return; }
   const data = vRes;
+  setAgentName(data.agent);
   videos = data.videos;
   if (pRes) posts = pRes.posts;
   if (rRes) ready = rRes.items;
@@ -498,7 +506,7 @@ document.addEventListener("click", async (e) => {
     case "stop": return act(() => post("/api/stop"), "Job stopped");
     case "revise":
       if (!keep.fb?.trim()) return toast("Describe what should change first.", true);
-      return act(async () => { await post(`/api/revise/${s}`, { feedback: keep.fb }); keep.fb = ""; }, "Claude started revising");
+      return act(async () => { await post(`/api/revise/${s}`, { feedback: keep.fb }); keep.fb = ""; }, `${AGENT} started revising`);
     case "approve-script": return act(() => post(`/api/approve-script/${s}`), "Script approved");
     case "download": {
       const file = b.dataset.file, src = keep["src-" + file];
@@ -555,7 +563,7 @@ $("#suggestForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
     await post("/api/suggest", { count: +e.target.count.value, notes: e.target.notes.value });
-    $("#suggestDlg").close(); toast("Claude is reading dreamsalesjobs.com…"); refresh(true);
+    $("#suggestDlg").close(); toast(`${AGENT} is reading dreamsalesjobs.com…`); refresh(true);
   } catch (err) { toast(err.message, true); }
 });
 
@@ -574,10 +582,10 @@ document.addEventListener("click", async (e) => {
     }
     case "start": {
       const it = item(); if (!it) return;
-      if (!confirm(`Start “${it.topic}”?\n\nClaude reads the source and drafts the script. Nothing is rendered, downloaded or posted.`)) return;
+      if (!confirm(`Start “${it.topic}”?\n\n${AGENT} reads the source and drafts the script. Nothing is rendered, downloaded or posted.`)) return;
       try {
         const r = await post(`/api/plan/${encodeURIComponent(it.id)}/start`);
-        toast("Claude started writing the draft"); location.hash = "#/" + r.route;
+        toast(`${AGENT} started writing the draft`); location.hash = "#/" + r.route;
       } catch (err) { toast(err.message, true); }
       return;
     }
@@ -601,7 +609,7 @@ $("#newForm").addEventListener("submit", async (e) => {
   const fd = Object.fromEntries(new FormData(e.target));
   try {
     const r = await post("/api/draft", fd);
-    $("#newDlg").close(); toast("Claude started writing the draft"); location.hash = "#/shorts/" + r.slug;
+    $("#newDlg").close(); toast(`${AGENT} started writing the draft`); location.hash = "#/shorts/" + r.slug;
   } catch (err) { toast(err.message, true); }
 });
 
@@ -665,8 +673,8 @@ function renderPost(d) {
     <div class="head"><div><div class="eyebrow">${esc(TYPES[d.type])}</div><h1>${esc(d.title)}</h1><div class="slug">${esc(d.slug)}</div></div>
       <span class="badge p-${esc(d.stage)}">${esc(d.stageLabel)}</span></div>
     ${jobBox(d.job)}
-    ${!d.content ? (running ? `<p class="muted">Claude is reading the source and writing the post. This page fills in automatically.</p>`
-        : `<section class="card"><h2>No draft</h2><p class="muted">The draft was not written (Claude failed or was stopped).</p>
+    ${!d.content ? (running ? `<p class="muted">${AGENT} is reading the source and writing the post. This page fills in automatically.</p>`
+        : `<section class="card"><h2>No draft</h2><p class="muted">The draft was not written (${AGENT} failed or was stopped).</p>
            <button class="btn primary" data-xact="redraft">Write it again</button></section>`) : `
     <section class="card"><h2><span class="n">1</span>Text</h2>
       ${checks}${warns}
@@ -680,7 +688,7 @@ function renderPost(d) {
       <table><thead><tr><th>Claim</th><th>Source</th></tr></thead><tbody>${facts || `<tr><td colspan="2" class="muted">No facts listed.</td></tr>`}</tbody></table>
       <ul class="sources">${sources}</ul></section>
     <section class="card"><h2><span class="n">3</span>Revise &amp; approve</h2>
-      <div class="subh" style="margin-top:0">Ask Claude for a revision</div>
+      <div class="subh" style="margin-top:0">Ask ${AGENT} for a revision</div>
       <textarea id="pfb" rows="3" placeholder="e.g. Make post 2 shorter and start with a question about visas">${esc(keep["pfb:" + d.slug] || "")}</textarea>
       <div class="row" style="margin-top:10px">
         <button class="btn" data-xact="revise" ${running ? "disabled" : ""}>Send revision</button>
@@ -725,10 +733,10 @@ document.addEventListener("click", async (e) => {
     case "revise": {
       const fb = (keep["pfb:" + slug] || "").trim();
       if (!fb) return toast("Describe what should change first.", true);
-      if (Object.keys(keep).some((k) => k.startsWith(`post:${slug}:`)) && !confirm("You have unsaved edits. Claude revises the saved version and your edits are discarded. Continue?")) return;
-      return act(async () => { await post(`/api/post/${s}/revise`, { feedback: fb }); delete keep["pfb:" + slug]; clearDrafts(slug); }, "Claude started revising");
+      if (Object.keys(keep).some((k) => k.startsWith(`post:${slug}:`)) && !confirm("You have unsaved edits. ${AGENT} revises the saved version and your edits are discarded. Continue?")) return;
+      return act(async () => { await post(`/api/post/${s}/revise`, { feedback: fb }); delete keep["pfb:" + slug]; clearDrafts(slug); }, `${AGENT} started revising`);
     }
-    case "redraft": return act(() => post(`/api/post/${s}/redraft`), "Claude started writing the draft");
+    case "redraft": return act(() => post(`/api/post/${s}/redraft`), `${AGENT} started writing the draft`);
     case "approve": return act(() => post(`/api/post/${s}/approve`), "Post approved");
     case "unapprove": return act(() => post(`/api/post/${s}/unapprove`), "Approval removed");
   }
@@ -740,7 +748,7 @@ $("#postForm").addEventListener("submit", async (e) => {
   const fd = Object.fromEntries(new FormData(e.target));
   try {
     const r = await post("/api/posts/draft", fd);
-    $("#postDlg").close(); toast("Claude started writing the post"); location.hash = "#/posts/" + r.slug;
+    $("#postDlg").close(); toast(`${AGENT} started writing the post`); location.hash = "#/posts/" + r.slug;
   } catch (err) { toast(err.message, true); }
 });
 
@@ -839,22 +847,23 @@ async function loadSettings() {
 
 function renderSettings() {
   if (!settings) { $("#main").innerHTML = skeletonHtml(); return; }
+  if (!agentsInfo) loadAgents();
   const st = settings;
   $("#main").innerHTML = `
     <div class="head"><div><div class="eyebrow">Settings</div><h1>Client &amp; rules</h1>
-      <div class="sub">Used in every Claude prompt and in the automatic checks.</div></div></div>
+      <div class="sub">Used in every AI prompt and in the automatic checks.</div></div></div>
     <form id="setForm" autocomplete="off">
     <section class="card"><h2><span class="n">1</span>Client</h2>
       <div class="grid2">
         <label>Name<input name="cname" value="${esc(st.client.name)}" required></label>
         <label>Brand<input name="cbrand" value="${esc(st.client.brand)}" required></label>
       </div>
-      <label>About the client <span class="muted small">(Claude reads this before writing anything)</span>
+      <label>About the client <span class="muted small">(the AI reads this before writing anything)</span>
         <textarea name="cabout" rows="3" required>${esc(st.client.about)}</textarea></label>
     </section>
 
     <section class="card"><h2><span class="n">2</span>Fact sources</h2>
-      <p class="muted" style="margin-top:0">Claude starts from these pages when it suggests topics or writes without a link. Only dreamsalesjobs.com pages are allowed.</p>
+      <p class="muted" style="margin-top:0">The AI starts from these pages when it suggests topics or writes without a link. Only dreamsalesjobs.com pages are allowed.</p>
       <div id="srcList">${st.sources.map((u) => srcRow(u)).join("")}</div>
       <button type="button" class="btn small" data-sact="add-src">+ Add page</button>
     </section>
@@ -872,6 +881,13 @@ function renderSettings() {
         <label class="switch"><input type="checkbox" name="on-${k}" ${st.platforms[k].on ? "checked" : ""}><span></span></label>
         ${pfIcon(k)}<b>${esc(l)}</b>
         <input name="acc-${k}" value="${esc(st.platforms[k].account)}" placeholder="@handle or profile link"></div>`).join("")}</div>
+    </section>
+
+    <section class="card" id="agentCard"><h2><span class="n">5</span>AI agent</h2>
+      <p class="muted" style="margin-top:0">Which AI writes scripts, posts and topic ideas. It uses the account you are already signed in with on this computer
+        (no keys are stored here). Every agent works in a separate folder; the dashboard keeps only the files it asked for, after checking them.</p>
+      <div id="agentList">${agentRows()}</div>
+      <div id="agentJob"></div>
     </section>
 
     <section class="card"><h2>System</h2>
@@ -903,7 +919,61 @@ document.addEventListener("click", (e) => {
   if (b.dataset.sact === "add-src") { $("#srcList").insertAdjacentHTML("beforeend", srcRow()); settingsDirty(); }
   if (b.dataset.sact === "del-src") { b.closest(".src-row").remove(); settingsDirty(); }
   if (b.dataset.sact === "discard") { renderSettings.dirty = false; renderSettings(); }
+  if (b.dataset.sact === "agent-recheck") loadAgents(true);
+  if (b.dataset.sact === "agent-test") testAgent(b.dataset.agent, b);
 });
+
+// ---- AI agent choice (Settings)
+let agentsInfo = null;
+const AGENT_NOTE = {
+  claude: "Claude Code CLI · paid Claude plan or API account",
+  codex: "OpenAI Codex CLI · ChatGPT plan or OpenAI API account",
+  gemini: "Google Gemini CLI · Google account (free tier was moved to Antigravity CLI in 2026)",
+};
+function agentRows() {
+  if (!agentsInfo) return `<div class="skel"><div class="sk" style="height:46px"></div><div class="sk" style="height:46px"></div></div>`;
+  const use = settings.agent || agentsInfo.use;
+  const last = agentsInfo.lastTest;
+  return `<div class="agent-rows">${agentsInfo.agents.map((a) => `<label class="agent-row ${a.installed ? "" : "missing"}">
+      <input type="radio" name="agent" value="${esc(a.id)}" ${a.id === use ? "checked" : ""} ${a.installed || a.id === use ? "" : "disabled"}>
+      <span class="agent-main"><b>${esc(a.name)}</b> <span class="muted small">by ${esc(a.maker)}</span>
+        <span class="muted small agent-note">${esc(AGENT_NOTE[a.id] || "")}</span></span>
+      <span class="agent-state">${a.installed
+        ? `<span class="badge ok">Installed</span> <span class="muted small">${esc(a.version || "")}</span>`
+        : `<span class="badge">Not installed</span> <a class="small" href="${esc(a.install)}" target="_blank" rel="noopener">How to install</a>`}
+        ${last && last.agent === a.id ? `<span class="muted small">· tested ${esc(last.at)} ✓</span>` : ""}</span>
+      ${a.installed ? `<button type="button" class="btn small" data-sact="agent-test" data-agent="${esc(a.id)}">Test</button>` : "<span></span>"}
+    </label>`).join("")}</div>
+    <p class="muted small" style="margin:8px 0 0">Changing the agent takes effect after <b>Save settings</b>.
+      <button type="button" class="btn small ghost" data-sact="agent-recheck">Check again</button></p>`;
+}
+async function loadAgents(fresh = false) {
+  try { agentsInfo = await api("/api/agents" + (fresh ? "?fresh=1" : "")); } catch (e) { toast(e.message, true); return; }
+  const box = $("#agentList");
+  if (box && route.page === "settings") {
+    const picked = $("#setForm input[name=agent]:checked")?.value;
+    box.innerHTML = agentRows();
+    if (picked && renderSettings.dirty) { const r = box.querySelector(`input[value="${picked}"]`); if (r) r.checked = true; }
+  }
+  if (agentsInfo.job && agentsInfo.job.running) pollAgentTest();
+}
+async function testAgent(id, btn) {
+  btn.disabled = true;
+  try { await post("/api/agents/test", { agent: id }); } catch (e) { toast(e.message, true); btn.disabled = false; return; }
+  pollAgentTest();
+}
+async function pollAgentTest() {
+  clearTimeout(pollAgentTest.t);
+  let r; try { r = await api("/api/agents"); } catch { return; }
+  const box = $("#agentJob"); if (!box || route.page !== "settings") return;
+  box.innerHTML = jobBox(r.job);
+  if (r.job && r.job.running) { pollAgentTest.t = setTimeout(pollAgentTest, 1200); return; }
+  agentsInfo = r;
+  const picked = $("#setForm input[name=agent]:checked")?.value;
+  $("#agentList").innerHTML = agentRows();
+  if (picked) { const x = $("#agentList").querySelector(`input[value="${picked}"]`); if (x) x.checked = true; }
+  if (r.job) toast(r.job.ok ? "The agent works ✓" : "The test failed. See the log below.", !r.job.ok);
+}
 
 document.addEventListener("submit", async (e) => {
   if (e.target.id !== "setForm") return;
@@ -915,6 +985,8 @@ document.addEventListener("submit", async (e) => {
     blockedWords: f.blocked.value.split("\n").map((w) => w.trim()).filter(Boolean),
     platforms: Object.fromEntries(PLATFORMS.map(([k]) => [k, { on: f[`on-${k}`].checked, account: f[`acc-${k}`].value }])),
   };
+  const chosen = f.querySelector("input[name=agent]:checked");
+  if (chosen) body.agent = chosen.value;
   try {
     const r = await post("/api/settings", body);
     settings = r.settings; renderSettings.dirty = false; renderSettings(); toast("Settings saved");

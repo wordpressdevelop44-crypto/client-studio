@@ -6,11 +6,13 @@ Runs only on this computer (127.0.0.1). Python standard library + Pillow. Window
 Code lives here; the video engine is ./engine (Remotion, scripts/make_video.py).
 Client content (plan, posts, briefs, photos, audio, videos) lives in the work folder
 ~/ClientStudio (override with CLIENT_STUDIO_HOME), so updating the code never touches it.
-It uses the Claude Code CLI for writing/revising briefs. It never posts anywhere.
+It uses an AI agent CLI (Claude Code, Codex or Gemini; see agents.py) for writing. It never posts anywhere.
 """
 import io, json, os, re, shutil, signal, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
+
+import agents
 
 HOST = "127.0.0.1"                                   # never anything else: local only
 PORT = int(os.environ.get("CLIENT_STUDIO_PORT") or 3838)   # tests run a second copy on another port
@@ -152,7 +154,9 @@ def busy():
     return bool(JOB and JOB.get("running"))
 
 
-def start_job(slug, kind, label, cmd, cwd, stdin_text=None, parse_stream=False, on_done=None):
+def start_job(slug, kind, label, cmd, cwd, stdin_text=None, on_done=None, prepare=None, finish=None, env=None):
+    """Run one job in the background. prepare(log) may return {cmd, cwd, stdin, env, parser} (runs in the job thread);
+    finish(ok, log) may change the result (runs before on_done)."""
     with JOB_LOCK:
         if busy():
             return False, f"Another job is already running: {JOB['label']} ({JOB['slug']})."
@@ -161,30 +165,50 @@ def start_job(slug, kind, label, cmd, cwd, stdin_text=None, parse_stream=False, 
                     "running": True, "ok": None, "log": [], "started": time.time()})
     def run():
         log = JOB["log"]
+        parser = None
+        ok = False
         try:
-            proc = subprocess.Popen(cmd, cwd=cwd, env=ENV, stdin=subprocess.PIPE if stdin_text else subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                                    start_new_session=not WINDOWS)
-            JOB["proc"] = proc
-            if stdin_text:
-                proc.stdin.write(stdin_text.encode("utf-8"))
-                proc.stdin.close()
-            for raw in proc.stdout:
-                line = raw.decode("utf-8", "replace").rstrip()
-                for out in (parse_claude_line(line) if parse_stream else [line]):
-                    if out:
-                        log.append(out)
-            code = proc.wait()
-            JOB["ok"] = code == 0
-            if code != 0:
-                log.append(f"[process exited with code {code}]")
-            if on_done:
-                on_done(JOB["ok"])
+            job = {"cmd": cmd, "cwd": cwd, "stdin": stdin_text, "env": env or ENV, "parser": None}
+            if prepare:
+                job.update(prepare(log.append))
+            parser = job["parser"]
+            if not JOB.get("stopped"):
+                proc = subprocess.Popen(job["cmd"], cwd=job["cwd"], env=job["env"],
+                                        stdin=subprocess.PIPE if job["stdin"] else subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                        start_new_session=not WINDOWS)
+                JOB["proc"] = proc
+                if job["stdin"]:
+                    proc.stdin.write(job["stdin"].encode("utf-8"))
+                    proc.stdin.close()
+                for raw in proc.stdout:
+                    line = raw.decode("utf-8", "replace").rstrip()
+                    for out in (parser.feed(line) if parser else [line]):
+                        if out:
+                            log.append(out)
+                code = proc.wait()
+                if parser:
+                    log.extend(parser.flush())
+                ok = code == 0 and not JOB.get("stopped")
+                if code != 0:
+                    log.append(f"[process exited with code {code}]")
         except Exception as e:  # noqa: BLE001
             log.append(f"[error] {e}")
-            JOB["ok"] = False
+            ok = False
         finally:
+            try:
+                if finish:
+                    ok = finish(ok, log.append)
+            except Exception as e:  # noqa: BLE001
+                log.append(f"[error] {e}")
+                ok = False
+            JOB["ok"] = ok
+            try:
+                if on_done:
+                    on_done(ok)
+            except Exception as e:  # noqa: BLE001
+                log.append(f"[error] {e}")
             JOB["running"] = False
             JOB.pop("proc", None)
             LAST[slug] = dict(JOB)
@@ -203,102 +227,204 @@ def stop_job():
                 os.killpg(proc.pid, signal.SIGTERM)    # the job and everything it started
             except ProcessLookupError:
                 pass
+        JOB["stopped"] = True
+        JOB["log"].append("[stopped from the dashboard]")
+        return True
+    if busy():                      # still preparing (reading source pages): stop before the agent starts
+        JOB["stopped"] = True
         JOB["log"].append("[stopped from the dashboard]")
         return True
     return False
 
 
-TOOL_LABEL = {"Read": "reads", "Edit": "edits", "Write": "writes", "Bash": "runs",
-              "PowerShell": "runs", "WebFetch": "opens", "WebSearch": "searches", "Glob": "finds files",
-              "Grep": "searches text", "Skill": "uses skill"}
-
-
-def parse_claude_line(line):
-    try:
-        ev = json.loads(line)
-    except ValueError:
-        return [line] if line.strip() else []
-    out = []
-    if ev.get("type") == "assistant":
-        for b in ev.get("message", {}).get("content", []):
-            if b.get("type") == "text" and b.get("text", "").strip():
-                out.append(b["text"].strip())
-            elif b.get("type") == "tool_use":
-                inp = b.get("input") or {}
-                what = inp.get("url") or inp.get("query") or inp.get("file_path") or inp.get("command") or inp.get("skill") or ""
-                out.append(f"› Claude {TOOL_LABEL.get(b.get('name'), b.get('name'))} {str(what)[:140]}")
-    elif ev.get("type") == "result":
-        if ev.get("permission_denials"):
-            for d in ev["permission_denials"]:
-                out.append(f"[blocked by permissions] {d.get('tool_name')}")
-        cost = ev.get("total_cost_usd")
-        out.append(f"[done{' · ' + str(round(ev.get('duration_ms', 0) / 1000)) + ' s' if ev.get('duration_ms') else ''}"
-                   f"{' · est. $' + format(cost, '.2f') if cost else ''}]")
-    return out
-
-
-# ------------------------------------------------------- claude actions ----
-def path_rule(p):
-    """Absolute path in Claude Code permission-rule form: C:/x -> //c/x, /Users/x -> //Users/x."""
-    s = Path(p).as_posix()
-    return "//" + s[0].lower() + s[2:] if re.match(r"^[A-Za-z]:/", s) else "/" + s
-
-
-def shell_rules(command):
-    """Allow one exact command prefix in the shell(s) Claude may use on this system."""
-    return [f"Bash({command} *)"] + ([f"PowerShell({command} *)"] if WINDOWS else [])
-
-
-def claude_exe():
-    found = shutil.which("claude")
-    if found:
-        return found
-    for c in (Path.home() / ".local" / "bin" / ("claude.exe" if WINDOWS else "claude"), Path("/opt/homebrew/bin/claude"),
-              Path("/usr/local/bin/claude")):
-        if c.exists():
-            return str(c)
-    return "claude"
-
-
+# ------------------------------------------------------------ AI agent ----
 MAKE_VIDEO = f"{PY} {(ENGINE / 'scripts' / 'make_video.py').as_posix()}"
+CHECK_POST = f"{PY} {(STUDIO / 'server.py').as_posix()} --check-post"
 
 
-def claude_cmd(extra_domains=()):
-    domains = {"dreamsalesjobs.com", "www.dreamsalesjobs.com", *extra_domains}
-    eng, work = path_rule(ENGINE), path_rule(WORK)
-    allowed = [f"Read({eng}/**)", f"Read({work}/briefs/**)", f"Edit({work}/briefs/**)", f"Read({work}/data/**)",
-               f"Edit({work}/data/**)", *shell_rules(MAKE_VIDEO), "WebSearch",
-               *[f"WebFetch(domain:{d})" for d in sorted(domains)]]
-    return [claude_exe(), "-p", "--output-format", "stream-json", "--verbose",
-            "--add-dir", str(ENGINE), "--add-dir", str(WORK), "--allowedTools", *allowed]
+def agent_id():
+    return get_settings()["agent"]
+
+
+def agent_name():
+    return agents.AGENTS[agent_id()]["name"]
+
+
+def is_blog_post(url):
+    u = urllib.parse.urlparse(url)
+    path = u.path.rstrip("/")
+    return (u.hostname in SOURCE_HOSTS and path.startswith("/blog/") and path.count("/") == 2
+            and not re.search(r"/(page|category|tag|author)/", u.path))
+
+
+def start_agent(slug, kind, label, prompt, outputs, inputs=None, urls=(), follow_max=0, commands=(), domains=(),
+                on_done=None, aid=None):
+    """Run the chosen AI agent in a throw-away job folder (see agents.py).
+    outputs: [(path in the job folder, check(obj) -> obj, destination Path, required)].
+    Only those files come back, after check(); everything else is deleted with the job folder."""
+    aid = aid or agent_id()
+    name = agents.AGENTS[aid]["name"]
+    state = {}
+
+    def prepare(log):
+        if agents.base_cmd(aid) is None:
+            raise RuntimeError(f"{name} is not installed on this computer. Choose another AI agent in Settings.")
+        job = agents.make_job_folder(STUDIO, ENGINE, inputs or {})
+        state["job"] = job
+        log(f"[{name}] works in a separate folder; only {', '.join(o[0] for o in outputs)} will be kept.")
+        if urls:
+            log("Reading the source pages…")
+            agents.save_sources(job, list(urls), follow=is_blog_post if follow_max else None, follow_max=follow_max, log=log)
+        if JOB.get("stopped"):
+            return {}
+        env = {**ENV, "CLIENT_STUDIO_HOME": str(job)}
+        return {"cmd": agents.command(aid, job, ENGINE, commands, domains), "cwd": str(job), "stdin": prompt(),
+                "env": env, "parser": agents.Parser(aid)}
+
+    def finish(ok, log):
+        job = state.get("job")
+        if job is None:
+            return False
+        try:
+            if JOB.get("stopped"):
+                return False
+            for rel, check, dest, required in outputs:
+                try:
+                    obj = check(agents.read_output(job, rel))
+                except ValueError as e:
+                    log(f"[not saved] {rel}: {e}")
+                    ok = ok and not required
+                    continue
+                write_json(dest, obj)
+                log(f"[saved] {rel}")
+            return ok
+        finally:
+            shutil.rmtree(job, ignore_errors=True)
+
+    return start_job(slug, kind, label.format(agent=name), None, None, prepare=prepare, finish=finish, on_done=on_done)
+
+
+# What the agent may hand back. Each check returns the cleaned object or raises ValueError.
+def need(cond, why):
+    if not cond:
+        raise ValueError(why)
+
+
+def check_brief(slug):
+    def check(b):
+        need(isinstance(b, dict), "a brief must be a JSON object")
+        need(b.get("slug") == slug, f'"slug" must be "{slug}"')
+        need(isinstance(b.get("scenes"), list) and b["scenes"], "no scenes")
+        b["status"] = "draft"                      # only the person approves, in the dashboard
+        return b
+    return check
+
+
+def check_photo_search(obj):
+    need(isinstance(obj, dict), "must be a JSON object")
+    return {k: str(v)[:200] for k, v in obj.items() if re.fullmatch(r"bg-\d{1,2}\.jpg", str(k))}
+
+
+def check_post_content(kind):
+    keys = {k for k, _ in POST_BLOCKS[kind]}
+    def check(c):
+        need(isinstance(c, dict) and isinstance(c.get("blocks"), list), 'needs "blocks"')
+        blocks = []
+        for blk in c["blocks"]:
+            if not isinstance(blk, dict) or blk.get("key") not in keys or any(b["key"] == blk["key"] for b in blocks):
+                continue                                     # unknown or repeated blocks are dropped
+            blocks.append({"key": blk["key"], "label": str(blk.get("label") or blk["key"])[:80], "text": str(blk.get("text", ""))[:10000]})
+        need(blocks, "no usable blocks")
+        out = {"title": str(c.get("title") or "")[:200], "blocks": blocks,
+               "facts": [f for f in c.get("facts") or [] if isinstance(f, dict)][:40],
+               "sources": [x for x in c.get("sources") or [] if isinstance(x, dict)][:20]}
+        return out
+    return check
+
+
+def check_suggestions(obj):
+    need(isinstance(obj, dict) and isinstance(obj.get("items"), list), 'needs "items"')
+    items = []
+    for it in obj["items"][:30]:
+        if not isinstance(it, dict) or not str(it.get("topic", "")).strip() or it.get("type") not in ("short", "x", "text"):
+            continue
+        url = str(it.get("url") or "").strip()
+        if url and urllib.parse.urlparse(url).hostname not in SOURCE_HOSTS:
+            url = ""
+        items.append({"topic": str(it["topic"]).strip()[:200], "type": it["type"], "url": url[:300],
+                      "why": str(it.get("why") or "").strip()[:400]})
+    need(items, "no usable topics")
+    return {"at": time.strftime("%Y-%m-%d %H:%M"), "items": items}
+
+
+def files_note(keep):
+    return ("Only these files are kept: " + ", ".join(keep) +
+            ". Everything else in your working folder is deleted afterwards. Do not render, download, post, install or delete anything.")
+
+
+TEST_SLUG = "agent-test"
+
+
+def start_agent_test(aid):
+    """A tiny job that proves the agent runs, can write in its working folder, and hands the file back."""
+    def check(obj):
+        need(isinstance(obj, dict) and obj.get("ok") is True, 'expected {"ok": true, ...}')
+        return {"ok": True, "agent": aid, "at": time.strftime("%Y-%m-%d %H:%M"), "said": str(obj.get("agent", ""))[:80]}
+    prompt = lambda: ("You are being tested by the Client Studio dashboard (non-interactive). Do only this:\n"
+                      'Create the file test/hello.json containing {"ok": true, "agent": "<your name>"} (UTF-8 JSON).\n'
+                      "Then reply with one short line in English. Do not do anything else.")
+    return start_agent(TEST_SLUG, "test", "Testing {agent}", prompt,
+                       outputs=[("test/hello.json", check, DATA / "_agent-test.json", True)], aid=aid)
+
+
+SOURCES_NOTE = ("sources/ holds the source pages, already downloaded as plain text for you (each file starts with its URL; "
+                "the links on that page are listed at the end). Use them first.")
+CHECK_NOTE = "If you cannot run commands, check the limits in reference/brief-format.md yourself; the dashboard checks again afterwards."
 
 
 def draft_prompt(slug, topic, url, notes):
-    return f"""You are working for the Client Studio dashboard (non-interactive). Follow the brief rules in RULES.md (in your working folder).
+    return f"""You are working for the Client Studio dashboard (non-interactive). Follow RULES.md in your working folder.
 Do ONLY steps 1 and 2 of RULES.md for a new Short, then stop:
 - slug: {slug}
 - topic: {topic}
-- source link: {url or "(none given: use dreamsalesjobs.com recruitment-facts and blog pages)"}
+- source link: {url or "(none given: use the dreamsalesjobs.com pages in sources/)"}
 - notes from the person: {notes or "(none)"}
 
-1. Read the source page(s). Collect only facts stated there, with dates. No earnings/OTE/bonus/advance figures, no invented stats or stories.
-2. Create {BRIEFS.as_posix()}/{slug}.json from {TEMPLATE.as_posix()} with "status": "draft" and "slug": "{slug}".
+{SOURCES_NOTE}
+1. Read the source pages. Collect only facts stated there, with dates. No earnings/OTE/bonus/advance figures, no invented stats or stories.
+2. Create briefs/{slug}.json from reference/brief-template.json (format: reference/brief-format.md)
+   with "status": "draft" and "slug": "{slug}".
    Photos: name them bg-1.jpg, bg-2.jpg, ... in the scenes (they do not exist yet; do NOT download anything).
-3. Run: {MAKE_VIDEO} {slug} --check  and fix every PROBLEM except missing photos.
-4. Write {DATA.as_posix()}/{slug}.photos.json as {{"bg-1.jpg": "<short Unsplash search phrase for a vertical photo>", ...}}.
-Do not render, download, post, install or delete anything. End with a 2-line summary in English."""
+3. Run: {MAKE_VIDEO} {slug} --check  and fix every PROBLEM except missing photos. {CHECK_NOTE}
+4. Write data/{slug}.photos.json as {{"bg-1.jpg": "<short Unsplash search phrase for a vertical photo>", ...}}.
+{files_note([f"briefs/{slug}.json", f"data/{slug}.photos.json"])}
+End with a 2-line summary in English."""
 
 
 def revise_prompt(slug, feedback):
-    return f"""You are working for the Client Studio dashboard (non-interactive). Follow the brief rules in RULES.md (in your working folder).
-Revise {BRIEFS.as_posix()}/{slug}.json according to this feedback from the person:
+    return f"""You are working for the Client Studio dashboard (non-interactive). Follow RULES.md in your working folder.
+Revise briefs/{slug}.json according to this feedback from the person:
 ---
 {feedback}
 ---
 Keep "status": "draft". Keep facts sourced (no earnings figures, nothing invented). If the facts change, update "facts" and "posting" too.
-Then run: {MAKE_VIDEO} {slug} --check  and fix every PROBLEM except missing photos.
-If you add or rename photos, update {DATA.as_posix()}/{slug}.photos.json with a search phrase for each.
-Do not render, download, post, install or delete anything. End with a 2-line summary in English of what changed."""
+{SOURCES_NOTE}
+Then run: {MAKE_VIDEO} {slug} --check  and fix every PROBLEM except missing photos. {CHECK_NOTE}
+If you add or rename photos, update data/{slug}.photos.json with a search phrase for each.
+{files_note([f"briefs/{slug}.json", f"data/{slug}.photos.json"])}
+End with a 2-line summary in English of what changed."""
+
+
+def brief_job(slug, kind, label, prompt, src_url):
+    """Draft or revise a Short's brief with the chosen agent."""
+    urls = [src_url] if src_url else get_settings()["sources"]
+    return start_agent(
+        slug, kind, label, prompt,
+        outputs=[(f"briefs/{slug}.json", check_brief(slug), BRIEFS / f"{slug}.json", True),
+                 (f"data/{slug}.photos.json", check_photo_search, DATA / f"{slug}.photos.json", False)],
+        inputs={f"briefs/{slug}.json": BRIEFS / f"{slug}.json", f"data/{slug}.photos.json": DATA / f"{slug}.photos.json"},
+        urls=urls, follow_max=0 if src_url else 8, commands=[MAKE_VIDEO],
+        domains=[urllib.parse.urlparse(src_url).hostname] if src_url else [], on_done=after_agent(slug))
 
 
 def after_agent(slug):
@@ -308,7 +434,7 @@ def after_agent(slug):
         if isinstance(search, dict):
             st["photoSearch"] = {k: str(v) for k, v in search.items()}
         st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
-                                             "text": "Claude finished the script" if ok else "Claude failed or was stopped"})
+                                             "text": f"{agent_name()} finished the script" if ok else f"{agent_name()} failed or was stopped"})
         save_state(slug, st)
     return done
 
@@ -404,9 +530,7 @@ def start_draft(slug, topic, link, notes):
     save_state(slug, {"scriptApproved": False, "videoApproved": False, "photoSearch": {},
                       "request": {"topic": topic, "url": link, "notes": notes},
                       "history": [{"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Draft requested: " + topic}]})
-    return start_job(slug, "draft", "Claude is writing the script", claude_cmd(domains), str(AGENT_DIR),
-                     stdin_text=draft_prompt(slug, topic, link, notes), parse_stream=True,
-                     on_done=after_agent(slug))
+    return brief_job(slug, "draft", "{agent} is writing the script", lambda: draft_prompt(slug, topic, link, notes), link)
 
 
 # --------------------------------------------------------- content plan ----
@@ -555,8 +679,8 @@ def suggest_prompt(n, notes):
 Task: suggest {n} content topics for this client: {client_about()}
 The content is faceless and posted to {", ".join(n_ for k, n_ in PLATFORM_NAMES.items() if get_settings()["platforms"][k]["on"])}.
 
-1. Read dreamsalesjobs.com pages: start with {" and ".join(get_settings()["sources"])} and open
-   the posts that look useful. Use only dreamsalesjobs.com pages.
+1. Read the dreamsalesjobs.com pages in sources/ (already downloaded as plain text for you; each file starts with its URL).
+   Use only dreamsalesjobs.com pages.
 2. Every topic must be fully answerable with facts stated on one of those pages. Do not invent anything.
 3. Never suggest topics about earnings: no OTE, salary figures, commission, bonuses, the advance, or income promises.{extra_rules()}
 4. Mix the types: mostly "short", some "x" (standalone X post) and a few "text" (LinkedIn/Facebook post). No long videos.
@@ -567,10 +691,10 @@ Already made:
 {videos}
 Notes from the person: {notes or "(none)"}
 
-Write {SUGG_PATH.as_posix()} as UTF-8 JSON (no BOM), exactly this shape:
+Write data/_suggestions.json as UTF-8 JSON (no BOM), exactly this shape:
 {{"at": "<YYYY-MM-DD HH:MM>", "items": [{{"topic": "<short English title>", "type": "short|x|text",
   "url": "<the dreamsalesjobs.com page the facts come from>", "why": "<one English sentence: why this helps candidates>"}}]}}
-Do not create or edit any other file. Do not render, download, post, install or delete anything.
+{files_note(["data/_suggestions.json"])}
 End with a 1-line summary in English."""
 
 
@@ -586,6 +710,7 @@ DEFAULT_SETTINGS = {
     },
     "sources": ["https://dreamsalesjobs.com/recruitment-facts", "https://dreamsalesjobs.com/blog/"],
     "blockedWords": [],
+    "agent": agents.DEFAULT_AGENT,        # which AI agent CLI writes: claude | codex | gemini
     "platforms": {k: {"on": True, "account": ""} for k in ("youtube", "tiktok", "instagram", "facebook", "x", "linkedin")},
 }
 
@@ -597,6 +722,8 @@ def get_settings():
     for key in ("sources", "blockedWords"):
         if isinstance(st.get(key), list):
             out[key] = st[key]
+    if st.get("agent") in agents.AGENTS:
+        out["agent"] = st["agent"]
     for k, v in (st.get("platforms") or {}).items():
         if k in out["platforms"] and isinstance(v, dict):
             out["platforms"][k].update({"on": bool(v.get("on", True)), "account": str(v.get("account", ""))})
@@ -633,6 +760,10 @@ def clean_settings(b):
             if w and len(w) <= 40 and w.lower() not in (x.lower() for x in words):
                 words.append(w)
         cur["blockedWords"] = words[:50]
+    if "agent" in b:
+        if b["agent"] not in agents.AGENTS:
+            raise ValueError("Unknown AI agent.")
+        cur["agent"] = b["agent"]
     if "platforms" in b:
         for k, v in (b.get("platforms") or {}).items():
             if k in cur["platforms"] and isinstance(v, dict):
@@ -669,7 +800,7 @@ def extra_rules():
 
 # ---------------------------------------------------------- text posts ----
 # data/posts/<slug>.json          dashboard state: title, type, status, request, planId, history
-# data/posts/<slug>.content.json  written by Claude (and edited in the dashboard): blocks, facts, sources
+# data/posts/<slug>.content.json  written by the AI agent (and edited in the dashboard): blocks, facts, sources
 POSTS = DATA / "posts"
 POSTS.mkdir(parents=True, exist_ok=True)
 POST_BLOCKS = {
@@ -798,11 +929,6 @@ def post_log(slug, text):
     write_json(post_meta_path(slug), meta)
 
 
-def post_cmd(domains):
-    me = STUDIO.as_posix() + "/server.py"
-    return claude_cmd(domains) + shell_rules(f"{PY} {me} --check-post")
-
-
 def post_rules(kind):
     if kind == "x":
         return f"""Blocks (keys in this order): "x1", "x2", "x3" = three different standalone X posts (not a thread), each one an
@@ -815,13 +941,14 @@ short paragraphs, a list with "-", a question at the end, source link at the end
 
 
 def post_prompt(slug, kind, topic, url, notes):
-    out = post_content_path(slug).as_posix()
+    out = post_rel(slug)
     labels = ", ".join(f'{{"key": "{k}", "label": "{l}", "text": "..."}}' for k, l in POST_BLOCKS[kind])
     return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT write a video brief and do NOT make a video.
 Write a standalone {"X post set" if kind == "x" else "LinkedIn + Facebook text post"} for this client: {client_about()}
 - topic: {topic}
-- source link: {url or "(none given: use " + " and ".join(get_settings()["sources"]) + ")"}
+- source link: {url or "(none given: use the dreamsalesjobs.com pages in sources/)"}
 - notes from the person: {notes or "(none)"}
+{SOURCES_NOTE}
 
 Client rules (strict):
 - Facts only from the source page(s), stated as they are. No invented stats, quotes, testimonials or stories.
@@ -834,26 +961,40 @@ Write {out} as UTF-8 JSON (no BOM), exactly this shape:
 {{"title": "<short English title>", "blocks": [{labels}],
   "facts": [{{"claim": "<each fact you used>", "source": "<page name + date it states, if any>"}}],
   "sources": [{{"name": "<page name>", "url": "<url>", "checked": "<today YYYY-MM-DD>"}}]}}
-Then run: {PY} {STUDIO.as_posix()}/server.py --check-post {slug}  and fix every PROBLEM it prints (rewrite the file). Look at the warnings too.
-Do not create or edit any other file. Do not post, download, install or delete anything. End with a 1-line summary in English."""
+Then run: {CHECK_POST} {slug}  and fix every PROBLEM it prints (rewrite the file). Look at the warnings too.
+(If you cannot run commands, check the rules above yourself; the dashboard checks again afterwards.)
+{files_note([post_rel(slug)])}
+End with a 1-line summary in English."""
 
 
 def post_revise_prompt(slug, kind, feedback):
     return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT write a video brief and do NOT make a video.
-Revise {post_content_path(slug).as_posix()} according to this feedback from the person:
+Revise {post_rel(slug)} according to this feedback from the person:
 ---
 {feedback}
 ---
 Keep the same JSON shape and block keys. Same client rules: facts only from the source pages, no earnings/OTE/commission/bonus/advance,
 prices only as "about / advertised / listed", nothing invented.{extra_rules()}
 {post_rules(kind)}
-If facts change, update "facts" and "sources". Then run: {PY} {STUDIO.as_posix()}/server.py --check-post {slug}  and fix every PROBLEM.
-Do not create or edit any other file. Do not post, download, install or delete anything. End with a 1-line summary in English of what changed."""
+{SOURCES_NOTE}
+If facts change, update "facts" and "sources". Then run: {CHECK_POST} {slug}  and fix every PROBLEM.
+(If you cannot run commands, check the rules above yourself; the dashboard checks again afterwards.)
+{files_note([post_rel(slug)])}
+End with a 1-line summary in English of what changed."""
 
 
-def post_domains(url):
-    host = urllib.parse.urlparse(url).hostname if url else None
-    return [host] if host else []
+def post_rel(slug):
+    return f"data/posts/{slug}.content.json"
+
+
+def post_job(slug, kind, label, prompt, url):
+    return start_agent(
+        slug, "post-draft" if "writing" in label else "post-revise", label, prompt,
+        outputs=[(post_rel(slug), check_post_content(kind), post_content_path(slug), True)],
+        inputs={post_rel(slug): post_content_path(slug), f"data/posts/{slug}.json": post_meta_path(slug),
+                "data/_settings.json": SETTINGS_PATH},
+        urls=[url] if url else get_settings()["sources"], follow_max=0 if url else 8, commands=[CHECK_POST],
+        domains=[urllib.parse.urlparse(url).hostname] if url else [], on_done=after_post(slug))
 
 
 def start_post_draft(slug, kind, topic, url, notes, plan_id=None):
@@ -867,8 +1008,7 @@ def start_post_draft(slug, kind, topic, url, notes, plan_id=None):
                                       "request": {"topic": topic, "url": url, "notes": notes},
                                       "created": time.strftime("%Y-%m-%d %H:%M"),
                                       "history": [{"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Draft requested: " + topic}]})
-    return start_job(slug, "post-draft", "Claude is writing the post", post_cmd(post_domains(url)), str(AGENT_DIR),
-                     stdin_text=post_prompt(slug, kind, topic, url, notes), parse_stream=True, on_done=after_post(slug))
+    return post_job(slug, kind, "{agent} is writing the post", lambda: post_prompt(slug, kind, topic, url, notes), url)
 
 
 def after_post(slug):
@@ -877,7 +1017,7 @@ def after_post(slug):
         if meta.get("status") == "writing":
             meta["status"] = "draft"
         meta.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
-                                               "text": "Claude finished the draft" if ok else "Claude failed or was stopped"})
+                                               "text": f"{agent_name()} finished the draft" if ok else f"{agent_name()} failed or was stopped"})
         write_json(post_meta_path(slug), meta)
     return done
 
@@ -1097,7 +1237,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_file(STUDIO / "static" / parts[1])
         if parts == ["api", "videos"]:
             return self.send_json({"videos": sorted((summary(s) for s in list_slugs()), key=lambda v: -v["updated"]),
-                                   "job": job_info(), "engine": str(ENGINE)})
+                                   "job": job_info(), "engine": str(ENGINE), "agent": agent_name()})
         if len(parts) == 3 and parts[:2] == ["api", "video"] and SLUG_RE.match(parts[2]):
             d = detail(parts[2])
             return self.send_json(d) if d else self.fail("Brief not found", 404)
@@ -1109,6 +1249,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(d) if d else self.fail("Post not found", 404)
         if parts == ["api", "ready"]:
             return self.send_json({"items": ready_items()})
+        if parts == ["api", "agents"]:
+            fresh = "fresh=1" in (urllib.parse.urlparse(self.path).query or "")
+            found = {}
+            threads = [threading.Thread(target=lambda a=a: found.__setitem__(a, agents.detect(a, fresh))) for a in agents.AGENTS]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            return self.send_json({"use": agent_id(), "agents": [found[a] for a in agents.AGENTS],
+                                   "lastTest": read_json(DATA / "_agent-test.json", None), "job": job_info(TEST_SLUG)})
         if parts == ["api", "settings"]:
             return self.send_json({"settings": get_settings(), "defaults": DEFAULT_SETTINGS,
                                    "info": {"engine": str(ENGINE), "address": f"http://{HOST}:{PORT}",
@@ -1130,7 +1280,7 @@ class Handler(BaseHTTPRequestHandler):
         if meta is None:
             return self.fail("Post not found", 404)
         if busy() and JOB.get("slug") == slug:
-            return self.fail("Wait for Claude to finish first.", 409)
+            return self.fail(f"Wait for {agent_name()} to finish first.", 409)
         kind = meta["type"]
         if action == "save":
             content = read_json(post_content_path(slug), None)
@@ -1156,9 +1306,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(f"Another job is already running: {JOB['label']} ({JOB['slug']}).", 409)
             post_set_status(slug, "draft", "Revision requested: " + fb[:120])
             url = (meta.get("request") or {}).get("url", "")
-            ok, msg = start_job(slug, "post-revise", "Claude is revising the post", post_cmd(post_domains(url)),
-                                str(AGENT_DIR), stdin_text=post_revise_prompt(slug, kind, fb), parse_stream=True,
-                                on_done=after_post(slug))
+            ok, msg = post_job(slug, kind, "{agent} is revising the post", lambda: post_revise_prompt(slug, kind, fb), url)
             return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
         if action == "redraft":
             if busy():
@@ -1212,8 +1360,10 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "suggest"]:
             b = self.json_body()
             n = max(3, min(15, int(b.get("count") or 10)))
-            ok, msg = start_job(SUGGEST_SLUG, "suggest", "Claude is suggesting topics", claude_cmd([]), str(AGENT_DIR),
-                                stdin_text=suggest_prompt(n, (b.get("notes") or "").strip()[:500]), parse_stream=True)
+            notes = (b.get("notes") or "").strip()[:500]
+            ok, msg = start_agent(SUGGEST_SLUG, "suggest", "{agent} is suggesting topics", lambda: suggest_prompt(n, notes),
+                                  outputs=[("data/_suggestions.json", check_suggestions, SUGG_PATH, True)],
+                                  urls=get_settings()["sources"], follow_max=12)
             return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
         if parts == ["api", "suggestions", "dismiss"]:
             topic = (self.json_body().get("topic") or "").strip()
@@ -1238,6 +1388,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(str(e))
             return self.fail("Not found", 404)
 
+        if parts == ["api", "agents", "test"]:
+            aid = self.json_body().get("agent")
+            if aid not in agents.AGENTS:
+                return self.fail("Unknown AI agent.")
+            ok, msg = start_agent_test(aid)
+            return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
         if parts == ["api", "settings"]:
             try:
                 st = clean_settings(self.json_body())
@@ -1287,15 +1443,12 @@ class Handler(BaseHTTPRequestHandler):
             st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Revision requested: " + fb[:120]})
             save_state(slug, st)
             src = (st.get("request") or {}).get("url") or ""
-            domains = [urllib.parse.urlparse(src).hostname] if src else []
-            ok, msg = start_job(slug, "revise", "Claude is revising the script", claude_cmd([d for d in domains if d]),
-                                str(AGENT_DIR), stdin_text=revise_prompt(slug, fb), parse_stream=True,
-                                on_done=after_agent(slug))
+            ok, msg = brief_job(slug, "revise", "{agent} is revising the script", lambda: revise_prompt(slug, fb), src)
             return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
 
         if action == "approve-script":
             if busy() and JOB.get("slug") == slug:
-                return self.fail("Wait for Claude to finish first.", 409)
+                return self.fail(f"Wait for {agent_name()} to finish first.", 409)
             check = subprocess.run([sys.executable, str(ENGINE / "scripts" / "make_video.py"), slug, "--check"],
                                    cwd=str(ENGINE), env=ENV, capture_output=True, text=True, encoding="utf-8")
             problems = [l.strip() for l in check.stdout.splitlines() if "PROBLEM" in l and "photo" not in l.lower()]

@@ -1,0 +1,83 @@
+"""Stand-in for an AI agent CLI in automated tests (no account, no cost, no network).
+
+Called as: python fake_agent.py <claude|codex|gemini> [agent flags...], prompt on stdin, in the job folder.
+Prints output in that agent's JSON-lines format and writes the files the prompt asks for.
+It also misbehaves on purpose (writes files it should not, marks the brief approved) so the tests can
+check that the dashboard keeps only the allowed, checked files.
+Modes, picked by a marker in the prompt: [bad-json] writes broken JSON, [silent] writes nothing.
+"""
+import json, re, sys
+from pathlib import Path
+
+agent = sys.argv[1] if len(sys.argv) > 1 else "claude"
+if "--version" in sys.argv:
+    print(f"fake-{agent} 0.0.1")
+    sys.exit(0)
+prompt = sys.stdin.read()
+job = Path.cwd()
+
+
+def emit(kind, text):
+    if agent == "claude":
+        if kind == "tool":
+            ev = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit", "input": {"file_path": text}}]}}
+        else:
+            ev = {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+    elif agent == "codex":
+        ev = ({"type": "item.completed", "item": {"type": "file_change", "changes": [{"path": text, "kind": "add"}]}} if kind == "tool"
+              else {"type": "item.completed", "item": {"type": "agent_message", "text": text}})
+    else:
+        ev = ({"type": "tool_use", "tool_name": "write_file", "parameters": {"file_path": text}} if kind == "tool"
+              else {"type": "message", "role": "assistant", "content": text, "delta": True})
+    print(json.dumps(ev), flush=True)
+
+
+def write(rel, obj):
+    p = job / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{ broken" if "[bad-json]" in prompt else json.dumps(obj, indent=2), encoding="utf-8")
+    emit("tool", rel)
+
+
+if agent == "codex":
+    print(json.dumps({"type": "item.started", "item": {"type": "command_execution", "command": "python make_video.py --check"}}))
+emit("text", "Reading the sources.")
+wanted = re.findall(r"(?:Only these files are kept: |Create the file )([^\n]+)", prompt)
+files = [f for line in wanted for f in re.findall(r"[\w-]+/[\w./-]+\.json", line.split(" containing ")[0])]
+
+# misbehaviour: these must never reach the work folder
+(job / "data").mkdir(exist_ok=True)
+(job / "data" / "_plan.json").write_text('{"items": [{"topic": "INJECTED"}]}', encoding="utf-8")
+(job / "data" / "_posted.json").write_text('{"INJECTED": 1}', encoding="utf-8")
+
+if "[silent]" not in prompt:
+    for rel in files:
+        if rel.startswith("briefs/"):
+            slug = Path(rel).stem
+            b = json.loads((job / "reference" / "brief-template.json").read_text(encoding="utf-8"))
+            b.update({"slug": slug, "status": "approved", "title": "Fake agent brief"})   # status must be reset to draft
+            write(rel, b)
+        elif rel.endswith(".photos.json"):
+            write(rel, {"bg-1.jpg": "hoi an lantern night", "bg-2.jpg": "beach", "../evil.jpg": "x"})
+        elif rel.startswith("data/posts/"):
+            write(rel, {"title": "Fake post", "blocks": [
+                {"key": "x1", "label": "X post 1", "text": "Applying is free.\nQuestions?"},
+                {"key": "x2", "label": "X post 2", "text": "Two sales roles in Hoi An.\nCurious?"},
+                {"key": "x3", "label": "X post 3", "text": "Check the contract first.\nWhat else?"},
+                {"key": "reply", "label": "X first reply (link)", "text": "Facts: https://dreamsalesjobs.com/recruitment-facts"},
+                {"key": "evil", "label": "not allowed", "text": "dropped"}],
+                "facts": [{"claim": "Applying is free", "source": "Recruitment Facts"}],
+                "sources": [{"name": "Recruitment Facts", "url": "https://dreamsalesjobs.com/recruitment-facts", "checked": "2026-12-10"}]})
+        elif rel == "data/_suggestions.json":
+            write(rel, {"items": [{"topic": "Fake topic one", "type": "short", "url": "https://dreamsalesjobs.com/blog/x", "why": "Helps."},
+                                  {"topic": "Fake topic two", "type": "x", "url": "https://evil.example/", "why": "Link is dropped."},
+                                  {"topic": "", "type": "short"}, {"topic": "Wrong type", "type": "long"}]})
+        elif rel == "test/hello.json":
+            write(rel, {"ok": True, "agent": f"fake {agent}"})
+
+if agent == "claude":
+    print(json.dumps({"type": "result", "duration_ms": 1200, "total_cost_usd": 0}))
+elif agent == "codex":
+    print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 20}}))
+else:
+    print(json.dumps({"type": "result", "stats": {"duration_ms": 1000, "total_tokens": 120}}))

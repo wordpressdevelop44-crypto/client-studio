@@ -59,7 +59,7 @@
   <dialog id="newDlg" class="dlg">
     <form method="dialog" id="newForm">
       <h2>New Short</h2>
-      <p class="muted">Claude reads the source and drafts a script. Nothing is rendered or downloaded yet.</p>
+      <p class="muted"><span class="agent-name">Claude</span> reads the source and drafts a script. Nothing is rendered or downloaded yet.</p>
       <label>Topic <span class="req">*</span>
         <input name="topic" required placeholder="e.g. Cost of living in Hoi An vs Sydney">
       </label>
@@ -69,7 +69,7 @@
       <label>Short name (slug, optional)
         <input name="slug" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated from the topic">
       </label>
-      <label>Notes for Claude
+      <label>Notes for <span class="agent-name">Claude</span>
         <textarea name="notes" rows="3" placeholder="e.g. focus on rent, relaxed tone"></textarea>
       </label>
       <div class="row end">
@@ -83,7 +83,7 @@
   <dialog id="postDlg" class="dlg">
     <form method="dialog" id="postForm">
       <h2>New post</h2>
-      <p class="muted">Claude reads the source and writes the post. Nothing is posted.</p>
+      <p class="muted"><span class="agent-name">Claude</span> reads the source and writes the post. Nothing is posted.</p>
       <label>Topic <span class="req">*</span>
         <input name="topic" required placeholder="e.g. Applying through Dream Sales Jobs is free">
       </label>
@@ -96,7 +96,7 @@
       <label>Source link
         <input name="url" type="url" placeholder="https://dreamsalesjobs.com/recruitment-facts">
       </label>
-      <label>Notes for Claude
+      <label>Notes for <span class="agent-name">Claude</span>
         <textarea name="notes" rows="2" placeholder="e.g. friendly tone, end with a question"></textarea>
       </label>
       <div class="row end">
@@ -154,11 +154,11 @@
     </form>
   </dialog>
 
-  <!-- ask Claude for topics -->
+  <!-- ask <span class="agent-name">Claude</span> for topics -->
   <dialog id="suggestDlg" class="dlg">
     <form method="dialog" id="suggestForm">
-      <h2>Suggest topics with Claude</h2>
-      <p class="muted">Claude reads dreamsalesjobs.com and suggests topics that can be backed by facts on those pages. Nothing is added to the plan until you pick it.</p>
+      <h2>Suggest topics with <span class="agent-name">Claude</span></h2>
+      <p class="muted"><span class="agent-name">Claude</span> reads dreamsalesjobs.com and suggests topics that can be backed by facts on those pages. Nothing is added to the plan until you pick it.</p>
       <label>How many topics
         <select name="count"><option>5</option><option selected>10</option><option>15</option></select>
       </label>

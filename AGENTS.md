@@ -1,6 +1,6 @@
 # AGENTS.md — Client Studio
 
-> If you were started by the dashboard inside `agent/` to draft or revise a brief, follow only the request you were given and `agent/CLAUDE.md`; the development notes below are not your task.
+> If you were started by the dashboard (in a `cs-agent-*` job folder) to draft or revise something, follow only the request you were given and `RULES.md`; the development notes below are not your task.
 
 ## What this is
 **Client Studio** is a local dashboard for making faceless vertical Shorts (YouTube Shorts / Reels / TikTok, plus captions for FB, LinkedIn, X) for one client:
@@ -30,7 +30,7 @@ It replaces doing the workflow in AgentOS (AgentOS updates overwrite custom code
 ```
 Browser  ──►  server.py (Python stdlib + Pillow, 127.0.0.1:3838)
                 ├─ static/index.html, app.js, style.css   (UI, polls /api/videos every 2 s)
-                ├─ claude -p  (cwd agent/, narrow --allowedTools)  → drafts / revises briefs
+                ├─ AI agent (agents.py: Claude / Codex / Gemini, chosen in Settings) in a throw-away job folder → drafts / revisions / ideas
                 └─ python <ENGINE>/scripts/make_video.py <slug>   → voice → render → QC → posting pack
 ENGINE = ./engine   (clean Remotion 4.0.549 project, only OrangeShort; env CLIENT_STUDIO_ENGINE overrides)
 WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides; passed to make_video.py)
@@ -41,8 +41,20 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   Old layout → `python tools/migrate_data.py --engine <old engine> [--apply]` (copies only, never overwrites).
   On this PC the old engine `C:\Ghatfan\Coba\short-explainer` is left untouched; `engine/node_modules` is a junction to its node_modules.
 - One job at a time (`JOB` in server.py); logs kept in memory and in `WORK/data/logs/<slug>-<kind>.log`.
-- Claude output is `--output-format stream-json`, turned into readable lines by `parse_claude_line`.
-- Claude's allowed tools (`claude_cmd`): Read engine, Read/Edit `WORK/briefs/**`, Read/Edit `WORK/data/**`, `make_video.py` (Bash; + PowerShell on Windows), WebSearch, WebFetch only for dreamsalesjobs.com + the source link's domain. Path rules via `path_rule()` (`//c/...` on Windows, `//Users/...` on macOS). Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more).
+- AI agents (`agents.py`, `start_agent` in server.py). Security is enforced by the server, not by the agent:
+  each run gets a fresh temp job folder (`cs-agent-*`) with RULES.md (+ CLAUDE.md/AGENTS.md/GEMINI.md), `reference/`
+  (brief template + format), `sources/` (pages the server downloaded as text: the link, or Settings sources + up to 8-12 blog posts)
+  and copies of the files to change. Afterwards the server reads back only the task's output files, checks them
+  (`check_brief` forces `status: draft`, `check_photo_search`, `check_post_content` drops unknown blocks, `check_suggestions`
+  drops non-dreamsalesjobs links) and writes them to WORK itself; the job folder is deleted. Agent env has `CLIENT_STUDIO_HOME=<job folder>`
+  so the check commands (`make_video.py --check`, `server.py --check-post`) run against the job folder.
+  Commands: Claude `-p --output-format stream-json --allowedTools` (Read/Edit job folder, Read engine, the 2 check commands,
+  WebSearch, WebFetch dreamsalesjobs.com + link host); Codex `exec --json --sandbox workspace-write --skip-git-repo-check -C <job> -`;
+  Gemini `-p … --output-format stream-json --approval-mode auto_edit` (shell/web fetch refused headless). Prompt on stdin.
+  Output → readable lines by `agents.Parser`. Settings `agent` (default claude); `GET /api/agents` detects installs (`--version`),
+  `POST /api/agents/test` runs a tiny job (writes `data/_agent-test.json`). Gemini CLI: free/Google One users were moved to
+  Antigravity CLI (June 2026); not supported yet. Codex/Gemini event field names are from docs, not yet tried with the real CLIs.
+- Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).
 - The agent **never** renders, downloads, posts, installs or deletes. Those happen only from button clicks.
 
 ### Stages (per slug, `stage_of`)
@@ -82,7 +94,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 | Text posts | `data/posts/<slug>.json` (state) + `<slug>.content.json` (blocks, facts, sources). X set = x1, x2, x3 + reply (link only in reply); text = linkedin + facebook |
 | Post rule check | `python server.py --check-post <slug>` (same `check_post` the dashboard uses) |
 | Dashboard state per video | `data/<slug>.json` (`scriptApproved`, `videoApproved`, `photoSearch`, `request`, `history`) |
-| Agent working folder | `agent/` (`CLAUDE.md` + `RULES.md`) |
+| Agent instructions | `agent/` (`CLAUDE.md` + `RULES.md`, copied into every job folder) · adapters `agents.py` |
 | Briefs | `WORK/briefs/<slug>.json` — schema in `engine/briefs/README.md`, template `engine/briefs/_template.json` |
 | Composition | `engine/src/orange/OrangeShort.tsx` (data-driven "Editorial Orange"), registered in `engine/src/Root.tsx` |
 | Pipeline | `engine/scripts/make_video.py <slug> [--check] [--step voice\|render\|qc\|pack] [--force-voice] [--allow-draft]` |
@@ -109,7 +121,7 @@ Preview tool config: `C:\Proyek\agent-os\.claude\launch.json` → `client-studio
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 86 checks; starts its own server copy on port 3939
+python tests\test_server.py      # 123 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\render_smoke.py     # full voice -> render -> QC -> pack of a sample Short (~4 min, needs internet for the voice)
 ```
 GitHub Actions: `.github/workflows/tests.yml` (Linux, every push: server tests + brief check + TypeScript check),
