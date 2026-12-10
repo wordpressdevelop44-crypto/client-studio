@@ -19,7 +19,11 @@ Safety rules built in:
 import argparse, asyncio, hashlib, json, math, os, re, shutil, subprocess, sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent          # engine code (Remotion project)
+# Work folder: briefs/, public/ (images, audio), out/. Client Studio passes CLIENT_STUDIO_HOME so client
+# content lives outside the code; without it the engine works in its own folder as before.
+WORK = Path(os.environ["CLIENT_STUDIO_HOME"]).expanduser() if os.environ.get("CLIENT_STUDIO_HOME") else ROOT
+PUBLIC = WORK / "public"
 FPS, TRANSITION, BUFFER, LAST_HOLD = 30, 16, 22, 18
 SCENE_TYPES = {"title", "steps", "chips", "checklist"}
 DEFAULT_VOICE, DEFAULT_RATE = "en-US-AndrewMultilingualNeural", "+0%"
@@ -36,7 +40,7 @@ def say(msg):
 # ------------------------------------------------------------------ brief
 
 def load_brief(slug):
-    path = ROOT / "briefs" / f"{slug}.json"
+    path = WORK / "briefs" / f"{slug}.json"
     if not path.exists():
         raise BriefError(f"Brief not found: {path}")
     # utf-8-sig: Notepad / PowerShell often save JSON with a BOM
@@ -68,7 +72,7 @@ def validate(brief):
             problems.append(f'scene {i}: missing "headline"')
         bg = s.get("bg", {})
         if "photo" in bg:
-            if not (ROOT / "public" / "images" / brief["slug"] / bg["photo"]).exists():
+            if not (PUBLIC / "images" / brief["slug"] / bg["photo"]).exists():
                 problems.append(f"scene {i}: photo not found: public/images/{brief['slug']}/{bg['photo']}")
         elif bg.get("color") not in ("navy", "cream"):
             problems.append(f'scene {i}: bg needs "photo" or "color": navy|cream')
@@ -121,7 +125,7 @@ async def tts_scene(text, voice, rate, out_mp3):
 def step_voice(brief, force=False):
     slug = brief["slug"]
     voice, rate = brief.get("voice", DEFAULT_VOICE), brief.get("rate", DEFAULT_RATE)
-    audio_dir = ROOT / "public" / "audio" / slug
+    audio_dir = PUBLIC / "audio" / slug
     audio_dir.mkdir(parents=True, exist_ok=True)
     cache_path = audio_dir / "voice-cache.json"
     cache = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
@@ -146,11 +150,11 @@ def step_voice(brief, force=False):
 
     cache_path.write_text(json.dumps(cache, indent=2, ensure_ascii=False), encoding="utf-8")
     props = {"slug": slug, "sourceLine": brief["sourceLine"], "scenes": resolved}
-    out = ROOT / "briefs" / ".resolved" / f"{slug}.json"
+    out = WORK / "briefs" / ".resolved" / f"{slug}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(props, indent=2, ensure_ascii=False), encoding="utf-8")
     total = sum(s["durationInFrames"] for s in resolved) - (n - 1) * TRANSITION
-    say(f"   voice ready: {n} scenes, {total / FPS:.1f} s -> {out.relative_to(ROOT)}")
+    say(f"   voice ready: {n} scenes, {total / FPS:.1f} s -> {out.relative_to(WORK)}")
     return props
 
 
@@ -168,21 +172,22 @@ def step_render(brief, allow_draft=False):
     if brief.get("status") != "approved" and not allow_draft:
         raise BriefError('Brief is not approved yet. After the person approves the script, set "status": "approved".')
     slug = brief["slug"]
-    props = ROOT / "briefs" / ".resolved" / f"{slug}.json"
+    props = WORK / "briefs" / ".resolved" / f"{slug}.json"
     if not props.exists():
         raise BriefError("Run the voice step first.")
-    out = f"out/{slug}.mp4"
-    say(f" - rendering {out} (a few minutes)")
-    r = npx("remotion", "render", "OrangeShort", out, f"--props={props}", "--log=error")
+    out = WORK / "out" / f"{slug}.mp4"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    say(f" - rendering out/{out.name} (a few minutes)")
+    r = npx("remotion", "render", "OrangeShort", str(out), f"--props={props}", f"--public-dir={PUBLIC}", "--log=error")
     if r.returncode != 0:
         raise RuntimeError("Remotion render failed (see output above)")
-    say(f"   rendered {out}")
+    say(f"   rendered out/{out.name}")
 
 
 def audio_mean_db(video, slug):
     import array, math as m, wave
 
-    wav = ROOT / "out" / f".{slug}-qc.wav"
+    wav = WORK / "out" / f".{slug}-qc.wav"
     npx("remotion", "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(video), "-vn",
         "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav), capture=True)
     if not wav.exists():
@@ -201,7 +206,7 @@ def audio_mean_db(video, slug):
 def contact_sheet(video, sheet, duration, slug, cols=6, every=1.5, width=216):
     from PIL import Image
 
-    tmp = ROOT / "out" / f".{slug}-frames"
+    tmp = WORK / "out" / f".{slug}-frames"
     tmp.mkdir(exist_ok=True)
     frames = []
     t = 0.5
@@ -226,7 +231,7 @@ def contact_sheet(video, sheet, duration, slug, cols=6, every=1.5, width=216):
 
 def step_qc(brief):
     slug = brief["slug"]
-    video = ROOT / "out" / f"{slug}.mp4"
+    video = WORK / "out" / f"{slug}.mp4"
     if not video.exists():
         raise BriefError("Render first.")
     info = npx("remotion", "ffprobe", "-v", "error", "-show_entries", "format=duration:stream=width,height,codec_type",
@@ -238,7 +243,7 @@ def step_qc(brief):
     # Remotion's bundled ffmpeg only has the "scale" filter, so measure loudness
     # in Python from a WAV and build the contact sheet with Pillow.
     mean_db = audio_mean_db(video, slug)
-    sheet = ROOT / "out" / f"{slug}-qc.jpg"
+    sheet = WORK / "out" / f"{slug}-qc.jpg"
     contact_sheet(video, sheet, duration, slug)
 
     checks = [
@@ -255,7 +260,7 @@ def step_qc(brief):
               "- Every number on screen matches the facts table below",
               "- Turn on the AI-generated content label when posting", "", "## Facts used", "| Claim | Source |", "|---|---|"]
     lines += [f"| {f['claim']} | {f['source']} |" for f in brief["facts"]]
-    (ROOT / "out" / f"{slug}-qc.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (WORK / "out" / f"{slug}-qc.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     for n, ok, v in checks:
         say(f"   {'PASS' if ok else 'FAIL'}  {n}: {v}")
     say(f"   look at out/{sheet.name} for the frames")
@@ -288,28 +293,31 @@ def step_pack(brief):
     if p.get("xReply"):
         out += ["## X first reply (link)", "```", p["xReply"], "```", ""]
     out += ["## Sources"] + [f"- {s.get('name')}: {s.get('url')} (checked {s.get('checked', '?')})" for s in brief["sources"]]
-    path = ROOT / "out" / f"{slug}-posting.md"
+    path = WORK / "out" / f"{slug}-posting.md"
     path.write_text("\n".join(out) + "\n", encoding="utf-8")
     say(f"   posting pack -> out/{path.name}")
 
     # Show the finished video in AgentOS → Video → Workspace ("Finished Videos").
     # ~/.agentic-os survives AgentOS updates, unlike the app's own code.
-    video = ROOT / "out" / f"{slug}.mp4"
-    if video.exists():
+    video = WORK / "out" / f"{slug}.mp4"
+    agentos = Path.home() / ".agentic-os"
+    if video.exists() and agentos.exists():
         dest = Path.home() / ".agentic-os" / "video-projects" / slug
         dest.mkdir(parents=True, exist_ok=True)
         shutil.copy2(video, dest / f"{slug}.mp4")
         shutil.copy2(path, dest / path.name)
-        qc = ROOT / "out" / f"{slug}-qc.md"
+        qc = WORK / "out" / f"{slug}-qc.md"
         if qc.exists():
             shutil.copy2(qc, dest / qc.name)
         say(f"   AgentOS: copied to Video → Workspace ({dest})")
 
     # Review files in AgentOS → Claude → Workspace, project "client-shorts"
     # (AgentOS skips linked folders, so these are small copies, not the video).
+    if not agentos.exists():
+        return
     review = Path.home() / ".agentic-os" / "claude-projects" / "client-shorts" / slug
     review.mkdir(parents=True, exist_ok=True)
-    for f in (ROOT / "briefs" / f"{slug}.json", path, ROOT / "out" / f"{slug}-qc.md", ROOT / "out" / f"{slug}-qc.jpg"):
+    for f in (WORK / "briefs" / f"{slug}.json", path, WORK / "out" / f"{slug}-qc.md", WORK / "out" / f"{slug}-qc.jpg"):
         if f.exists():
             shutil.copy2(f, review / f.name)
     say(f"   AgentOS: review files in Claude → Workspace → client-shorts/{slug}")

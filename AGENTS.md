@@ -32,11 +32,17 @@ Browser  ──►  server.py (Python stdlib + Pillow, 127.0.0.1:3838)
                 ├─ static/index.html, app.js, style.css   (UI, polls /api/videos every 2 s)
                 ├─ claude -p  (cwd agent/, narrow --allowedTools)  → drafts / revises briefs
                 └─ python <ENGINE>/scripts/make_video.py <slug>   → voice → render → QC → posting pack
-ENGINE = C:\Ghatfan\Coba\short-explainer   (Remotion 4.0.549 project; env CLIENT_STUDIO_ENGINE overrides)
+ENGINE = ./engine   (clean Remotion 4.0.549 project, only OrangeShort; env CLIENT_STUDIO_ENGINE overrides)
+WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides; passed to make_video.py)
 ```
-- One job at a time (`JOB` in server.py); logs kept in memory and in `data/logs/<slug>-<kind>.log`.
+- Cross-platform (Windows + macOS): no hard-coded Windows paths. `WINDOWS` switches taskkill/killpg, explorer/open,
+  PowerShell rules; `PY` = `python` on Windows, the running interpreter on macOS. Mac launcher: `Start Client Studio.command`.
+- Code and content are separate: code in this repo, content in WORK (`data/`, `briefs/`, `public/images|audio/`, `out/`).
+  Old layout → `python tools/migrate_data.py --engine <old engine> [--apply]` (copies only, never overwrites).
+  On this PC the old engine `C:\Ghatfan\Coba\short-explainer` is left untouched; `engine/node_modules` is a junction to its node_modules.
+- One job at a time (`JOB` in server.py); logs kept in memory and in `WORK/data/logs/<slug>-<kind>.log`.
 - Claude output is `--output-format stream-json`, turned into readable lines by `parse_claude_line`.
-- Claude's allowed tools (`claude_cmd`): Read engine, Edit `briefs/**`, Read/Edit `data/**`, `make_video.py` via Bash/PowerShell, `Skill(client-short)`, WebSearch, WebFetch only for dreamsalesjobs.com + the source link's domain. Path rules use the `//c/...` form.
+- Claude's allowed tools (`claude_cmd`): Read engine, Read/Edit `WORK/briefs/**`, Read/Edit `WORK/data/**`, `make_video.py` (Bash; + PowerShell on Windows), WebSearch, WebFetch only for dreamsalesjobs.com + the source link's domain. Path rules via `path_rule()` (`//c/...` on Windows, `//Users/...` on macOS). Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more).
 - The agent **never** renders, downloads, posts, installs or deletes. Those happen only from button clicks.
 
 ### Stages (per slug, `stage_of`)
@@ -76,18 +82,18 @@ ENGINE = C:\Ghatfan\Coba\short-explainer   (Remotion 4.0.549 project; env CLIENT
 | Text posts | `data/posts/<slug>.json` (state) + `<slug>.content.json` (blocks, facts, sources). X set = x1, x2, x3 + reply (link only in reply); text = linkedin + facebook |
 | Post rule check | `python server.py --check-post <slug>` (same `check_post` the dashboard uses) |
 | Dashboard state per video | `data/<slug>.json` (`scriptApproved`, `videoApproved`, `photoSearch`, `request`, `history`) |
-| Agent working folder | `agent/` (+ `agent/CLAUDE.md`) |
-| Briefs | `ENGINE\briefs\<slug>.json` — schema in `ENGINE\briefs\README.md`, template `_template.json` |
-| Composition | `ENGINE\src\orange\OrangeShort.tsx` (data-driven "Editorial Orange"), registered in `src\Root.tsx` |
-| Pipeline | `ENGINE\scripts\make_video.py <slug> [--check] [--step voice\|render\|qc\|pack] [--force-voice] [--allow-draft]` |
-| Outputs | `ENGINE\out\<slug>.mp4`, `-qc.jpg`, `-qc.md`, `-posting.md` |
-| Photos | `ENGINE\public\images\<slug>\bg-N.jpg` |
+| Agent working folder | `agent/` (`CLAUDE.md` + `RULES.md`) |
+| Briefs | `WORK/briefs/<slug>.json` — schema in `engine/briefs/README.md`, template `engine/briefs/_template.json` |
+| Composition | `engine/src/orange/OrangeShort.tsx` (data-driven "Editorial Orange"), registered in `engine/src/Root.tsx` |
+| Pipeline | `engine/scripts/make_video.py <slug> [--check] [--step voice\|render\|qc\|pack] [--force-voice] [--allow-draft]` |
+| Outputs | `WORK/out/<slug>.mp4`, `-qc.jpg`, `-qc.md`, `-posting.md` |
+| Photos | `WORK/public/images/<slug>/bg-N.jpg` (Remotion gets `--public-dir=WORK/public`) |
 | Client notes / video log | Obsidian vault `C:\Users\LENOVO\Obsidian Vault` → `Proyek/Klien - Relokasi Australia.md` |
 | Style guide / templates | `C:\Proyek\agent-os\templates\` (00-style-guide.md: orange #E8663A, navy #16242F, cream #EFE6DA, peach #F4A97F) |
 | Auto-upload research | `C:\Proyek\agent-os\riset-upload-otomatis.md` |
 
-Do not touch in ENGINE: the user's Bali composition `BaliRemoteExplainer`, `VIDEO_STYLE_CONTEXT.md`, the `src-backup-*` folders.
-Unused old files `src/orange/OrangeEditorialVideo.tsx`, `src/data/hoiAnScenes.ts` — delete only if the user agrees.
+Old engine `C:\Ghatfan\Coba\short-explainer`: do not touch the user's Bali composition `BaliRemoteExplainer`, `VIDEO_STYLE_CONTEXT.md`, the `src-backup-*` folders (none of them are in this repo).
+Repo: private GitHub `wordpressdevelop44-crypto/client-studio` (branch `main`). `.gitignore` keeps client data, media and secrets out.
 
 ### Tooling notes
 - Voice: edge-tts 7.4.1, `en-US-AndrewMultilingualNeural`; cached per scene in `public/audio/<slug>/voice-cache.json`.

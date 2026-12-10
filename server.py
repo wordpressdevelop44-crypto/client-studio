@@ -1,27 +1,34 @@
 """Client Studio — local dashboard for the Dream Sales Jobs Short workflow.
 
-Runs only on this computer (127.0.0.1). No extra installs: Python standard library + Pillow.
-    python C:/Proyek/client-studio/server.py        -> http://127.0.0.1:3838
+Runs only on this computer (127.0.0.1). Python standard library + Pillow. Windows and macOS.
+    python server.py   (Windows)   /   python3 server.py   (macOS)      -> http://127.0.0.1:3838
 
-It drives the existing video engine (C:/Ghatfan/Coba/short-explainer, scripts/make_video.py)
-and the Claude Code CLI for writing/revising briefs. It never posts anywhere.
+Code lives here; the video engine is ./engine (Remotion, scripts/make_video.py).
+Client content (plan, posts, briefs, photos, audio, videos) lives in the work folder
+~/ClientStudio (override with CLIENT_STUDIO_HOME), so updating the code never touches it.
+It uses the Claude Code CLI for writing/revising briefs. It never posts anywhere.
 """
-import io, json, os, re, shutil, subprocess, sys, threading, time, urllib.parse, urllib.request
+import io, json, os, re, shutil, signal, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
 HOST, PORT = "127.0.0.1", 3838
+WINDOWS = os.name == "nt"
 STUDIO = Path(__file__).resolve().parent
-ENGINE = Path(os.environ.get("CLIENT_STUDIO_ENGINE", r"C:\Ghatfan\Coba\short-explainer"))
-BRIEFS, OUT, IMAGES = ENGINE / "briefs", ENGINE / "out", ENGINE / "public" / "images"
-DATA, LOGS, AGENT_DIR = STUDIO / "data", STUDIO / "data" / "logs", STUDIO / "agent"
-for d in (DATA, LOGS, AGENT_DIR):
+ENGINE = Path(os.environ.get("CLIENT_STUDIO_ENGINE") or STUDIO / "engine").expanduser().resolve()
+WORK = Path(os.environ.get("CLIENT_STUDIO_HOME") or Path.home() / "ClientStudio").expanduser().resolve()
+BRIEFS, OUT, IMAGES = WORK / "briefs", WORK / "out", WORK / "public" / "images"
+TEMPLATE = ENGINE / "briefs" / "_template.json"
+DATA, LOGS, AGENT_DIR = WORK / "data", WORK / "data" / "logs", STUDIO / "agent"
+for d in (DATA, LOGS, AGENT_DIR, BRIEFS / ".resolved", IMAGES, WORK / "public" / "audio", OUT):
     d.mkdir(parents=True, exist_ok=True)
+# "python" on Windows; on macOS the interpreter running the dashboard (python3 may be missing or another one)
+PY = "python" if WINDOWS else sys.executable
 
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 UNSPLASH_ID_RE = re.compile(r"(photo-[A-Za-z0-9_-]+)")
 PHOTO_URL = "https://images.unsplash.com/{id}?w=1080&h=1920&fit=crop&crop=entropy&fm=jpg&q=82"
-ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "CLIENT_STUDIO_HOME": str(WORK)}
 
 
 # ---------------------------------------------------------------- state ----
@@ -156,7 +163,8 @@ def start_job(slug, kind, label, cmd, cwd, stdin_text=None, parse_stream=False, 
         try:
             proc = subprocess.Popen(cmd, cwd=cwd, env=ENV, stdin=subprocess.PIPE if stdin_text else subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                    start_new_session=not WINDOWS)
             JOB["proc"] = proc
             if stdin_text:
                 proc.stdin.write(stdin_text.encode("utf-8"))
@@ -187,7 +195,13 @@ def start_job(slug, kind, label, cmd, cwd, stdin_text=None, parse_stream=False, 
 def stop_job():
     proc = JOB.get("proc")
     if proc and proc.poll() is None:
-        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+        if WINDOWS:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+        else:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)    # the job and everything it started
+            except ProcessLookupError:
+                pass
         JOB["log"].append("[stopped from the dashboard]")
         return True
     return False
@@ -223,43 +237,65 @@ def parse_claude_line(line):
 
 
 # ------------------------------------------------------- claude actions ----
+def path_rule(p):
+    """Absolute path in Claude Code permission-rule form: C:/x -> //c/x, /Users/x -> //Users/x."""
+    s = Path(p).as_posix()
+    return "//" + s[0].lower() + s[2:] if re.match(r"^[A-Za-z]:/", s) else "/" + s
+
+
+def shell_rules(command):
+    """Allow one exact command prefix in the shell(s) Claude may use on this system."""
+    return [f"Bash({command} *)"] + ([f"PowerShell({command} *)"] if WINDOWS else [])
+
+
+def claude_exe():
+    found = shutil.which("claude")
+    if found:
+        return found
+    for c in (Path.home() / ".local" / "bin" / ("claude.exe" if WINDOWS else "claude"), Path("/opt/homebrew/bin/claude"),
+              Path("/usr/local/bin/claude")):
+        if c.exists():
+            return str(c)
+    return "claude"
+
+
+MAKE_VIDEO = f"{PY} {(ENGINE / 'scripts' / 'make_video.py').as_posix()}"
+
+
 def claude_cmd(extra_domains=()):
-    eng = ENGINE.as_posix()
-    eng_rule = "//" + eng[0].lower() + eng[2:]          # C:/x -> //c/x (Claude Code path rule form)
-    studio_rule = "//" + STUDIO.as_posix()[0].lower() + STUDIO.as_posix()[2:]
     domains = {"dreamsalesjobs.com", "www.dreamsalesjobs.com", *extra_domains}
-    allowed = [f"Read({eng_rule}/**)", f"Edit({eng_rule}/briefs/**)", f"Read({studio_rule}/data/**)",
-               f"Edit({studio_rule}/data/**)", f"Bash(python {eng}/scripts/make_video.py *)",
-               f"PowerShell(python {eng}/scripts/make_video.py *)", "Skill(client-short)", "WebSearch",
+    eng, work = path_rule(ENGINE), path_rule(WORK)
+    allowed = [f"Read({eng}/**)", f"Read({work}/briefs/**)", f"Edit({work}/briefs/**)", f"Read({work}/data/**)",
+               f"Edit({work}/data/**)", *shell_rules(MAKE_VIDEO), "WebSearch",
                *[f"WebFetch(domain:{d})" for d in sorted(domains)]]
-    return ["claude", "-p", "--output-format", "stream-json", "--verbose",
-            "--add-dir", str(ENGINE), "--add-dir", str(DATA), "--allowedTools", *allowed]
+    return [claude_exe(), "-p", "--output-format", "stream-json", "--verbose",
+            "--add-dir", str(ENGINE), "--add-dir", str(WORK), "--allowedTools", *allowed]
 
 
 def draft_prompt(slug, topic, url, notes):
-    return f"""You are working for the Client Studio dashboard (non-interactive). Use the client-short skill rules.
-Do ONLY skill steps 1 and 2 for a new Short, then stop:
+    return f"""You are working for the Client Studio dashboard (non-interactive). Follow the brief rules in RULES.md (in your working folder).
+Do ONLY steps 1 and 2 of RULES.md for a new Short, then stop:
 - slug: {slug}
 - topic: {topic}
 - source link: {url or "(none given: use dreamsalesjobs.com recruitment-facts and blog pages)"}
 - notes from the person: {notes or "(none)"}
 
 1. Read the source page(s). Collect only facts stated there, with dates. No earnings/OTE/bonus/advance figures, no invented stats or stories.
-2. Create {ENGINE.as_posix()}/briefs/{slug}.json from briefs/_template.json with "status": "draft" and "slug": "{slug}".
+2. Create {BRIEFS.as_posix()}/{slug}.json from {TEMPLATE.as_posix()} with "status": "draft" and "slug": "{slug}".
    Photos: name them bg-1.jpg, bg-2.jpg, ... in the scenes (they do not exist yet; do NOT download anything).
-3. Run: python {ENGINE.as_posix()}/scripts/make_video.py {slug} --check  and fix every PROBLEM except missing photos.
+3. Run: {MAKE_VIDEO} {slug} --check  and fix every PROBLEM except missing photos.
 4. Write {DATA.as_posix()}/{slug}.photos.json as {{"bg-1.jpg": "<short Unsplash search phrase for a vertical photo>", ...}}.
 Do not render, download, post, install or delete anything. End with a 2-line summary in English."""
 
 
 def revise_prompt(slug, feedback):
-    return f"""You are working for the Client Studio dashboard (non-interactive). Use the client-short skill rules.
-Revise {ENGINE.as_posix()}/briefs/{slug}.json according to this feedback from the person:
+    return f"""You are working for the Client Studio dashboard (non-interactive). Follow the brief rules in RULES.md (in your working folder).
+Revise {BRIEFS.as_posix()}/{slug}.json according to this feedback from the person:
 ---
 {feedback}
 ---
 Keep "status": "draft". Keep facts sourced (no earnings figures, nothing invented). If the facts change, update "facts" and "posting" too.
-Then run: python {ENGINE.as_posix()}/scripts/make_video.py {slug} --check  and fix every PROBLEM except missing photos.
+Then run: {MAKE_VIDEO} {slug} --check  and fix every PROBLEM except missing photos.
 If you add or rename photos, update {DATA.as_posix()}/{slug}.photos.json with a search phrase for each.
 Do not render, download, post, install or delete anything. End with a 2-line summary in English of what changed."""
 
@@ -514,7 +550,7 @@ def free_slug(text):
 def suggest_prompt(n, notes):
     existing = "\n".join(f"- {x['topic']}" for x in plan_load()) or "(none yet)"
     videos = "\n".join(f"- {summary(s)['title']}" for s in list_slugs()) or "(none yet)"
-    return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT use the client-short skill and do NOT make a video.
+    return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT write a video brief and do NOT make a video.
 Task: suggest {n} content topics for this client: {client_about()}
 The content is faceless and posted to {", ".join(n_ for k, n_ in PLATFORM_NAMES.items() if get_settings()["platforms"][k]["on"])}.
 
@@ -609,7 +645,7 @@ def clean_settings(b):
 
 
 def engine_voice():
-    tpl = read_json(BRIEFS / "_template.json", {}) or {}
+    tpl = read_json(TEMPLATE, {}) or {}
     return tpl.get("voice") or "en-US-AndrewMultilingualNeural"
 
 
@@ -763,7 +799,7 @@ def post_log(slug, text):
 
 def post_cmd(domains):
     me = STUDIO.as_posix() + "/server.py"
-    return claude_cmd(domains) + [f"Bash(python {me} --check-post *)", f"PowerShell(python {me} --check-post *)"]
+    return claude_cmd(domains) + shell_rules(f"{PY} {me} --check-post")
 
 
 def post_rules(kind):
@@ -780,7 +816,7 @@ short paragraphs, a list with "-", a question at the end, source link at the end
 def post_prompt(slug, kind, topic, url, notes):
     out = post_content_path(slug).as_posix()
     labels = ", ".join(f'{{"key": "{k}", "label": "{l}", "text": "..."}}' for k, l in POST_BLOCKS[kind])
-    return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT use the client-short skill and do NOT make a video.
+    return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT write a video brief and do NOT make a video.
 Write a standalone {"X post set" if kind == "x" else "LinkedIn + Facebook text post"} for this client: {client_about()}
 - topic: {topic}
 - source link: {url or "(none given: use " + " and ".join(get_settings()["sources"]) + ")"}
@@ -797,12 +833,12 @@ Write {out} as UTF-8 JSON (no BOM), exactly this shape:
 {{"title": "<short English title>", "blocks": [{labels}],
   "facts": [{{"claim": "<each fact you used>", "source": "<page name + date it states, if any>"}}],
   "sources": [{{"name": "<page name>", "url": "<url>", "checked": "<today YYYY-MM-DD>"}}]}}
-Then run: python {STUDIO.as_posix()}/server.py --check-post {slug}  and fix every PROBLEM it prints (rewrite the file). Look at the warnings too.
+Then run: {PY} {STUDIO.as_posix()}/server.py --check-post {slug}  and fix every PROBLEM it prints (rewrite the file). Look at the warnings too.
 Do not create or edit any other file. Do not post, download, install or delete anything. End with a 1-line summary in English."""
 
 
 def post_revise_prompt(slug, kind, feedback):
-    return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT use the client-short skill and do NOT make a video.
+    return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT write a video brief and do NOT make a video.
 Revise {post_content_path(slug).as_posix()} according to this feedback from the person:
 ---
 {feedback}
@@ -810,7 +846,7 @@ Revise {post_content_path(slug).as_posix()} according to this feedback from the 
 Keep the same JSON shape and block keys. Same client rules: facts only from the source pages, no earnings/OTE/commission/bonus/advance,
 prices only as "about / advertised / listed", nothing invented.{extra_rules()}
 {post_rules(kind)}
-If facts change, update "facts" and "sources". Then run: python {STUDIO.as_posix()}/server.py --check-post {slug}  and fix every PROBLEM.
+If facts change, update "facts" and "sources". Then run: {PY} {STUDIO.as_posix()}/server.py --check-post {slug}  and fix every PROBLEM.
 Do not create or edit any other file. Do not post, download, install or delete anything. End with a 1-line summary in English of what changed."""
 
 
@@ -1298,7 +1334,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": True})
 
         if action == "open-folder":
-            subprocess.Popen(["explorer", str(OUT)])
+            opener = ["explorer"] if WINDOWS else ["open"] if sys.platform == "darwin" else ["xdg-open"]
+            subprocess.Popen([*opener, str(OUT)])
             return self.send_json({"ok": True})
 
         return self.fail("Not found", 404)
@@ -1309,6 +1346,7 @@ def main():
         sys.exit(check_post_cli(sys.argv[2]) if SLUG_RE.match(sys.argv[2]) else 2)
     if not (ENGINE / "scripts" / "make_video.py").exists():
         sys.exit(f"Video engine not found at {ENGINE}")
+    print(f"Work folder (client content): {WORK}", flush=True)
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Client Studio running at http://{HOST}:{PORT}  (Ctrl+C to stop)", flush=True)
     try:

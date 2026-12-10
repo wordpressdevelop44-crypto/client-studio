@@ -4,8 +4,10 @@ Dashboard lokal untuk seluruh alur Short klien, terpisah dari AgentOS.
 Hanya berjalan di komputer ini (`127.0.0.1:3838`), tidak terbuka ke internet, dan **tidak pernah memposting apa pun**.
 
 ## Menyalakan
-Klik dua kali **`Mulai Client Studio.bat`**. Browser terbuka di http://127.0.0.1:3838.
-Jendela hitam = servernya; tutup jendela itu untuk mematikan.
+- **Windows:** klik dua kali **`Mulai Client Studio.bat`**. Jendela hitam = servernya; tutup untuk mematikan.
+- **Mac:** klik dua kali **`Start Client Studio.command`** (pertama kali: klik kanan → Open).
+
+Browser terbuka di http://127.0.0.1:3838.
 
 ## Alur kerja
 1. **+ Video baru**: isi topik dan link sumber (mis. halaman dreamsalesjobs.com). Claude membaca sumber dan menulis draf naskah. Prosesnya terlihat langsung di kotak gelap.
@@ -22,14 +24,16 @@ Jendela hitam = servernya; tutup jendela itu untuk mematikan.
 Video yang sudah disetujui tidak pernah tertimpa: sebelum render ulang, salinannya disimpan sebagai `out/<slug>-approved-vN.mp4`.
 
 ## Di mana file-nya
+Kode dan data dipisah: memperbarui kode tidak pernah menyentuh data.
+
 | Apa | Lokasi |
 |---|---|
-| Mesin video (Remotion) | `C:\Ghatfan\Coba\short-explainer` |
-| Brief (naskah) | `...\short-explainer\briefs\<slug>.json` |
-| Video, QC, caption | `...\short-explainer\out\` |
-| Foto | `...\short-explainer\public\images\<slug>\` |
-| Status dashboard & log | `C:\Proyek\client-studio\data\` |
-| Log video klien | Vault Obsidian → `Proyek/Klien - Relokasi Australia.md` |
+| Kode dashboard + mesin video | folder ini (`engine/` = mesin video Remotion) |
+| Semua konten klien (folder kerja) | `~/ClientStudio` (Windows: `C:\Users\<nama>\ClientStudio`) |
+| Brief (naskah) | `ClientStudio/briefs/<slug>.json` |
+| Video, QC, caption | `ClientStudio/out/` |
+| Foto / suara | `ClientStudio/public/images/<slug>/`, `ClientStudio/public/audio/<slug>/` |
+| Status dashboard, rencana, postingan, log | `ClientStudio/data/` |
 
 ## Batasan Claude di dashboard ini
 Claude dipanggil lewat Claude Code CLI (akun Anda sendiri, tanpa API key baru) dengan izin sempit:

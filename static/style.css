@@ -1,3 +1,4 @@
+/* Fonts: IBM Plex Sans + IBM Plex Mono, SIL Open Font License 1.1 (see /static/OFL-IBM-Plex.txt) */
 /* Type: IBM Plex Sans (UI) + IBM Plex Mono (data, labels, counts). Files are local in /static. */
 @font-face { font-family: "IBM Plex Sans"; src: url("/static/plex-sans.woff2") format("woff2"); font-weight: 100 700; font-style: normal; font-display: swap; }
 @font-face { font-family: "IBM Plex Mono"; src: url("/static/plex-mono-400.woff2") format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
