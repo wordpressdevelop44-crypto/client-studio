@@ -302,6 +302,57 @@ def agent_tests():
         check("agent test button works", s == 200 and job["ok"] and call("/api/agents")[1]["lastTest"]["agent"] == "gemini", job["log"][-4:])
         check("agent test: unknown agent refused", call("/api/agents/test", {"agent": "x"})[0] == 400)
         check("agent test: foreign Origin refused", call("/api/agents/test", {"agent": "claude"}, origin="http://evil.example")[0] == 403)
+
+        # --- compare: several agents write the same draft at once, the person picks one
+        slug = "zz-compare"
+        s, d, _ = call("/api/draft", {"topic": "ZZ compare test", "slug": slug, "agents": ["claude", "antigravity", "nope"]})
+        check("compare: Short draft with 2 agents started", s == 200, d)
+        job = wait_job()
+        log = "\n".join(job["log"])
+        check("compare: both ran, label names both", job["ok"] is True and job["label"] == "Claude & Antigravity are writing the script"
+              and "› Claude " in log and "› Antigravity " in log, (job["label"], log[-800:]))
+        check("compare: nothing saved as the real brief yet", not (WORK / "briefs" / f"{slug}.json").exists())
+        v = next((x for x in call("/api/videos")[1]["videos"] if x["slug"] == slug), None)
+        check("compare: Short listed as 'Choose a draft'", v and v["choose"] and v["stageLabel"] == "Choose a draft"
+              and v["title"] == "ZZ compare test", v)
+        dt = call(f"/api/video/{slug}")[1]
+        cmp_ = dt.get("compare") or {}
+        check("compare: both drafts shown, checked", [a["id"] for a in cmp_.get("agents", [])] == ["claude", "antigravity"]
+              and all(a["ok"] and a["data"][f"briefs/{slug}.json"]["status"] == "draft" for a in cmp_["agents"]), cmp_)
+        check("compare: unknown agent refused", call(f"/api/pick/{slug}", {"agent": "codex"})[0] == 409)
+        check("compare: foreign Origin refused", call(f"/api/pick/{slug}", {"agent": "claude"}, origin="http://evil.example")[0] == 403)
+        s, d, _ = call(f"/api/pick/{slug}", {"agent": "antigravity"})
+        dt = call(f"/api/video/{slug}")[1]
+        check("compare: chosen draft becomes the brief", s == 200 and dt.get("brief", {}).get("slug") == slug and not dt.get("compare")
+              and dt["state"]["photoSearch"].get("bg-1.jpg") and not (DATA / "candidates" / slug).exists(), dt.get("state"))
+        check("compare: choice noted in history", "Chose the Antigravity draft (compared: Claude, Antigravity)"
+              in [h["text"] for h in dt["state"]["history"]], dt["state"]["history"][-2:])
+        for f in (WORK / "briefs" / f"{slug}.json", DATA / f"{slug}.json", DATA / f"{slug}.photos.json"):
+            f.unlink(missing_ok=True)
+
+        s, d, _ = call("/api/posts/draft", {"topic": "ZZ compare post", "type": "x", "agents": ["codex", "gemini"]})
+        pslug = d.get("slug")
+        job = wait_job()
+        ps = next((x for x in call("/api/posts")[1]["posts"] if x["slug"] == pslug), {})
+        pd = call(f"/api/post/{pslug}")[1]
+        check("compare: post drafts wait to be chosen", job["ok"] and ps.get("stage") == "choose" and pd["content"] is None
+              and [a["id"] for a in pd["compare"]["agents"]] == ["codex", "gemini"], (ps, job["log"][-4:]))
+        check("compare: each post draft checked against the rules", all(a["problems"] == [] and a["counts"] for a in pd["compare"]["agents"]),
+              [a.get("problems") for a in pd["compare"]["agents"]])
+        s, d, _ = call(f"/api/pick/{pslug}", {"discard": True})
+        ps = next((x for x in call("/api/posts")[1]["posts"] if x["slug"] == pslug), {})
+        check("compare: discard all removes the drafts", s == 200 and ps.get("stage") == "failed"
+              and not (DATA / "candidates" / pslug).exists(), ps)
+        check("compare: nothing to choose afterwards", call(f"/api/pick/{pslug}", {"agent": "codex"})[0] == 409)
+        for f in (DATA / "posts" / f"{pslug}.json", DATA / "posts" / f"{pslug}.content.json"):
+            f.unlink(missing_ok=True)
+
+        s, d, _ = call("/api/draft", {"topic": "ZZ one agent", "slug": "zz-one", "agents": ["codex"]})
+        job = wait_job()
+        check("one ticked agent: normal draft by that agent", job["ok"] and job["label"] == "Codex is writing the script"
+              and (WORK / "briefs" / "zz-one.json").exists(), job["label"])
+        for f in (WORK / "briefs" / "zz-one.json", DATA / "zz-one.json", DATA / "zz-one.photos.json"):
+            f.unlink(missing_ok=True)
     finally:
         (DATA / "_agent-test.json").unlink(missing_ok=True)
         (DATA / "_settings.json").unlink(missing_ok=True)

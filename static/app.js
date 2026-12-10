@@ -228,6 +228,7 @@ function resultCard(d) {
 }
 
 function renderDetail(d) {
+  if (d.compare) return renderCompare(d);
   const idx = STAGES.indexOf(d.stage);
   const doneN = d.stage === "ready" ? STEP_LABELS.length : idx, fresh = stepJust(d.slug, doneN);
   const steps = STEP_LABELS.map(([k, l], i) => `<div class="step ${i < doneN ? "done" : i === idx ? "now" : ""} ${fresh.has(i) ? "just-done" : ""}" style="--i:${[...fresh].indexOf(i)}"><span class="step-n">${i < doneN ? "✓" : i + 1}</span><span class="step-l">${esc(l)}</span></div>`).join("");
@@ -506,6 +507,15 @@ document.addEventListener("click", async (e) => {
   const s = encodeURIComponent(current);
   switch (b.dataset.act) {
     case "stop": return act(() => post("/api/stop"), "Job stopped");
+    case "pick": {
+      const name = b.dataset.name;
+      if (!confirm(`Use the ${name} draft? The other drafts are deleted.`)) return;
+      return act(() => post(`/api/pick/${s}`, { agent: b.dataset.agent }), `${name} draft chosen`);
+    }
+    case "pick-none":
+      if (!confirm("Delete all these drafts? This Short is then removed from the list.")) return;
+      await act(() => post(`/api/pick/${s}`, { discard: true }), "Drafts deleted");
+      location.hash = "#/shorts"; return;
     case "revise":
       if (!keep.fb?.trim()) return toast("Describe what should change first.", true);
       return act(async () => { await post(`/api/revise/${s}`, { feedback: keep.fb }); keep.fb = ""; }, `${AGENT} started revising`);
@@ -600,7 +610,7 @@ document.addEventListener("click", async (e) => {
       const s = sugg(); if (!s) return;
       return act(() => post("/api/suggestions/dismiss", { topic: s.topic }));
     }
-    case "new-short": $("#newForm").reset(); return $("#newDlg").showModal();
+    case "new-short": $("#newForm").reset(); fillAgentPick($("#newForm")); return $("#newDlg").showModal();
   }
 });
 
@@ -608,10 +618,10 @@ document.addEventListener("click", async (e) => {
 $("#newForm").addEventListener("submit", async (e) => {
   if (e.submitter?.value !== "ok") return;
   e.preventDefault();
-  const fd = Object.fromEntries(new FormData(e.target));
+  const fd = withAgents(e.target);
   try {
     const r = await post("/api/draft", fd);
-    $("#newDlg").close(); toast(`${AGENT} started writing the draft`); location.hash = "#/shorts/" + r.slug;
+    $("#newDlg").close(); toast(`${writers(fd)} started writing the draft`); location.hash = "#/shorts/" + r.slug;
   } catch (err) { toast(err.message, true); }
 });
 
@@ -662,6 +672,7 @@ function blockCard(d, spec) {
 
 function renderPost(d) {
   const running = d.job?.running;
+  if (d.compare && !running) return renderPostCompare(d);
   const dirty = d.blockSpec.some((s) => keep[draftKey(d.slug, s.key)] !== undefined);
   const facts = (d.content?.facts || []).map((f) => `<tr><td>${esc(f.claim)}</td><td class="muted">${esc(f.source)}</td></tr>`).join("");
   const sources = (d.content?.sources || []).map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.name || s.url)}</a> <span class="muted">(checked ${esc(s.checked)})</span></li>`).join("");
@@ -721,7 +732,15 @@ document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-xact]"); if (!b || b.disabled) return;
   const slug = route.slug, s = encodeURIComponent(slug || "");
   switch (b.dataset.xact) {
-    case "new": $("#postForm").reset(); return $("#postDlg").showModal();
+    case "new": $("#postForm").reset(); fillAgentPick($("#postForm")); return $("#postDlg").showModal();
+    case "pick": {
+      const name = b.dataset.name;
+      if (!confirm(`Use the ${name} draft? The other drafts are deleted.`)) return;
+      return act(() => post(`/api/pick/${s}`, { agent: b.dataset.agent }), `${name} draft chosen`);
+    }
+    case "pick-none":
+      if (!confirm("Delete all these drafts? You can then write the post again.")) return;
+      return act(() => post(`/api/pick/${s}`, { discard: true }), "Drafts deleted");
     case "copy": {
       const ta = $(`[data-pkey="${b.dataset.key}"]`); if (!ta) return;
       await navigator.clipboard.writeText(ta.value); return copied(b);
@@ -735,7 +754,7 @@ document.addEventListener("click", async (e) => {
     case "revise": {
       const fb = (keep["pfb:" + slug] || "").trim();
       if (!fb) return toast("Describe what should change first.", true);
-      if (Object.keys(keep).some((k) => k.startsWith(`post:${slug}:`)) && !confirm("You have unsaved edits. ${AGENT} revises the saved version and your edits are discarded. Continue?")) return;
+      if (Object.keys(keep).some((k) => k.startsWith(`post:${slug}:`)) && !confirm(`You have unsaved edits. ${AGENT} revises the saved version and your edits are discarded. Continue?`)) return;
       return act(async () => { await post(`/api/post/${s}/revise`, { feedback: fb }); delete keep["pfb:" + slug]; clearDrafts(slug); }, `${AGENT} started revising`);
     }
     case "redraft": return act(() => post(`/api/post/${s}/redraft`), `${AGENT} started writing the draft`);
@@ -747,10 +766,10 @@ document.addEventListener("click", async (e) => {
 $("#postForm").addEventListener("submit", async (e) => {
   if (e.submitter?.value !== "ok") return;
   e.preventDefault();
-  const fd = Object.fromEntries(new FormData(e.target));
+  const fd = withAgents(e.target);
   try {
     const r = await post("/api/posts/draft", fd);
-    $("#postDlg").close(); toast(`${AGENT} started writing the post`); location.hash = "#/posts/" + r.slug;
+    $("#postDlg").close(); toast(`${writers(fd)} started writing the post`); location.hash = "#/posts/" + r.slug;
   } catch (err) { toast(err.message, true); }
 });
 
@@ -1075,3 +1094,85 @@ document.addEventListener("click", async (e) => {
 });
 // show the red count in the menu even before Setup is opened
 setTimeout(() => { if (!setupData) api("/api/setup").then((d) => { setupData = d; markSetupCount(); }).catch(() => {}); }, 1500);
+
+
+/* ------------------------------------------------- compare (multi-agent) */
+let agentList = null;   // /api/agents, for the "Written by" choice in the new Short / new post dialogs
+async function fillAgentPick(form) {
+  const box = form.querySelector("[data-pick]"); if (!box) return;
+  box.innerHTML = `<span class="muted small">Looking for AI agents…</span>`;
+  try { agentList = await api("/api/agents"); } catch { box.innerHTML = ""; return; }
+  const ready = agentList.agents.filter((a) => a.installed);
+  if (ready.length < 2) { box.innerHTML = ""; return; }
+  box.innerHTML = `<div class="pick-h">Written by</div>
+    <div class="pick-list">${ready.map((a) => `<label class="pick-one"><input type="checkbox" name="agents" value="${esc(a.id)}" ${a.id === agentList.use ? "checked" : ""}>
+      <span>${esc(a.name)}</span></label>`).join("")}</div>
+    <div class="muted small">Tick two or more to compare: each writes its own draft at the same time and you choose one. Each uses its own quota.</div>`;
+}
+function withAgents(form) {
+  const fd = Object.fromEntries(new FormData(form));
+  delete fd.agents;
+  const ids = [...form.querySelectorAll("input[name=agents]:checked")].map((x) => x.value);
+  if (ids.length) fd.agents = ids;
+  return fd;
+}
+function writers(fd) {
+  if (!fd.agents?.length || !agentList) return AGENT;
+  return fd.agents.map((id) => agentList.agents.find((a) => a.id === id)?.name || id).join(" & ");
+}
+
+function compareShell(d, eyebrow, attr, cols, note) {
+  return `
+    <div class="head"><div><div class="eyebrow">${esc(eyebrow)}</div><h1>${esc(d.title)}</h1><div class="slug">${esc(d.slug)}</div></div>
+      <span class="badge choose">Choose a draft</span></div>
+    ${jobBox(d.job)}
+    <section class="card"><h2>Compare the drafts</h2>
+      <p class="muted">${note}</p>
+      <div class="compare" style="--cols:${cols.length}">${cols.join("")}</div>
+      <div class="row" style="margin-top:14px"><button class="btn ghost" data-${attr}="pick-none">Discard all drafts</button>
+        <span class="muted small">Written ${esc(d.compare.at || "")}.</span></div>
+    </section>`;
+}
+function useBtn(a, attr) {
+  return `<button class="btn primary small" data-${attr}="pick" data-agent="${esc(a.id)}" data-name="${esc(a.name)}">Use this draft</button>`;
+}
+function noDraft(a) {
+  return `<div class="cmp-col"><div class="cmp-h"><b>${esc(a.name)}</b><span class="chip bad">no draft</span></div>
+    <p class="muted">${esc(a.summary || "This agent did not finish a usable draft. See the log above.")}</p></div>`;
+}
+
+function renderCompare(d) {
+  const cols = d.compare.agents.map((a) => {
+    const b = a.data[`briefs/${d.slug}.json`];
+    if (!b) return noDraft(a);
+    const scenes = (b.scenes || []).map((sc) => `<li>${esc(sc.voiceover)}</li>`).join("");
+    return `<div class="cmp-col"><div class="cmp-h"><b>${esc(a.name)}</b>${useBtn(a, "act")}</div>
+      <div class="meta"><span class="chip">${(b.scenes || []).length} scenes</span><span class="chip">${words(b)} words · ~${Math.round(words(b) / 2.6)} s</span><span class="chip">${(b.facts || []).length} facts</span></div>
+      <div class="cmp-title">${esc(b.title || "")}</div>
+      <ol class="cmp-scenes">${scenes}</ol>
+      <div class="muted small">${esc(b.sourceLine || "")}</div>
+      ${a.summary ? `<div class="cmp-said">${esc(a.summary)}</div>` : ""}</div>`;
+  });
+  $("#main").innerHTML = compareShell(d, "Video", "act", cols,
+    "Each agent wrote its own script from the same sources. Pick the one to continue with; you can still ask for a revision and approve it as usual.");
+}
+
+function renderPostCompare(d) {
+  const rel = `data/posts/${d.slug}.content.json`;
+  const cols = d.compare.agents.map((a) => {
+    const c = a.data[rel];
+    if (!c) return noDraft(a);
+    const checks = a.problems.length
+      ? `<div class="checks-box bad"><b>${a.problems.length} problem${a.problems.length > 1 ? "s" : ""}</b><ul>${a.problems.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>`
+      : `<div class="checks-box good"><b>✓ All client-rule checks passed</b></div>`;
+    const blocks = d.blockSpec.map((sp) => {
+      const t = (c.blocks || []).find((x) => x.key === sp.key)?.text || "";
+      const n = countOf(sp.key, t), lim = limitOf(sp.key);
+      return `<div class="cmp-block"><div class="cmp-bh"><b>${esc(sp.label)}</b><span class="muted small">${n} / ${lim}</span></div><div class="cmp-text">${esc(t)}</div></div>`;
+    }).join("");
+    return `<div class="cmp-col"><div class="cmp-h"><b>${esc(a.name)}</b>${useBtn(a, "xact")}</div>${checks}${blocks}
+      ${a.summary ? `<div class="cmp-said">${esc(a.summary)}</div>` : ""}</div>`;
+  });
+  $("#main").innerHTML = compareShell(d, TYPES[d.type] || "Post", "xact", cols,
+    "Each agent wrote its own version from the same sources. Pick the one to continue with; you can still edit, revise and approve it as usual.");
+}

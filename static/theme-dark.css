@@ -79,3 +79,8 @@ html.theme-switching .theme-toggle svg { transition: transform .55s cubic-bezier
 :root[data-theme="dark"] .check.bad { border-color: #5A2A25; }
 :root[data-theme="dark"] .check.bad .check-ico { background: #3A1A17; }
 :root[data-theme="dark"] .check.warn .check-ico, :root[data-theme="dark"] .check.warn .check-fix { color: #F5B166; }
+
+/* compare drafts */
+[data-theme="dark"] .agent-pick .pick-one:has(input:checked) { background: rgba(232, 102, 58, .16); }
+[data-theme="dark"] .badge.choose, [data-theme="dark"] .badge.p-choose { background: rgba(232, 102, 58, .18); color: #F4A97F; }
+[data-theme="dark"] .chip.bad { background: rgba(184, 58, 46, .22); color: #F2B5AD; }

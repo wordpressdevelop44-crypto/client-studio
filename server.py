@@ -44,6 +44,7 @@ def read_json(path, default=None):
 
 
 def write_json(path, data):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(str(path) + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, path)
@@ -108,19 +109,30 @@ def summary(slug):
     stage, missing = stage_of(slug, brief, st)
     video = OUT / f"{slug}.mp4"
     mtime = max([p.stat().st_mtime for p in (BRIEFS / f"{slug}.json", video, state_path(slug)) if p.exists()] or [0])
-    return {"slug": slug, "title": brief.get("title", slug), "stage": stage,
-            "stageLabel": STAGE_LABEL[stage], "missingPhotos": missing,
-            "updated": mtime, "job": job_info(slug)}
+    choose = not brief and (cand_dir(slug) / "_compare.json").exists()
+    if choose:
+        mtime = (cand_dir(slug) / "_compare.json").stat().st_mtime
+    return {"slug": slug, "title": brief.get("title") or (st.get("request") or {}).get("topic") or slug, "stage": stage,
+            "stageLabel": "Choose a draft" if choose else STAGE_LABEL[stage], "missingPhotos": missing,
+            "choose": choose, "updated": mtime, "job": job_info(slug)}
 
 
 def list_slugs():
-    return sorted(p.stem for p in BRIEFS.glob("*.json") if SLUG_RE.match(p.stem))
+    """Shorts with a brief, plus new Shorts whose compared drafts wait to be chosen."""
+    slugs = {p.stem for p in BRIEFS.glob("*.json") if SLUG_RE.match(p.stem)}
+    if CAND.is_dir():
+        slugs |= {p.parent.name for p in CAND.glob("*/_compare.json")
+                  if SLUG_RE.match(p.parent.name) and (read_json(p, {}) or {}).get("kind") == "draft"}
+    return sorted(slugs)
 
 
 def detail(slug):
     brief = read_json(BRIEFS / f"{slug}.json", None)
     if brief is None:
-        return None
+        info = compare_info(slug)
+        if info is None or info.get("kind") != "draft":
+            return None
+        return summary(slug) | {"brief": None, "state": get_state(slug), "compare": info}
     st = get_state(slug)
     s = summary(slug)
     photos = []
@@ -155,45 +167,56 @@ def busy():
     return bool(JOB and JOB.get("running"))
 
 
-def start_job(slug, kind, label, cmd, cwd, stdin_text=None, on_done=None, prepare=None, finish=None, env=None):
-    """Run one job in the background. prepare(log) may return {cmd, cwd, stdin, env, parser} (runs in the job thread);
+def run_process(job, log):
+    """Run one command of the current job and feed its output (through the parser) into log. Returns ok."""
+    parser = job.get("parser")
+    proc = subprocess.Popen(job["cmd"], cwd=job["cwd"], env=job.get("env") or ENV,
+                            stdin=subprocess.PIPE if job.get("stdin") else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                            start_new_session=not WINDOWS)
+    JOB.setdefault("procs", []).append(proc)
+    if JOB.get("stopped"):          # stopped while this one was starting
+        kill(proc)
+    if job.get("stdin"):
+        proc.stdin.write(job["stdin"].encode("utf-8"))
+        proc.stdin.close()
+    for raw in proc.stdout:
+        line = raw.decode("utf-8", "replace").rstrip()
+        for out in (parser.feed(line) if parser else [line]):
+            if out:
+                log(out)
+    code = proc.wait()
+    if parser:
+        for out in parser.flush():
+            log(out)
+    if code != 0:
+        log(f"[process exited with code {code}]")
+    return code == 0 and not JOB.get("stopped")
+
+
+def start_job(slug, kind, label, cmd, cwd, stdin_text=None, on_done=None, prepare=None, finish=None, env=None, work=None):
+    """Run one job in the background: either cmd, or work(log) -> ok (which may start several processes with
+    run_process). prepare(log) may return {cmd, cwd, stdin, env, parser} (runs in the job thread);
     finish(ok, log) may change the result (runs before on_done)."""
     with JOB_LOCK:
         if busy():
             return False, f"Another job is already running: {JOB['label']} ({JOB['slug']})."
         JOB.clear()
         JOB.update({"id": str(int(time.time() * 1000)), "slug": slug, "kind": kind, "label": label,
-                    "running": True, "ok": None, "log": [], "started": time.time()})
+                    "running": True, "ok": None, "log": [], "started": time.time(), "procs": []})
     def run():
         log = JOB["log"]
-        parser = None
         ok = False
         try:
-            job = {"cmd": cmd, "cwd": cwd, "stdin": stdin_text, "env": env or ENV, "parser": None}
-            if prepare:
-                job.update(prepare(log.append))
-            parser = job["parser"]
-            if not JOB.get("stopped"):
-                proc = subprocess.Popen(job["cmd"], cwd=job["cwd"], env=job["env"],
-                                        stdin=subprocess.PIPE if job["stdin"] else subprocess.DEVNULL,
-                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                                        start_new_session=not WINDOWS)
-                JOB["proc"] = proc
-                if job["stdin"]:
-                    proc.stdin.write(job["stdin"].encode("utf-8"))
-                    proc.stdin.close()
-                for raw in proc.stdout:
-                    line = raw.decode("utf-8", "replace").rstrip()
-                    for out in (parser.feed(line) if parser else [line]):
-                        if out:
-                            log.append(out)
-                code = proc.wait()
-                if parser:
-                    log.extend(parser.flush())
-                ok = code == 0 and not JOB.get("stopped")
-                if code != 0:
-                    log.append(f"[process exited with code {code}]")
+            if work:
+                ok = work(log.append) and not JOB.get("stopped")
+            else:
+                job = {"cmd": cmd, "cwd": cwd, "stdin": stdin_text, "env": env or ENV, "parser": None}
+                if prepare:
+                    job.update(prepare(log.append))
+                if not JOB.get("stopped"):
+                    ok = run_process(job, log.append)
         except Exception as e:  # noqa: BLE001
             log.append(f"[error] {e}")
             ok = False
@@ -211,31 +234,33 @@ def start_job(slug, kind, label, cmd, cwd, stdin_text=None, on_done=None, prepar
             except Exception as e:  # noqa: BLE001
                 log.append(f"[error] {e}")
             JOB["running"] = False
-            JOB.pop("proc", None)
+            JOB.pop("procs", None)
             LAST[slug] = dict(JOB)
             (LOGS / f"{slug}-{kind}.log").write_text("\n".join(log) + "\n", encoding="utf-8")
     threading.Thread(target=run, daemon=True).start()
     return True, "started"
 
 
+def kill(proc):
+    if proc.poll() is not None:
+        return
+    if WINDOWS:
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)    # the job and everything it started
+        except ProcessLookupError:
+            pass
+
+
 def stop_job():
-    proc = JOB.get("proc")
-    if proc and proc.poll() is None:
-        if WINDOWS:
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
-        else:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)    # the job and everything it started
-            except ProcessLookupError:
-                pass
-        JOB["stopped"] = True
-        JOB["log"].append("[stopped from the dashboard]")
-        return True
-    if busy():                      # still preparing (reading source pages): stop before the agent starts
-        JOB["stopped"] = True
-        JOB["log"].append("[stopped from the dashboard]")
-        return True
-    return False
+    if not busy():
+        return False
+    JOB["stopped"] = True           # also stops a job that is still preparing (reading source pages)
+    for proc in list(JOB.get("procs") or []):
+        kill(proc)
+    JOB["log"].append("[stopped from the dashboard]")
+    return True
 
 
 # ------------------------------------------------------------ AI agent ----
@@ -258,49 +283,54 @@ def is_blog_post(url):
             and not re.search(r"/(page|category|tag|author)/", u.path))
 
 
+CAND = DATA / "candidates"      # compare mode: one folder per slug, one sub-folder per agent
+
+
+def cand_dir(slug):
+    return CAND / slug
+
+
 def start_agent(slug, kind, label, prompt, outputs, inputs=None, urls=(), follow_max=0, commands=(), domains=(),
-                on_done=None, aid=None):
+                on_done=None, aid=None, compare=None):
     """Run the chosen AI agent in a throw-away job folder (see agents.py).
     outputs: [(path in the job folder, check(obj) -> obj, destination Path, required)].
-    Only those files come back, after check(); everything else is deleted with the job folder."""
-    aid = aid or agent_id()
-    name = agents.AGENTS[aid]["name"]
-    state = {}
+    Only those files come back, after check(); everything else is deleted with the job folder.
+    compare: 2+ agent ids -> they all write at the same time, each in its own folder; their checked files go to
+    data/candidates/<slug>/<agent>/ and the person picks one (pick_candidate)."""
+    aids = list(dict.fromkeys(compare)) if compare else [aid or agent_id()]
+    multi = len(aids) > 1
+    names = [agents.AGENTS[a]["name"] for a in aids]
 
-    def prepare(log):
+    def one(aid, log):
+        name = agents.AGENTS[aid]["name"]
         if agents.base_cmd(aid) is None:
-            raise RuntimeError(f"{name} is not installed on this computer. Choose another AI agent in Settings.")
-        job = agents.make_job_folder(STUDIO, ENGINE, inputs or {})
-        state["job"] = job
-        log(f"[{name}] works in a separate folder; only {', '.join(o[0] for o in outputs)} will be kept.")
-        saved = []
-        if urls:
-            log("Reading the source pages…")
-            saved = agents.save_sources(job, list(urls), follow=is_blog_post if follow_max else None, follow_max=follow_max, log=log)
-        if JOB.get("stopped"):
-            return {}
-        env = {**ENV, "CLIENT_STUDIO_HOME": str(job)}
-        state["parser"] = agents.Parser(aid)
-        RUN["read_only"] = aid in agents.STRUCTURED
-        text = prompt()
-        if saved:
-            text += "\n\nSource files in your working folder (exact names): " + ", ".join(f"sources/{n}" for n in saved)
-        if RUN["read_only"]:
-            text += "\nOnly open files inside your working folder (RULES.md, reference/, sources/, and the files named above)."
-        by_arg = aid in agents.PROMPT_AS_ARGUMENT
-        return {"cmd": agents.command(aid, job, ENGINE, commands, domains, prompt=text if by_arg else ""), "cwd": str(job),
-                "stdin": None if by_arg else text,
-                "env": env, "parser": state["parser"]}
-
-    def finish(ok, log):
-        job = state.get("job")
-        if job is None:
+            log(f"[error] {name} is not installed on this computer. Choose another AI agent in Settings.")
             return False
+        job = agents.make_job_folder(STUDIO, ENGINE, inputs or {})
         try:
+            log(f"[{name}] works in a separate folder; only {', '.join(o[0] for o in outputs)} will be kept.")
+            saved = []
+            if urls:
+                log("Reading the source pages…")
+                saved = agents.save_sources(job, list(urls), follow=is_blog_post if follow_max else None,
+                                            follow_max=follow_max, log=log)
+            if JOB.get("stopped"):
+                return False
+            RUN.read_only = aid in agents.STRUCTURED
+            parser = agents.Parser(aid)
+            text = prompt()
+            if saved:
+                text += "\n\nSource files in your working folder (exact names): " + ", ".join(f"sources/{n}" for n in saved)
+            if RUN.read_only:
+                text += "\nOnly open files inside your working folder (RULES.md, reference/, sources/, and the files named above)."
+            by_arg = aid in agents.PROMPT_AS_ARGUMENT
+            ok = run_process({"cmd": agents.command(aid, job, ENGINE, commands, domains, prompt=text if by_arg else ""),
+                              "cwd": str(job), "stdin": None if by_arg else text,
+                              "env": {**ENV, "CLIENT_STUDIO_HOME": str(job)}, "parser": parser}, log)
             if JOB.get("stopped"):
                 return False
             if aid in agents.STRUCTURED:
-                agents.write_structured(job, state["parser"].structured, {o[0] for o in outputs})
+                agents.write_structured(job, parser.structured, {o[0] for o in outputs})
             for rel, check, dest, required in outputs:
                 try:
                     obj = check(agents.read_output(job, rel))
@@ -308,13 +338,81 @@ def start_agent(slug, kind, label, prompt, outputs, inputs=None, urls=(), follow
                     log(f"[not saved] {rel}: {e}")
                     ok = ok and not required
                     continue
-                write_json(dest, obj)
+                write_json(cand_dir(slug) / aid / rel if multi else dest, obj)
                 log(f"[saved] {rel}")
             return ok
         finally:
             shutil.rmtree(job, ignore_errors=True)
 
-    return start_job(slug, kind, label.format(agent=name), None, None, prepare=prepare, finish=finish, on_done=on_done)
+    def work(log):
+        if not multi:
+            return one(aids[0], log)
+        shutil.rmtree(cand_dir(slug), ignore_errors=True)
+        results, said = {}, {}
+
+        def runner(aid):
+            name, lines = agents.AGENTS[aid]["name"], []
+            def alog(text):
+                lines.append(text)
+                log(text if text.startswith(f"› {name}") or text.startswith(f"[{name}]") else f"{name} · {text}")
+            try:
+                results[aid] = one(aid, alog)
+            except Exception as e:  # noqa: BLE001
+                alog(f"[error] {e}")
+                results[aid] = False
+            said[aid] = [x for x in lines if x and not x.startswith(("›", "[", "  (", "Reading the source"))][-3:]
+
+        threads = [threading.Thread(target=runner, args=(a,), daemon=True) for a in aids]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        write_json(cand_dir(slug) / "_compare.json",
+                   {"kind": kind, "at": time.strftime("%Y-%m-%d %H:%M"),
+                    "agents": [{"id": a, "name": agents.AGENTS[a]["name"], "ok": bool(results.get(a)),
+                                "summary": " ".join(said.get(a, []))[:1200],
+                                "files": [o[0] for o in outputs if (cand_dir(slug) / a / o[0]).exists()]} for a in aids],
+                    "outputs": [[o[0], str(o[2].relative_to(WORK)).replace("\\", "/")] for o in outputs]})
+        log(f"[compare] {sum(bool(v) for v in results.values())} of {len(aids)} drafts ready. Choose one on this page.")
+        return any(results.values())
+
+    title = label.format(agent=" & ".join(names))
+    if multi:
+        title = title.replace(" is ", " are ", 1)
+    return start_job(slug, kind, title, None, None, work=work, on_done=on_done)
+
+
+def compare_info(slug):
+    """The drafts waiting to be chosen (compare mode), or None."""
+    info = read_json(cand_dir(slug) / "_compare.json", None)
+    if not isinstance(info, dict):
+        return None
+    for a in info.get("agents", []):
+        a["data"] = {rel: read_json(cand_dir(slug) / a["id"] / rel, None) for rel in a.get("files", [])}
+    return info
+
+
+def pick_candidate(slug, aid):
+    """Use one agent's draft: copy its checked files to their real place. aid None = discard all drafts."""
+    info = read_json(cand_dir(slug) / "_compare.json", None)
+    if not isinstance(info, dict):
+        raise ValueError("There are no drafts to choose from.")
+    if busy() and JOB.get("slug") == slug:
+        raise ValueError("Wait until the agents have finished.")
+    names = ", ".join(a["name"] for a in info["agents"])
+    if aid is None:
+        shutil.rmtree(cand_dir(slug), ignore_errors=True)
+        return None
+    entry = next((a for a in info["agents"] if a["id"] == aid), None)
+    if not entry or not entry.get("files"):
+        raise ValueError("That agent has no draft to use.")
+    for rel, dest in info["outputs"]:
+        src = cand_dir(slug) / aid / rel
+        target = (WORK / dest).resolve()
+        if src.exists() and WORK in target.parents:
+            write_json(target, read_json(src))
+    shutil.rmtree(cand_dir(slug), ignore_errors=True)
+    return f"Chose the {entry['name']} draft (compared: {names})"
 
 
 # What the agent may hand back. Each check returns the cleaned object or raises ValueError.
@@ -393,13 +491,13 @@ def start_agent_test(aid):
 SOURCES_NOTE = ("sources/ holds the source pages, already downloaded as plain text for you (each file starts with its URL; "
                 "the links on that page are listed at the end). Use them first.")
 CHECK_NOTE = "If you cannot run commands, check the limits in reference/brief-format.md yourself; the dashboard checks again afterwards."
-RUN = {"read_only": False}     # set per job by start_agent (one job at a time): read-only agents get no command steps
+RUN = threading.local()        # RUN.read_only: set per agent run by start_agent; read-only agents get no command steps
 
 
 def check_step(command, what="the limits in reference/brief-format.md"):
     """The 'run the check' line of a prompt, or, for read-only agents, a self-check (asking them to run
     or read anything outside their folder makes them stop)."""
-    if RUN["read_only"]:
+    if getattr(RUN, "read_only", False):
         return (f"Check your work yourself against {what}. You cannot run commands and must not read files outside "
                 "your working folder; the dashboard runs the check afterwards.")
     return f"Run: {command}  and fix every PROBLEM it prints (except missing photos). {CHECK_NOTE}"
@@ -438,26 +536,44 @@ If you add or rename photos, update data/{slug}.photos.json with a search phrase
 End with a 2-line summary in English of what changed."""
 
 
-def brief_job(slug, kind, label, prompt, src_url):
-    """Draft or revise a Short's brief with the chosen agent."""
+def brief_job(slug, kind, label, prompt, src_url, compare=None):
+    """Draft or revise a Short's brief with the chosen agent (or several agents at once: compare)."""
     urls = [src_url] if src_url else get_settings()["sources"]
+    multi = compare and len(set(compare)) > 1
     return start_agent(
         slug, kind, label, prompt,
         outputs=[(f"briefs/{slug}.json", check_brief(slug), BRIEFS / f"{slug}.json", True),
                  (f"data/{slug}.photos.json", check_photo_search, DATA / f"{slug}.photos.json", False)],
         inputs={f"briefs/{slug}.json": BRIEFS / f"{slug}.json", f"data/{slug}.photos.json": DATA / f"{slug}.photos.json"},
         urls=urls, follow_max=0 if src_url else 8, commands=[MAKE_VIDEO],
-        domains=[urllib.parse.urlparse(src_url).hostname] if src_url else [], on_done=after_agent(slug))
+        domains=[urllib.parse.urlparse(src_url).hostname] if src_url else [],
+        on_done=after_compare(slug) if multi else after_agent(slug, compare and agents.AGENTS[compare[0]]["name"]),
+        compare=compare)
 
 
-def after_agent(slug):
+def after_compare(slug):
     def done(ok):
+        log_event(slug, "Drafts written by several agents: choose one" if ok else "No agent finished a draft")
+    return done
+
+
+def clean_compare(compare):
+    """Agent ids ticked in the dialog: known ones only, no repeats. One id = that agent alone; 2+ = compare."""
+    if not isinstance(compare, list):
+        return None
+    ids = [a for a in dict.fromkeys(str(x) for x in compare) if a in agents.AGENTS]
+    return ids or None
+
+
+def after_agent(slug, name=None):
+    def done(ok):
+        who = name or agent_name()
         search = read_json(DATA / f"{slug}.photos.json", None)
         st = get_state(slug)
         if isinstance(search, dict):
             st["photoSearch"] = {k: str(v) for k, v in search.items()}
         st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
-                                             "text": f"{agent_name()} finished the script" if ok else f"{agent_name()} failed or was stopped"})
+                                             "text": f"{who} finished the script" if ok else f"{who} failed or was stopped"})
         save_state(slug, st)
     return done
 
@@ -541,7 +657,7 @@ def render(slug):
 
 
 # ---------------------------------------------------------------- draft ----
-def start_draft(slug, topic, link, notes):
+def start_draft(slug, topic, link, notes, compare=None):
     domains = []
     if link:
         u = urllib.parse.urlparse(link)
@@ -553,7 +669,8 @@ def start_draft(slug, topic, link, notes):
     save_state(slug, {"scriptApproved": False, "videoApproved": False, "photoSearch": {},
                       "request": {"topic": topic, "url": link, "notes": notes},
                       "history": [{"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Draft requested: " + topic}]})
-    return brief_job(slug, "draft", "{agent} is writing the script", lambda: draft_prompt(slug, topic, link, notes), link)
+    return brief_job(slug, "draft", "{agent} is writing the script", lambda: draft_prompt(slug, topic, link, notes), link,
+                     compare=compare)
 
 
 # --------------------------------------------------------- content plan ----
@@ -830,7 +947,7 @@ POST_BLOCKS = {
     "x": [("x1", "X post 1"), ("x2", "X post 2"), ("x3", "X post 3"), ("reply", "X first reply (link)")],
     "text": [("linkedin", "LinkedIn post"), ("facebook", "Facebook post")],
 }
-POST_STAGE = {"writing": "Being written", "draft": "Draft awaiting approval", "approved": "Approved · ready to post",
+POST_STAGE = {"writing": "Being written", "choose": "Choose a draft", "draft": "Draft awaiting approval", "approved": "Approved · ready to post",
               "failed": "Draft failed"}
 X_LIMIT, LINKEDIN_LIMIT, FACEBOOK_LIMIT = 280, 3000, 5000
 URL_RE = re.compile(r"https?://\S+|\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|co|au|uk|nz|vn|gov)(?:/\S*)?", re.I)
@@ -921,6 +1038,8 @@ def post_summary(slug):
     j = job_info(slug)
     if j and j.get("running"):
         stage = "writing"
+    elif (cand_dir(slug) / "_compare.json").exists():
+        stage = "choose"
     elif content is None:
         stage = "writing" if status == "writing" else "failed"
     else:
@@ -941,7 +1060,12 @@ def post_detail(slug):
     content = read_json(post_content_path(slug), None)
     d = post_summary(slug)
     problems, warnings, counts = check_post(meta["type"], content) if content else ([], [], {})
-    d.update({"meta": meta, "content": content, "problems": problems, "warnings": warnings, "counts": counts,
+    info = compare_info(slug)
+    if info:
+        for a in info["agents"]:
+            c = a["data"].get(post_rel(slug))
+            a["problems"], a["warnings"], a["counts"] = check_post(meta["type"], c) if c else ([], [], {})
+    d.update({"meta": meta, "content": content, "problems": problems, "warnings": warnings, "counts": counts, "compare": info,
               "blockSpec": [{"key": k, "label": l} for k, l in POST_BLOCKS[meta["type"]]]})
     return d
 
@@ -1009,17 +1133,19 @@ def post_rel(slug):
     return f"data/posts/{slug}.content.json"
 
 
-def post_job(slug, kind, label, prompt, url):
+def post_job(slug, kind, label, prompt, url, compare=None):
+    multi = compare and len(set(compare)) > 1
     return start_agent(
         slug, "post-draft" if "writing" in label else "post-revise", label, prompt,
         outputs=[(post_rel(slug), check_post_content(kind), post_content_path(slug), True)],
         inputs={post_rel(slug): post_content_path(slug), f"data/posts/{slug}.json": post_meta_path(slug),
                 "data/_settings.json": SETTINGS_PATH},
         urls=[url] if url else get_settings()["sources"], follow_max=0 if url else 8, commands=[CHECK_POST],
-        domains=[urllib.parse.urlparse(url).hostname] if url else [], on_done=after_post(slug))
+        domains=[urllib.parse.urlparse(url).hostname] if url else [],
+        on_done=after_post_compare(slug) if multi else after_post(slug), compare=compare)
 
 
-def start_post_draft(slug, kind, topic, url, notes, plan_id=None):
+def start_post_draft(slug, kind, topic, url, notes, plan_id=None, compare=None):
     if kind not in POST_BLOCKS:
         return False, "Unknown post type."
     if url and urllib.parse.urlparse(url).scheme not in ("http", "https"):
@@ -1030,7 +1156,14 @@ def start_post_draft(slug, kind, topic, url, notes, plan_id=None):
                                       "request": {"topic": topic, "url": url, "notes": notes},
                                       "created": time.strftime("%Y-%m-%d %H:%M"),
                                       "history": [{"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Draft requested: " + topic}]})
-    return post_job(slug, kind, "{agent} is writing the post", lambda: post_prompt(slug, kind, topic, url, notes), url)
+    return post_job(slug, kind, "{agent} is writing the post", lambda: post_prompt(slug, kind, topic, url, notes), url,
+                    compare=compare)
+
+
+def after_post_compare(slug):
+    def done(ok):
+        post_log(slug, "Drafts written by several agents: choose one" if ok else "No agent finished a draft")
+    return done
 
 
 def after_post(slug):
@@ -1372,12 +1505,36 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self.same_origin():
+            n = int(self.headers.get("Content-Length") or 0)
+            if 0 < n <= 1_000_000:
+                self.rfile.read(n)          # read the refused body, so the reply is not cut off (Windows)
             return self.fail("Forbidden", 403)
         url = urllib.parse.urlparse(self.path)
         parts = [p for p in url.path.strip("/").split("/") if p]
         q = dict(urllib.parse.parse_qsl(url.query))
         if parts == ["api", "stop"]:
             return self.send_json({"ok": stop_job()})
+        if len(parts) == 3 and parts[:2] == ["api", "pick"] and SLUG_RE.match(parts[2]):
+            slug, b = parts[2], self.json_body()
+            info = read_json(cand_dir(slug) / "_compare.json", None) or {}
+            try:
+                note = pick_candidate(slug, None if b.get("discard") else str(b.get("agent") or ""))
+            except ValueError as e:
+                return self.fail(str(e), 409)
+            if info.get("kind") == "post-draft":
+                meta = post_meta(slug) or {}
+                if meta.get("status") == "writing":       # chosen -> draft; discarded -> "No draft, write it again"
+                    meta["status"] = "draft"
+                    write_json(post_meta_path(slug), meta)
+                post_log(slug, note or "All compared drafts were discarded")
+            elif note:
+                search = read_json(DATA / f"{slug}.photos.json", None)
+                st = get_state(slug)
+                if isinstance(search, dict):
+                    st["photoSearch"] = {k: str(v) for k, v in search.items()}
+                st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": note})
+                save_state(slug, st)
+            return self.send_json({"ok": True})
         if parts == ["api", "draft"]:
             b = self.json_body()
             topic, link, notes = (b.get("topic") or "").strip(), (b.get("url") or "").strip(), (b.get("notes") or "").strip()
@@ -1386,9 +1543,9 @@ class Handler(BaseHTTPRequestHandler):
             slug = make_slug(b.get("slug") or topic)
             if not SLUG_RE.match(slug or ""):
                 return self.fail("Invalid short name (slug).")
-            if (BRIEFS / f"{slug}.json").exists():
+            if (BRIEFS / f"{slug}.json").exists() or (cand_dir(slug) / "_compare.json").exists():
                 return self.fail(f"Brief '{slug}' already exists. Use another short name.")
-            ok, msg = start_draft(slug, topic, link, notes)
+            ok, msg = start_draft(slug, topic, link, notes, compare=clean_compare(b.get("agents")))
             return self.send_json({"ok": ok, "slug": slug, "error": None if ok else msg}, 200 if ok else 409)
 
         # --- content plan
@@ -1466,7 +1623,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail("Please enter a topic.")
             slug = free_slug(topic)
             ok, msg = start_post_draft(slug, b.get("type") or "x", topic, (b.get("url") or "").strip(),
-                                       (b.get("notes") or "").strip()[:1000])
+                                       (b.get("notes") or "").strip()[:1000], compare=clean_compare(b.get("agents")))
             return self.send_json({"ok": ok, "slug": slug, "error": None if ok else msg}, 200 if ok else 409)
         if len(parts) == 4 and parts[:2] == ["api", "post"] and SLUG_RE.match(parts[2]):
             return self.post_action(parts[2], parts[3])

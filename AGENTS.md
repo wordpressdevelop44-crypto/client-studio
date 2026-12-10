@@ -69,6 +69,13 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   Stream: `{"event": "step_update", "step_update": {step_type tool|agent_response, state ACTIVE|DONE|ERROR, tool_name,
   tool_info.parameters, text_delta}}`, final `{"event": "result", "result": {status, structured_output, denied_actions, usage}}`.
   Account must pass Google's Antigravity eligibility check (`agy usage` shows quota when signed in).
+- Compare mode (multi-agent): the New Short / New post dialogs list installed agents ("Written by"); ticking 2+ sends
+  `agents: [...]` to `/api/draft` or `/api/posts/draft`. `start_agent(compare=...)` runs each agent in its own job folder at the
+  same time (one JOB, several processes in `JOB["procs"]`, log lines prefixed with the agent name). Checked files go to
+  `WORK/data/candidates/<slug>/<agent>/...` plus `_compare.json`; nothing reaches the real brief/post until the person clicks
+  "Use this draft" → `POST /api/pick/<slug> {agent}` copies those files into place and deletes the candidates
+  (`{discard: true}` deletes all). A Short waiting to be chosen is listed with `choose: true` / "Choose a draft"; posts get stage
+  `choose`. One ticked agent = a normal run by that agent. Revisions still use the agent chosen in Settings.
   Output → readable lines by `agents.Parser`. Settings `agent` (default claude); `GET /api/agents` detects installs (`--version`),
   `POST /api/agents/test` runs a tiny job (writes `data/_agent-test.json`). Gemini CLI: free/Google One users were moved to
   Antigravity CLI (June 2026). Codex/Gemini event field names are from docs, not yet tried with the real CLIs.
@@ -139,7 +146,7 @@ Preview tool config: `C:\Proyek\agent-os\.claude\launch.json` → `client-studio
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 139 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 153 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_update.py      # update mechanism on throw-away git repos
 python tests\render_smoke.py     # full voice -> render -> QC -> pack of a sample Short (~4 min, needs internet for the voice)
 ```
