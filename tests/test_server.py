@@ -1,0 +1,243 @@
+"""Server tests for Client Studio.
+
+Starts a second copy of server.py on a test port with a throw-away work folder of sample content
+(tests/fixtures.py). Real client data and a dashboard that is already running are never touched.
+
+    python tests/test_server.py
+Exit code 0 = all passed.
+"""
+import json, os, shutil, socket, subprocess, sys, tempfile, time, urllib.request, urllib.error
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fixtures
+
+STUDIO = Path(__file__).resolve().parent.parent
+PORT = int(os.environ.get("CLIENT_STUDIO_TEST_PORT") or 3939)
+B = f"http://127.0.0.1:{PORT}"
+WORK = Path(tempfile.mkdtemp(prefix="cs-test-"))
+DATA = WORK / "data"
+ENV = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(PORT),
+       "CLIENT_STUDIO_TEST": "1", "PYTHONIOENCODING": "utf-8"}
+OK, FAIL = [], []
+
+
+def call(path, body=None, origin=None, raw=False, headers=None, method=None):
+    h = {"Content-Type": "application/json", **(headers or {})}
+    if origin:
+        h["Origin"] = origin
+    data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
+    req = urllib.request.Request(B + path, data=data, headers=h, method=method or ("GET" if body is None else "POST"))
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            content = r.read()
+            return r.status, (content if raw else json.loads(content or b"{}")), r.headers
+    except urllib.error.HTTPError as e:
+        content = e.read()
+        try:
+            return e.code, (content if raw else json.loads(content or b"{}")), e.headers
+        except ValueError:
+            return e.code, content, e.headers
+
+
+def check(name, cond, info=""):
+    (OK if cond else FAIL).append(name)
+    print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"   -> {str(info)[:300]}"))
+
+def start_server():
+    with socket.socket() as s:
+        if s.connect_ex(("127.0.0.1", PORT)) == 0:
+            raise SystemExit(f"Port {PORT} is already in use; set CLIENT_STUDIO_TEST_PORT to another port.")
+    fixtures.make_work(WORK)
+    proc = subprocess.Popen([sys.executable, str(STUDIO / "server.py")], env=ENV, cwd=str(STUDIO),
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    for _ in range(100):
+        try:
+            urllib.request.urlopen(B + "/api/videos", timeout=2).read()
+            return proc
+        except OSError:
+            if proc.poll() is not None:
+                raise SystemExit("server.py stopped:\n" + proc.stdout.read())
+            time.sleep(0.2)
+    proc.kill()
+    raise SystemExit("server.py did not start")
+
+
+def tests():
+    # ------------------------------------------------------------------ A. reads
+    print("\n== A. Pages and reads")
+    for path in ["/", "/static/app.js", "/static/style.css"]:
+        s, b, h = call(path, raw=True)
+        check(f"GET {path}", s == 200 and len(b) > 500, s)
+    s, v, _ = call("/api/videos")
+    check("GET /api/videos", s == 200 and len(v["videos"]) >= 2, s)
+    slugs = [x["slug"] for x in v["videos"]]
+    for sl in slugs:
+        s, d, _ = call(f"/api/video/{sl}")
+        check(f"GET /api/video/{sl}", s == 200 and d.get("brief") and d.get("stage"), s)
+    check("GET /api/video/unknown -> 404", call("/api/video/no-such-video")[0] == 404)
+    s, p, _ = call("/api/posts")
+    check("GET /api/posts", s == 200 and isinstance(p["posts"], list), s)
+    for x in p["posts"]:
+        s, d, _ = call(f"/api/post/{x['slug']}")
+        check(f"GET /api/post/{x['slug']}", s == 200 and "problems" in d and "blockSpec" in d, s)
+    check("GET /api/post/unknown -> 404", call("/api/post/no-such-post")[0] == 404)
+    for path in ["/api/plan", "/api/ready", "/api/settings"]:
+        s, d, _ = call(path)
+        check(f"GET {path}", s == 200, s)
+    s, st, _ = call("/api/settings")
+    check("settings defaults loaded", st["settings"]["client"]["name"] == "Jeff Goodwin" and st["info"]["address"].startswith("http://127.0.0.1"))
+
+    ready_slug = next((x["slug"] for x in v["videos"] if x["stage"] == "ready"), None)
+    if ready_slug:
+        s, b, h = call(f"/media/{ready_slug}/{ready_slug}.mp4", raw=True, headers={"Range": "bytes=0-99"})
+        check("video Range request -> 206", s == 206 and len(b) == 100 and h.get("Content-Range", "").startswith("bytes 0-99/"), s)
+        s, b, h = call(f"/media/{ready_slug}/{ready_slug}-qc.jpg", raw=True)
+        check("QC sheet image", s == 200 and h.get("Content-Type") == "image/jpeg", s)
+        s, b, h = call(f"/media/{ready_slug}/bg-1.jpg", raw=True)
+        check("background photo", s == 200 and h.get("Content-Type") == "image/jpeg", s)
+
+    # ------------------------------------------------------------- B. security
+    print("\n== B. Security")
+    for path in ["/media/../server.py", "/media/x/..%2f..%2fserver.py", "/static/../server.py", "/static/..%2fserver.py",
+                 "/media/fixture-ready-video/..%5c..%5cserver.py", "/api/video/..%2f..%2fserver"]:
+        s = call(path, raw=True)[0]
+        check(f"path traversal {path} -> 404", s in (400, 404), s)
+    evil = "http://evil.example"
+    for path, body in [("/api/stop", {}), ("/api/draft", {"topic": "x"}), ("/api/plan", {"topic": "x"}),
+                       ("/api/suggest", {}), ("/api/posts/draft", {"topic": "x"}), ("/api/settings", {}),
+                       ("/api/ready/mark", {}), ("/api/suggestions/dismiss", {}),
+                       ("/api/render/fixture-draft-video", {}), ("/api/approve-script/fixture-draft-video", {}),
+                       ("/api/post/fixture-x-post/approve", {})]:
+        check(f"foreign Origin POST {path} -> 403", call(path, body, origin=evil)[0] == 403)
+    check("localhost Origin allowed", call("/api/suggestions/dismiss", {"topic": "__none__"}, origin=f"http://localhost:{PORT}")[0] == 200)
+    s, d, _ = call("/api/render/fixture-draft-video", {})
+    check("render of unapproved script refused", s == 409 and "not approved" in (d.get("error") or ""), d)
+    s, d, _ = call("/api/approve-video/fixture-draft-video", {})
+    check("approve video without a video refused", s == 400, d)
+    srv = (STUDIO / "server.py").read_text(encoding="utf-8")
+    check("server binds 127.0.0.1 only", 'HOST = "127.0.0.1"  ' in srv and "HOST =" not in srv.replace('HOST = "127.0.0.1"', ""))
+
+    # ----------------------------------------------------------- C. validation
+    print("\n== C. Input checks")
+    check("draft: empty topic", call("/api/draft", {"topic": ""})[0] == 400)
+    check("draft: existing brief refused", call("/api/draft", {"topic": "x", "slug": "fixture-ready-video"})[0] == 400)
+    check("draft: bad source link", call("/api/draft", {"topic": "zz test", "slug": "zz-test-never", "url": "ftp://x"})[0] in (400, 409))
+    check("draft did not leave a state file", not (DATA / "zz-test-never.json").exists())
+    check("post draft: empty topic", call("/api/posts/draft", {"topic": ""})[0] == 400)
+    check("revise: empty feedback", call("/api/revise/fixture-draft-video", {"feedback": ""})[0] == 400)
+    check("photo: bad name", call("/api/photo/fixture-draft-video?file=../x.jpg", {"source": "x"})[0] == 400)
+    check("photo: non-Unsplash source", call("/api/photo/fixture-draft-video?file=bg-1.jpg", {"source": "https://evil.example/a.jpg"})[0] == 400)
+    for body, why in [({"topic": ""}, "empty topic"), ({"topic": "a", "type": "long"}, "removed type long"),
+                      ({"topic": "a", "date": "12/12/2026"}, "bad date"), ({"topic": "a", "status": "done"}, "bad status"),
+                      ({"topic": "a", "url": "javascript:alert(1)"}, "bad link")]:
+        check(f"plan: {why}", call("/api/plan", body)[0] == 400)
+    for body, why in [({"sources": ["https://evil.example/"]}, "foreign source"), ({"sources": []}, "no sources"),
+                      ({"client": {"name": ""}}, "empty name"),
+                      ({"platforms": {"x": {"on": True, "account": "my password is x"}}}, "password in account"),
+                      ({"platforms": {k: {"on": False} for k in ["youtube", "tiktok", "instagram", "facebook", "x", "linkedin"]}}, "all platforms off")]:
+        check(f"settings: {why}", call("/api/settings", body)[0] == 400)
+    check("settings file not created by failed saves", not (DATA / "_settings.json").exists())
+    check("ready mark: unknown platform", call("/api/ready/mark", {"kind": "post", "slug": "x-x", "platform": "myspace", "posted": True})[0] == 400)
+    check("ready mark: not-approved post", call("/api/ready/mark", {"kind": "post", "slug": "fixture-x-post", "platform": "x", "posted": True})[0] == 400)
+    check("plan start: unknown id", call("/api/plan/pzzzzzzzz/start", {})[0] == 404)
+
+    # ---------------------------------------------------------- D. full flow
+    print("\n== D. Full flow with TEST data")
+    SLUG = "zz-test-flow-post"
+    meta = DATA / "posts" / f"{SLUG}.json"
+    content = DATA / "posts" / f"{SLUG}.content.json"
+    created_plan = []
+    try:
+        s, d, _ = call("/api/plan", {"topic": "ZZ TEST short", "type": "short", "date": "2026-12-11"})
+        check("plan: add short", s == 200, d); created_plan.append(d["item"]["id"])
+        s, d, _ = call("/api/plan", {"topic": "ZZ TEST x post", "type": "x", "date": "2026-12-12", "platforms": ["x"]})
+        check("plan: add x post", s == 200, d); pid = d["item"]["id"]; created_plan.append(pid)
+        s, d, _ = call(f"/api/plan/{pid}", {"notes": "edited", "status": "idea"})
+        check("plan: update", s == 200 and d["item"]["notes"] == "edited", d)
+        items = call("/api/plan")[1]["items"]
+        check("plan: sorted by date", [i["topic"] for i in items if i["topic"].startswith("ZZ")] == ["ZZ TEST short", "ZZ TEST x post"])
+
+        # simulate Claude's draft for the x post and link it to the plan row
+        meta.write_text(json.dumps({"title": "ZZ TEST x post", "type": "x", "status": "draft", "planId": pid,
+                                    "request": {"topic": "ZZ TEST x post", "url": "", "notes": ""}, "created": "2026-12-10 15:00", "history": []}), encoding="utf-8")
+        content.write_text(json.dumps({"title": "ZZ TEST x post", "blocks": [
+            {"key": "x1", "label": "X post 1", "text": "Applying is free.\nWhat would you ask first?"},
+            {"key": "x2", "label": "X post 2", "text": "Two sales roles in Hoi An.\nCurious?"},
+            {"key": "x3", "label": "X post 3", "text": "Your CV is kept for up to 6 months.\nQuestions?"},
+            {"key": "reply", "label": "X first reply (link)", "text": "Facts: https://dreamsalesjobs.com/recruitment-facts"}],
+            "facts": [{"claim": "Applying is free", "source": "Recruitment Facts"}],
+            "sources": [{"name": "Recruitment Facts", "url": "https://dreamsalesjobs.com/recruitment-facts", "checked": "2026-12-10"}]}), encoding="utf-8")
+        plan = json.loads((DATA / "_plan.json").read_text(encoding="utf-8"))
+        for i in plan["items"]:
+            if i["id"] == pid:
+                i["slug"] = SLUG
+        (DATA / "_plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
+
+        r = subprocess.run([sys.executable, str(STUDIO / "server.py"), "--check-post", SLUG], capture_output=True, text=True, encoding="utf-8", env=ENV)
+        check("check-post command: clean draft OK", r.returncode == 0 and r.stdout.strip().endswith("OK"), r.stdout)
+        s, d, _ = call(f"/api/post/{SLUG}")
+        check("post: draft, no problems", d["stage"] == "draft" and d["problems"] == [], d.get("problems"))
+        link = next(i for i in call("/api/plan")[1]["items"] if i["id"] == pid).get("link")
+        check("plan row linked to the post", link and link["route"] == f"posts/{SLUG}", link)
+
+        check("post: save with commission", call(f"/api/post/{SLUG}/save", {"blocks": {"x2": "Big commission here"}})[0] == 200)
+        s, d, _ = call(f"/api/post/{SLUG}/approve", {})
+        check("post: approval blocked by rule", s == 400 and "commission" in d["error"], d)
+        check("post: save with link in post", call(f"/api/post/{SLUG}/save", {"blocks": {"x2": "See dreamsalesjobs.com now"}})[0] == 200)
+        check("post: link in X post is a problem", any("link" in x for x in call(f"/api/post/{SLUG}")[1]["problems"]))
+        check("post: save over 280", call(f"/api/post/{SLUG}/save", {"blocks": {"x2": "a " * 150}})[0] == 200)
+        check("post: length problem", any("280" in x for x in call(f"/api/post/{SLUG}")[1]["problems"]))
+        call(f"/api/post/{SLUG}/save", {"blocks": {"x2": "Two sales roles in Hoi An.\nCurious?"}})
+        s, d, _ = call(f"/api/post/{SLUG}/approve", {})
+        check("post: approve clean draft", s == 200, d)
+        row = next(i for i in call("/api/plan")[1]["items"] if i["id"] == pid)
+        check("plan row -> ready after approval", row["status"] == "ready", row["status"])
+        it = next((x for x in call("/api/ready")[1]["items"] if x["slug"] == SLUG), None)
+        check("ready: approved post listed under X", it and list(it["platforms"]) == ["x"] and len(it["platforms"]["x"]["texts"]) == 4, it)
+        s, d, _ = call("/api/ready/mark", {"kind": "post", "slug": SLUG, "platform": "x", "posted": True})
+        check("ready: mark posted", s == 200 and d["item"]["done"], d)
+        row = next(i for i in call("/api/plan")[1]["items"] if i["id"] == pid)
+        check("plan row -> posted when all platforms done", row["status"] == "posted", row["status"])
+        call("/api/ready/mark", {"kind": "post", "slug": SLUG, "platform": "x", "posted": False})
+        row = next(i for i in call("/api/plan")[1]["items"] if i["id"] == pid)
+        check("undo -> plan row back to ready", row["status"] == "ready", row["status"])
+        check("post: edit after approval removes it", call(f"/api/post/{SLUG}/save", {"blocks": {"x1": "Applying is free. Any questions?"}})[0] == 200
+              and call(f"/api/post/{SLUG}")[1]["stage"] == "draft")
+        row = next(i for i in call("/api/plan")[1]["items"] if i["id"] == pid)
+        check("plan row -> in progress after edit", row["status"] == "progress", row["status"])
+        check("post: history recorded", len(json.loads(meta.read_text(encoding="utf-8"))["history"]) >= 5)
+        s, d, _ = call("/api/settings", {"blockedWords": ["zzforbidden"]})
+        check("settings: save blocked word", s == 200)
+        call(f"/api/post/{SLUG}/save", {"blocks": {"x1": "zzforbidden words here"}})
+        check("blocked word from Settings stops approval", call(f"/api/post/{SLUG}/approve", {})[0] == 400)
+    finally:
+        for pid_ in created_plan:
+            call(f"/api/plan/{pid_}/delete", {})
+        for f in (meta, content, DATA / "_settings.json"):
+            if f.exists():
+                f.unlink()
+        posted = json.loads((DATA / "_posted.json").read_text(encoding="utf-8"))
+        posted.pop(f"post:{SLUG}", None)
+        (DATA / "_posted.json").write_text(json.dumps(posted, indent=2) + "\n", encoding="utf-8")
+        left = [i for i in call("/api/plan")[1]["items"] if i["topic"].startswith("ZZ")]
+        check("cleanup: no TEST plan rows left", not left, left)
+        check("cleanup: no TEST post files left", not meta.exists() and not content.exists())
+
+
+
+if __name__ == "__main__":
+    proc = start_server()
+    try:
+        tests()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        shutil.rmtree(WORK, ignore_errors=True)
+    print(f"\n{len(OK)} passed, {len(FAIL)} failed")
+    for f in FAIL:
+        print("  FAILED:", f)
+    sys.exit(1 if FAIL else 0)

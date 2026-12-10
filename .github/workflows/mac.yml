@@ -1,0 +1,41 @@
+# Full test on a Mac, like Jeff's computer. Runs only when started by hand:
+# GitHub > Actions > "Mac test" > Run workflow. About 10-15 minutes (macOS minutes cost more).
+name: Mac test
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: engine/package-lock.json
+      - run: pip install pillow==12.3.0 edge-tts==7.4.1
+      - name: Install video engine
+        working-directory: engine
+        run: npm ci
+      - name: Server tests (sample data)
+        run: python3 tests/test_server.py
+      - name: Mac launcher is executable
+        run: test -x "Start Client Studio.command" && bash -n "Start Client Studio.command"
+      - name: Render a sample Short (voice, render, QC, posting pack)
+        run: python3 tests/render_smoke.py --keep sample-output
+      - name: Keep the sample video
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mac-sample-video
+          path: sample-output/
+          retention-days: 7
+          if-no-files-found: ignore

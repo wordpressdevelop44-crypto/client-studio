@@ -12,7 +12,8 @@ import io, json, os, re, shutil, signal, subprocess, sys, threading, time, urlli
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-HOST, PORT = "127.0.0.1", 3838
+HOST = "127.0.0.1"                                   # never anything else: local only
+PORT = int(os.environ.get("CLIENT_STUDIO_PORT") or 3838)   # tests run a second copy on another port
 WINDOWS = os.name == "nt"
 STUDIO = Path(__file__).resolve().parent
 ENGINE = Path(os.environ.get("CLIENT_STUDIO_ENGINE") or STUDIO / "engine").expanduser().resolve()

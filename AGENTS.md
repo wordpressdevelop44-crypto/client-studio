@@ -107,6 +107,14 @@ python C:\Proyek\client-studio\server.py      # or double-click "Mulai Client St
 ```
 Preview tool config: `C:\Proyek\agent-os\.claude\launch.json` → `client-studio` (port 3838).
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
+Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
+```powershell
+python tests\test_server.py      # 86 checks; starts its own server copy on port 3939
+python tests\render_smoke.py     # full voice -> render -> QC -> pack of a sample Short (~4 min, needs internet for the voice)
+```
+GitHub Actions: `.github/workflows/tests.yml` (Linux, every push: server tests + brief check + TypeScript check),
+`mac.yml` (macOS, only by hand: Actions > Mac test > Run workflow; server tests + render smoke, sample video kept 7 days).
+Test switches: `CLIENT_STUDIO_PORT` (server port), `CLIENT_STUDIO_TEST=1` (engine skips AgentOS / Obsidian copies).
 
 ## Status (2026-12-10)
 - `hoi-an-relocation-package` — approved by the user, stage *ready* (copy: `out/hoi-an-relocation-package-approved-v1.mp4`). Nothing posted.

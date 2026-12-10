@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent          # engine code (Remotion p
 # content lives outside the code; without it the engine works in its own folder as before.
 WORK = Path(os.environ["CLIENT_STUDIO_HOME"]).expanduser() if os.environ.get("CLIENT_STUDIO_HOME") else ROOT
 PUBLIC = WORK / "public"
+# Automated tests set CLIENT_STUDIO_TEST=1: no copies into AgentOS or the Obsidian vault.
+TESTING = os.environ.get("CLIENT_STUDIO_TEST") == "1"
 FPS, TRANSITION, BUFFER, LAST_HOLD = 30, 16, 22, 18
 SCENE_TYPES = {"title", "steps", "chips", "checklist"}
 DEFAULT_VOICE, DEFAULT_RATE = "en-US-AndrewMultilingualNeural", "+0%"
@@ -301,6 +303,8 @@ def step_pack(brief):
     # ~/.agentic-os survives AgentOS updates, unlike the app's own code.
     video = WORK / "out" / f"{slug}.mp4"
     agentos = Path.home() / ".agentic-os"
+    if TESTING:
+        return
     if video.exists() and agentos.exists():
         dest = Path.home() / ".agentic-os" / "video-projects" / slug
         dest.mkdir(parents=True, exist_ok=True)
