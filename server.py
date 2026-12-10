@@ -273,14 +273,24 @@ def start_agent(slug, kind, label, prompt, outputs, inputs=None, urls=(), follow
         job = agents.make_job_folder(STUDIO, ENGINE, inputs or {})
         state["job"] = job
         log(f"[{name}] works in a separate folder; only {', '.join(o[0] for o in outputs)} will be kept.")
+        saved = []
         if urls:
             log("Reading the source pages…")
-            agents.save_sources(job, list(urls), follow=is_blog_post if follow_max else None, follow_max=follow_max, log=log)
+            saved = agents.save_sources(job, list(urls), follow=is_blog_post if follow_max else None, follow_max=follow_max, log=log)
         if JOB.get("stopped"):
             return {}
         env = {**ENV, "CLIENT_STUDIO_HOME": str(job)}
-        return {"cmd": agents.command(aid, job, ENGINE, commands, domains), "cwd": str(job), "stdin": prompt(),
-                "env": env, "parser": agents.Parser(aid)}
+        state["parser"] = agents.Parser(aid)
+        RUN["read_only"] = aid in agents.STRUCTURED
+        text = prompt()
+        if saved:
+            text += "\n\nSource files in your working folder (exact names): " + ", ".join(f"sources/{n}" for n in saved)
+        if RUN["read_only"]:
+            text += "\nOnly open files inside your working folder (RULES.md, reference/, sources/, and the files named above)."
+        by_arg = aid in agents.PROMPT_AS_ARGUMENT
+        return {"cmd": agents.command(aid, job, ENGINE, commands, domains, prompt=text if by_arg else ""), "cwd": str(job),
+                "stdin": None if by_arg else text,
+                "env": env, "parser": state["parser"]}
 
     def finish(ok, log):
         job = state.get("job")
@@ -289,6 +299,8 @@ def start_agent(slug, kind, label, prompt, outputs, inputs=None, urls=(), follow
         try:
             if JOB.get("stopped"):
                 return False
+            if aid in agents.STRUCTURED:
+                agents.write_structured(job, state["parser"].structured, {o[0] for o in outputs})
             for rel, check, dest, required in outputs:
                 try:
                     obj = check(agents.read_output(job, rel))
@@ -381,6 +393,16 @@ def start_agent_test(aid):
 SOURCES_NOTE = ("sources/ holds the source pages, already downloaded as plain text for you (each file starts with its URL; "
                 "the links on that page are listed at the end). Use them first.")
 CHECK_NOTE = "If you cannot run commands, check the limits in reference/brief-format.md yourself; the dashboard checks again afterwards."
+RUN = {"read_only": False}     # set per job by start_agent (one job at a time): read-only agents get no command steps
+
+
+def check_step(command, what="the limits in reference/brief-format.md"):
+    """The 'run the check' line of a prompt, or, for read-only agents, a self-check (asking them to run
+    or read anything outside their folder makes them stop)."""
+    if RUN["read_only"]:
+        return (f"Check your work yourself against {what}. You cannot run commands and must not read files outside "
+                "your working folder; the dashboard runs the check afterwards.")
+    return f"Run: {command}  and fix every PROBLEM it prints (except missing photos). {CHECK_NOTE}"
 
 
 def draft_prompt(slug, topic, url, notes):
@@ -396,7 +418,7 @@ Do ONLY steps 1 and 2 of RULES.md for a new Short, then stop:
 2. Create briefs/{slug}.json from reference/brief-template.json (format: reference/brief-format.md)
    with "status": "draft" and "slug": "{slug}".
    Photos: name them bg-1.jpg, bg-2.jpg, ... in the scenes (they do not exist yet; do NOT download anything).
-3. Run: {MAKE_VIDEO} {slug} --check  and fix every PROBLEM except missing photos. {CHECK_NOTE}
+3. {check_step(f"{MAKE_VIDEO} {slug} --check")}
 4. Write data/{slug}.photos.json as {{"bg-1.jpg": "<short Unsplash search phrase for a vertical photo>", ...}}.
 {files_note([f"briefs/{slug}.json", f"data/{slug}.photos.json"])}
 End with a 2-line summary in English."""
@@ -410,7 +432,7 @@ Revise briefs/{slug}.json according to this feedback from the person:
 ---
 Keep "status": "draft". Keep facts sourced (no earnings figures, nothing invented). If the facts change, update "facts" and "posting" too.
 {SOURCES_NOTE}
-Then run: {MAKE_VIDEO} {slug} --check  and fix every PROBLEM except missing photos. {CHECK_NOTE}
+{check_step(f"{MAKE_VIDEO} {slug} --check")}
 If you add or rename photos, update data/{slug}.photos.json with a search phrase for each.
 {files_note([f"briefs/{slug}.json", f"data/{slug}.photos.json"])}
 End with a 2-line summary in English of what changed."""
@@ -962,8 +984,7 @@ Write {out} as UTF-8 JSON (no BOM), exactly this shape:
 {{"title": "<short English title>", "blocks": [{labels}],
   "facts": [{{"claim": "<each fact you used>", "source": "<page name + date it states, if any>"}}],
   "sources": [{{"name": "<page name>", "url": "<url>", "checked": "<today YYYY-MM-DD>"}}]}}
-Then run: {CHECK_POST} {slug}  and fix every PROBLEM it prints (rewrite the file). Look at the warnings too.
-(If you cannot run commands, check the rules above yourself; the dashboard checks again afterwards.)
+{check_step(f"{CHECK_POST} {slug}", "the rules above").replace("(except missing photos). " + CHECK_NOTE, "(rewrite the file). Look at the warnings too.")}
 {files_note([post_rel(slug)])}
 End with a 1-line summary in English."""
 
@@ -978,8 +999,8 @@ Keep the same JSON shape and block keys. Same client rules: facts only from the 
 prices only as "about / advertised / listed", nothing invented.{extra_rules()}
 {post_rules(kind)}
 {SOURCES_NOTE}
-If facts change, update "facts" and "sources". Then run: {CHECK_POST} {slug}  and fix every PROBLEM.
-(If you cannot run commands, check the rules above yourself; the dashboard checks again afterwards.)
+If facts change, update "facts" and "sources".
+{check_step(f"{CHECK_POST} {slug}", "the rules above").replace("(except missing photos). " + CHECK_NOTE, "(rewrite the file).")}
 {files_note([post_rel(slug)])}
 End with a 1-line summary in English of what changed."""
 

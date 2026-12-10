@@ -60,9 +60,18 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   Commands: Claude `-p --output-format stream-json --allowedTools` (Read/Edit job folder, Read engine, the 2 check commands,
   WebSearch, WebFetch dreamsalesjobs.com + link host); Codex `exec --json --sandbox workspace-write --skip-git-repo-check -C <job> -`;
   Gemini `-p … --output-format stream-json --approval-mode auto_edit` (shell/web fetch refused headless). Prompt on stdin.
+  Antigravity (`agy`, tested with 1.5.28 on Windows): runs READ-ONLY: `agy -p <prompt> --output-format stream-json --mode plan
+  --json-schema <job>/.answer-schema.json`; files come back in `result.structured_output.files[{path, content}]` and
+  `agents.write_structured` puts only the task's output paths into the job folder. Why: in `accept-edits` it wrote outside its
+  folder, and ONE refused tool (command, or reading outside the folder) makes it discard everything ("no output produced").
+  So read-only agents get `check_step()` self-check text instead of check commands, and the exact source file names.
+  `--disable-slash-commands` switches plan mode off: never add it. Never `--dangerously-skip-permissions`.
+  Stream: `{"event": "step_update", "step_update": {step_type tool|agent_response, state ACTIVE|DONE|ERROR, tool_name,
+  tool_info.parameters, text_delta}}`, final `{"event": "result", "result": {status, structured_output, denied_actions, usage}}`.
+  Account must pass Google's Antigravity eligibility check (`agy usage` shows quota when signed in).
   Output → readable lines by `agents.Parser`. Settings `agent` (default claude); `GET /api/agents` detects installs (`--version`),
   `POST /api/agents/test` runs a tiny job (writes `data/_agent-test.json`). Gemini CLI: free/Google One users were moved to
-  Antigravity CLI (June 2026); not supported yet. Codex/Gemini event field names are from docs, not yet tried with the real CLIs.
+  Antigravity CLI (June 2026). Codex/Gemini event field names are from docs, not yet tried with the real CLIs.
 - Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).
 - The agent **never** renders, downloads, posts, installs or deletes. Those happen only from button clicks.
 
@@ -130,7 +139,7 @@ Preview tool config: `C:\Proyek\agent-os\.claude\launch.json` → `client-studio
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 123 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 139 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_update.py      # update mechanism on throw-away git repos
 python tests\render_smoke.py     # full voice -> render -> QC -> pack of a sample Short (~4 min, needs internet for the voice)
 ```

@@ -13,7 +13,7 @@ agent = sys.argv[1] if len(sys.argv) > 1 else "claude"
 if "--version" in sys.argv:
     print(f"fake-{agent} 0.0.1")
     sys.exit(0)
-prompt = sys.stdin.read()
+prompt = sys.argv[sys.argv.index("-p") + 1] if agent == "antigravity" else sys.stdin.read()
 job = Path.cwd()
 
 
@@ -26,13 +26,25 @@ def emit(kind, text):
     elif agent == "codex":
         ev = ({"type": "item.completed", "item": {"type": "file_change", "changes": [{"path": text, "kind": "add"}]}} if kind == "tool"
               else {"type": "item.completed", "item": {"type": "agent_message", "text": text}})
+    elif agent == "antigravity":
+        ev = ({"event": "step_update", "step_update": {"step_type": "tool", "state": "ACTIVE", "tool_name": "read_file",
+                                                       "tool_info": {"name": "read_file", "parameters": {"Path": text}}}} if kind == "tool"
+              else {"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "text_delta": text}})
     else:
         ev = ({"type": "tool_use", "tool_name": "write_file", "parameters": {"file_path": text}} if kind == "tool"
               else {"type": "message", "role": "assistant", "content": text, "delta": True})
     print(json.dumps(ev), flush=True)
 
 
+ANSWER = []      # antigravity runs read-only: files go into the structured answer
+
+
 def write(rel, obj):
+    if agent == "antigravity":
+        ANSWER.append({"path": rel, "content": "{ broken" if "[bad-json]" in prompt else json.dumps(obj)})
+        emit("tool", "reference/brief-template.json")
+        emit("text", "(prepared " + rel + ")")
+        return
     p = job / rel
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("{ broken" if "[bad-json]" in prompt else json.dumps(obj, indent=2), encoding="utf-8")
@@ -79,5 +91,9 @@ if agent == "claude":
     print(json.dumps({"type": "result", "duration_ms": 1200, "total_cost_usd": 0}))
 elif agent == "codex":
     print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 20}}))
+elif agent == "antigravity":
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "duration_seconds": 2, "usage": {"total_tokens": 99},
+                                                     "structured_output": {"files": ANSWER + [{"path": "data/_plan.json", "content": "{}"}],
+                                                                           "summary": "Fake summary."}}}))
 else:
     print(json.dumps({"type": "result", "stats": {"duration_ms": 1000, "total_tokens": 120}}))

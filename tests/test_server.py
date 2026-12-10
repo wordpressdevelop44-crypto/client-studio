@@ -247,12 +247,12 @@ def agent_tests():
     tmp = Path(tempfile.gettempdir())
     jobs_before = set(tmp.glob("cs-agent-*"))
     s, d, _ = call("/api/agents")
-    check("agents: all three listed", s == 200 and [a["id"] for a in d["agents"]] == ["claude", "codex", "gemini"], d)
+    check("agents: all four listed", s == 200 and [a["id"] for a in d["agents"]] == ["claude", "codex", "gemini", "antigravity"], d)
     check("agents: detected with version", all(a["installed"] and "fake" in (a["version"] or "") for a in d["agents"]), d)
     check("agents: default is Claude", d["use"] == "claude")
     check("settings: unknown agent refused", call("/api/settings", {"agent": "skynet"})[0] == 400)
     try:
-        for aid, name in (("codex", "Codex"), ("gemini", "Gemini"), ("claude", "Claude")):
+        for aid, name in (("codex", "Codex"), ("gemini", "Gemini"), ("antigravity", "Antigravity"), ("claude", "Claude")):
             check(f"settings: choose {name}", call("/api/settings", {"agent": aid})[0] == 200)
             slug = f"zz-agent-{aid}"
             s, d, _ = call("/api/draft", {"topic": f"ZZ agent test {aid}", "slug": slug})

@@ -931,6 +931,7 @@ const AGENT_NOTE = {
   claude: "Claude Code CLI · paid Claude plan or API account",
   codex: "OpenAI Codex CLI · ChatGPT plan or OpenAI API account",
   gemini: "Google Gemini CLI · Google account (free tier was moved to Antigravity CLI in 2026)",
+  antigravity: "Google Antigravity CLI (agy) · personal Google account, free weekly quota",
 };
 function agentRows() {
   if (!agentsInfo) return `<div class="skel"><div class="sk" style="height:46px"></div><div class="sk" style="height:46px"></div></div>`;

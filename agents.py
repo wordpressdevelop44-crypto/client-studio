@@ -20,7 +20,23 @@ AGENTS = {
     "claude": {"name": "Claude", "maker": "Anthropic", "exe": "claude", "install": "https://claude.com/claude-code"},
     "codex": {"name": "Codex", "maker": "OpenAI", "exe": "codex", "install": "https://developers.openai.com/codex/cli"},
     "gemini": {"name": "Gemini", "maker": "Google", "exe": "gemini", "install": "https://geminicli.com"},
+    "antigravity": {"name": "Antigravity", "maker": "Google", "exe": "agy", "install": "https://antigravity.google/docs/install/"},
 }
+PROMPT_AS_ARGUMENT = {"antigravity"}     # these take the task as the -p value instead of on stdin
+# These run read-only and hand their files back in a structured answer; the server writes them into the job folder.
+# (Antigravity: in "accept-edits" mode it can write outside its working folder, and one refused command throws away
+# every file it wrote, so it runs in "plan" (read-only) mode instead.)
+STRUCTURED = {"antigravity"}
+STRUCTURED_SCHEMA = {"type": "object", "required": ["files", "summary"], "properties": {
+    "files": {"type": "array", "items": {"type": "object", "required": ["path", "content"], "properties": {
+        "path": {"type": "string"}, "content": {"type": "string"}}}},
+    "summary": {"type": "string"}}}
+STRUCTURED_NOTE = """
+
+IMPORTANT for this run: you are in read-only mode. Do not create or edit files and do not run commands.
+Instead, put every file you were asked to write into your structured answer: "files" is a list of
+{"path": "<the path exactly as named above, e.g. briefs/<slug>.json>", "content": "<the complete file content as text>"},
+and "summary" is your short summary. The dashboard checks the files and saves them."""
 DEFAULT_AGENT = "claude"
 
 
@@ -38,6 +54,7 @@ def find_exe(agent_id):
     extra = [home / ".local" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"), home / ".npm-global" / "bin"]
     if WINDOWS:
         extra.append(Path(os.environ.get("APPDATA", home)) / "npm")
+        extra.append(Path(os.environ.get("LOCALAPPDATA", home)) / "agy" / "bin")
     for d in extra:
         for name in ([exe + ".exe", exe + ".cmd"] if WINDOWS else [exe]):
             if (d / name).exists():
@@ -227,8 +244,9 @@ def path_rule(p):
     return "//" + s[0].lower() + s[2:] if re.match(r"^[A-Za-z]:/", s) else "/" + s
 
 
-def command(agent_id, job, engine, commands=(), domains=()):
-    """Command line for one non-interactive run in the job folder; the prompt goes in on stdin.
+def command(agent_id, job, engine, commands=(), domains=(), prompt=""):
+    """Command line for one non-interactive run in the job folder. The prompt goes in on stdin,
+    except for agents in PROMPT_AS_ARGUMENT, which get it here.
     commands: exact command prefixes the agent may run (the check commands). domains: extra web hosts Claude may open."""
     cmd = base_cmd(agent_id)
     if cmd is None:
@@ -246,6 +264,12 @@ def command(agent_id, job, engine, commands=(), domains=()):
         # auto_edit: file edits are approved, every other tool that needs approval (shell, web fetch) is refused
         # in headless mode. File tools only reach the working folder.
         return cmd + ["-p", "Do the task described in the input.", "--output-format", "stream-json", "--approval-mode", "auto_edit"]
+    if agent_id == "antigravity":
+        # plan = read-only: no file writes, no commands (tested). Files come back in the structured answer.
+        # Never --dangerously-skip-permissions. (--disable-slash-commands would switch plan mode off.)
+        schema = job / ".answer-schema.json"
+        schema.write_text(json.dumps(STRUCTURED_SCHEMA), encoding="utf-8")
+        return cmd + ["-p", prompt + STRUCTURED_NOTE, "--output-format", "stream-json", "--mode", "plan", "--json-schema", str(schema)]
     raise KeyError(agent_id)
 
 
@@ -254,13 +278,16 @@ TOOL_LABEL = {"Read": "reads", "Edit": "edits", "Write": "writes", "Bash": "runs
               "WebFetch": "opens", "WebSearch": "searches", "Glob": "finds files", "Grep": "searches text",
               "read_file": "reads", "read_many_files": "reads", "write_file": "writes", "replace": "edits",
               "run_shell_command": "runs", "web_fetch": "opens", "google_web_search": "searches", "glob": "finds files",
-              "search_file_content": "searches text", "list_directory": "lists"}
+              "search_file_content": "searches text", "list_directory": "lists", "view_file": "reads", "list_dir": "lists",
+              "run_command": "runs", "grep_search": "searches text", "find_by_name": "finds files", "search_web": "searches",
+              "read_url_content": "opens", "write_to_file": "writes", "replace_file_content": "edits"}
 
 
 def _what(inp):
     if not isinstance(inp, dict):
         return ""
-    for k in ("url", "query", "file_path", "absolute_path", "path", "command", "pattern", "prompt"):
+    inp = {str(k).lower(): v for k, v in inp.items()}
+    for k in ("url", "query", "file_path", "absolute_path", "path", "command", "commandline", "pattern", "prompt", "searchpath"):
         if inp.get(k):
             v = inp[k]
             return str(v if not isinstance(v, list) else " ".join(map(str, v)))[:140]
@@ -271,7 +298,7 @@ class Parser:
     """Turns an agent's JSON-lines output into short readable log lines."""
 
     def __init__(self, agent_id):
-        self.agent, self.name, self.buf = agent_id, AGENTS[agent_id]["name"], ""
+        self.agent, self.name, self.buf, self.structured = agent_id, AGENTS[agent_id]["name"], "", None
 
     def flush(self):
         out, self.buf = ([self.buf.strip()] if self.buf.strip() else []), ""
@@ -328,6 +355,41 @@ class Parser:
             return [f"[error] {str(msg or ev)[:300]}"]
         return []
 
+    def _antigravity(self, ev):
+        kind = ev.get("event")
+        if kind == "step_update":
+            su = ev.get("step_update") or {}
+            stype, state = su.get("step_type"), su.get("state")
+            if stype == "agent_response":
+                self.buf += su.get("text_delta") or ""
+                if state != "DONE":
+                    return []
+                text, self.buf = self.buf.strip(), ""
+                return [text[:2000]] if text and not text.startswith("{") else []
+            if stype == "tool":
+                info = su.get("tool_info") or {}
+                name = su.get("tool_name") or info.get("name")
+                if state == "ACTIVE":
+                    return [f"› Antigravity {TOOL_LABEL.get(name, name)} {_what(info.get('parameters'))}"]
+                if state not in ("DONE", None):
+                    err = info.get("error") or {}
+                    return [f"  (refused: {str(err.get('message') if isinstance(err, dict) else err).splitlines()[0][:200]})"]
+            return []
+        if kind == "result":
+            r = ev.get("result") or {}
+            out = []
+            self.structured = r.get("structured_output") if isinstance(r.get("structured_output"), dict) else None
+            if self.structured and str(self.structured.get("summary", "")).strip():
+                out.append(str(self.structured["summary"]).strip()[:2000])
+            for d in r.get("denied_actions") or []:
+                out.append(f"[blocked by permissions] {d.get('display_name') or d.get('action')}")
+            if str(r.get("status", "")).upper() != "SUCCESS":
+                out.append(f"[error] {str(r.get('error') or r.get('status'))[:300]}")
+            secs, tok = r.get("duration_seconds"), (r.get("usage") or {}).get("total_tokens")
+            out.append(f"[done{' · ' + str(round(secs)) + ' s' if secs else ''}{' · ' + format(tok, ',') + ' tokens' if tok else ''}]")
+            return out
+        return []
+
     def _gemini(self, ev):
         t = ev.get("type")
         if t == "message":
@@ -353,3 +415,18 @@ class Parser:
             tok = st.get("total_tokens")
             out.append(f"[done{' · ' + str(secs) + ' s' if secs else ''}{' · ' + format(tok, ',') + ' tokens' if tok else ''}]")
         return out
+
+
+def write_structured(job, answer, allowed):
+    """Put the files from a read-only agent's structured answer into the job folder. Only paths in `allowed`."""
+    written = []
+    for f in (answer or {}).get("files") or []:
+        if not isinstance(f, dict):
+            continue
+        rel = str(f.get("path", "")).replace("\\", "/").lstrip("./")
+        if rel in allowed and isinstance(f.get("content"), str):
+            p = job / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(f["content"], encoding="utf-8")
+            written.append(rel)
+    return written
