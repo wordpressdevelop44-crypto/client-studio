@@ -1,0 +1,116 @@
+/* Motion styles for motion.js. Short (150–550 ms), only on real changes. */
+
+/* ---------- 1. copy button: copy icon spins into a check */
+.cp-ico { position: relative; width: 14px; height: 14px; flex: none; display: inline-block; }
+.cp-ico svg { position: absolute; inset: 0; width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+  transition: transform .45s cubic-bezier(.34, 1.4, .5, 1), opacity .25s ease; }
+.cp-check { opacity: 0; transform: rotate(-90deg) scale(.3); stroke-width: 2.6; }
+.cp-check path { stroke-dasharray: 22; stroke-dashoffset: 22; transition: stroke-dashoffset .35s ease .12s; }
+.copied .cp-copy { opacity: 0; transform: rotate(90deg) scale(.3); }
+.copied .cp-check { opacity: 1; transform: none; }
+.copied .cp-check path { stroke-dashoffset: 0; }
+.btn.copied { color: #067647; border-color: #ABEFC6; background: #ECFDF3; }
+[data-theme="dark"] .btn.copied { color: #6DD3A0; border-color: #1F4A33; background: #11261B; }
+.cp-l { min-width: 3.4em; text-align: left; }
+
+/* ---------- 2. mark as posted: tick draws, row flashes green, counts roll */
+.done-note { display: inline-flex; align-items: center; gap: 5px; }
+.done-note .tick { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.rpf.just .done-note .tick path { stroke-dasharray: 22; stroke-dashoffset: 22; animation: tick-draw .45s ease .1s forwards; }
+.rpf.just .done-note { animation: pop-in .4s cubic-bezier(.34, 1.5, .5, 1); }
+.rpf.just { animation: row-flash 1.4s ease; }
+@keyframes tick-draw { to { stroke-dashoffset: 0; } }
+@keyframes pop-in { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: none; } }
+@keyframes row-flash { 0%, 30% { background-color: #ECFDF3; box-shadow: 0 0 0 1px #ABEFC6; } 100% { background-color: transparent; box-shadow: 0 0 0 1px transparent; } }
+[data-theme="dark"] .rpf.just { animation-name: row-flash-dark; }
+@keyframes row-flash-dark { 0%, 30% { background-color: #11261B; box-shadow: 0 0 0 1px #1F4A33; } 100% { background-color: transparent; box-shadow: 0 0 0 1px transparent; } }
+
+.count { display: inline-block; overflow: hidden; vertical-align: middle; line-height: 18px; height: 18px; }
+.roll { display: grid; }
+.roll > span { grid-area: 1 / 1; text-align: center; }
+.roll-up .roll .old { animation: roll-out-up .45s cubic-bezier(.4, 0, .2, 1) forwards; }
+.roll-up .roll .new { animation: roll-in-up .45s cubic-bezier(.4, 0, .2, 1) both; }
+.roll-down .roll .old { animation: roll-out-down .45s cubic-bezier(.4, 0, .2, 1) forwards; }
+.roll-down .roll .new { animation: roll-in-down .45s cubic-bezier(.4, 0, .2, 1) both; }
+@keyframes roll-out-up { to { transform: translateY(-110%); opacity: 0; } }
+@keyframes roll-in-up { from { transform: translateY(110%); opacity: 0; } }
+@keyframes roll-out-down { to { transform: translateY(110%); opacity: 0; } }
+@keyframes roll-in-down { from { transform: translateY(-110%); opacity: 0; } }
+.count.bump { animation: bump .45s cubic-bezier(.34, 1.6, .5, 1); }
+@keyframes bump { 40% { transform: scale(1.18); } }
+
+/* ---------- 3. character ring (X counting) */
+.cnt { display: inline-flex; align-items: center; gap: 6px; }
+.cnt .ring { width: 15px; height: 15px; transform: rotate(-90deg); flex: none; }
+.cnt .ring circle { fill: none; stroke-width: 2.6; }
+.cnt .ring-bg { stroke: var(--line); }
+.cnt .ring-fg { stroke: #1D9BF0; stroke-linecap: round; transition: stroke-dashoffset .2s ease, stroke .2s ease; }
+.cnt.near .ring-fg { stroke: #F79009; }
+.cnt.over .ring-fg { stroke: #fff; }
+.cnt.over .ring-bg { stroke: rgba(255, 255, 255, .35); }
+.cnt.shake { animation: shake .35s ease; }
+@keyframes shake { 20%, 60% { transform: translateX(-3px); } 40%, 80% { transform: translateX(3px); } }
+
+/* ---------- 4. sliding highlight for the menu and filter tabs */
+.menu, .tabs { position: relative; }
+.nav, .tab { position: relative; z-index: 1; }
+.nav-ind, .tab-ind { position: absolute; left: 0; top: 0; z-index: 0; pointer-events: none; opacity: 0;
+  transition: transform .35s cubic-bezier(.4, 0, .2, 1), width .35s cubic-bezier(.4, 0, .2, 1), height .35s cubic-bezier(.4, 0, .2, 1), opacity .2s; }
+.nav-ind { border-radius: 7px; background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.menu.has-ind .nav.active { background: transparent; box-shadow: none; }
+.tab-ind { border-radius: 8px; background: var(--ink); }
+.tabs.has-ind .tab.on { background: transparent; }
+[data-theme="dark"] .tabs { background: #12171D; }
+[data-theme="dark"] .tab.on svg { background: #fff; }
+
+@media (max-width: 820px) { .nav-ind { box-shadow: inset 0 -2px 0 var(--accent); } }
+
+/* ---------- 5. video stages: connector fills when a step finishes, current step breathes */
+.steps { --step-fill: #47CD89; }
+[data-theme="dark"] .steps { --step-fill: #2E8B5E; }
+.step:not(:last-child)::after, .step.done:not(:last-child)::after, [data-theme="dark"] .step:not(:last-child)::after, [data-theme="dark"] .step.done:not(:last-child)::after {
+  height: 2px; background: linear-gradient(90deg, var(--step-fill) 50%, var(--line) 50%) right / 200% 100% no-repeat; }
+.step.done:not(:last-child)::after, [data-theme="dark"] .step.done:not(:last-child)::after { background-position: left; }
+.step.just-done:not(:last-child)::after { animation: line-fill .6s cubic-bezier(.4, 0, .2, 1) calc(var(--i, 0) * .25s + .15s) both; }
+@keyframes line-fill { from { background-position: right; } to { background-position: left; } }
+.step.just-done .step-n { animation: step-pop .45s cubic-bezier(.34, 1.6, .5, 1) calc(var(--i, 0) * .25s) both; }
+@keyframes step-pop { 0% { transform: scale(.5); } 100% { transform: none; } }
+.step.now .step-n { animation: breathe 2.4s ease-in-out infinite; }
+@keyframes breathe { 0%, 100% { box-shadow: 0 0 0 3px var(--accent-soft); } 50% { box-shadow: 0 0 0 6px var(--accent-soft); } }
+
+/* ---------- 6. work in progress: indeterminate shimmer bar in the job box */
+.job-bar { position: relative; height: 3px; border-radius: 3px; background: rgba(255, 255, 255, .12); overflow: hidden; margin: -2px 0 12px; }
+.job-bar span { position: absolute; inset: 0 auto 0 0; width: 35%; border-radius: 3px;
+  background: linear-gradient(90deg, transparent, var(--accent) 30%, #F4A97F 70%, transparent); animation: job-slide 1.4s ease-in-out infinite; }
+@keyframes job-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+.job.okd, .job.failed { animation: job-settle .5s ease; }
+@keyframes job-settle { from { transform: scale(.985); } }
+
+/* ---------- 7. skeleton while loading */
+.skel { display: grid; gap: 12px; }
+.sk { border-radius: 8px; background: linear-gradient(90deg, var(--line-2) 25%, #fff 50%, var(--line-2) 75%) 0 0 / 300% 100%; animation: sk-shine 1.3s linear infinite; }
+[data-theme="dark"] .sk { background-image: linear-gradient(90deg, #1A2028 25%, #242C36 50%, #1A2028 75%); }
+.sk-eyebrow { width: 90px; height: 10px; } .sk-title { width: 42%; height: 24px; } .sk-line { width: 28%; height: 12px; margin-bottom: 10px; }
+.sk-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; } .sk-box { height: 92px; border-radius: var(--r); }
+.sk-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } .sk-card { height: 170px; border-radius: var(--r); } .sk-card.tall { height: 260px; }
+@keyframes sk-shine { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@media (max-width: 820px) { .sk-stats, .sk-cols { grid-template-columns: 1fr 1fr; } .sk-cols { grid-template-columns: 1fr; } }
+
+/* ---------- 8. dialogs grow in, toast slides up */
+dialog[open] { animation: dlg-in .22s cubic-bezier(.2, .9, .3, 1.1); }
+dialog[open]::backdrop { animation: fade-in .22s ease; }
+@keyframes dlg-in { from { opacity: 0; transform: translateY(8px) scale(.96); } }
+@keyframes fade-in { from { opacity: 0; } }
+.toast.show { animation: toast-in .28s cubic-bezier(.2, .9, .3, 1.2) both; }
+.toast.hide { animation: toast-out .22s ease forwards; }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 14px) scale(.97); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes toast-out { to { opacity: 0; transform: translate(-50%, 8px) scale(.98); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .cp-ico svg, .cp-check path, .cnt .ring-fg, .nav-ind, .tab-ind { transition: none !important; }
+  .rpf.just, .rpf.just .done-note, .rpf.just .done-note .tick path, .count.bump, .cnt.shake, .step .step-n, .step::after, .job, dialog[open], dialog[open]::backdrop { animation: none !important; }
+  .job-bar span { animation-duration: 4s; }
+  .sk { animation: none; }
+  .toast.show, .toast.hide { animation: none !important; }
+  .rpf.just .done-note .tick path { stroke-dashoffset: 0; }
+}

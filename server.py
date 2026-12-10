@@ -1,0 +1,1321 @@
+"""Client Studio — local dashboard for the Dream Sales Jobs Short workflow.
+
+Runs only on this computer (127.0.0.1). No extra installs: Python standard library + Pillow.
+    python C:/Proyek/client-studio/server.py        -> http://127.0.0.1:3838
+
+It drives the existing video engine (C:/Ghatfan/Coba/short-explainer, scripts/make_video.py)
+and the Claude Code CLI for writing/revising briefs. It never posts anywhere.
+"""
+import io, json, os, re, shutil, subprocess, sys, threading, time, urllib.parse, urllib.request
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+
+HOST, PORT = "127.0.0.1", 3838
+STUDIO = Path(__file__).resolve().parent
+ENGINE = Path(os.environ.get("CLIENT_STUDIO_ENGINE", r"C:\Ghatfan\Coba\short-explainer"))
+BRIEFS, OUT, IMAGES = ENGINE / "briefs", ENGINE / "out", ENGINE / "public" / "images"
+DATA, LOGS, AGENT_DIR = STUDIO / "data", STUDIO / "data" / "logs", STUDIO / "agent"
+for d in (DATA, LOGS, AGENT_DIR):
+    d.mkdir(parents=True, exist_ok=True)
+
+SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+UNSPLASH_ID_RE = re.compile(r"(photo-[A-Za-z0-9_-]+)")
+PHOTO_URL = "https://images.unsplash.com/{id}?w=1080&h=1920&fit=crop&crop=entropy&fm=jpg&q=82"
+ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+
+
+# ---------------------------------------------------------------- state ----
+def read_json(path, default=None):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, data):
+    tmp = Path(str(path) + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def state_path(slug):
+    return DATA / f"{slug}.json"
+
+
+def get_state(slug):
+    st = read_json(state_path(slug), None)
+    if st is None:  # videos made before the studio existed
+        brief = read_json(BRIEFS / f"{slug}.json", {}) or {}
+        approved_copy = any(OUT.glob(f"{slug}-approved-v*.mp4"))
+        st = {"scriptApproved": brief.get("status") == "approved",
+              "videoApproved": approved_copy, "photoSearch": {}, "history": []}
+    return st
+
+
+def save_state(slug, st):
+    write_json(state_path(slug), st)
+
+
+def log_event(slug, text):
+    st = get_state(slug)
+    st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": text})
+    save_state(slug, st)
+
+
+def photo_names(brief):
+    names = []
+    for sc in brief.get("scenes", []):
+        p = (sc.get("bg") or {}).get("photo")
+        if p and p not in names:
+            names.append(p)
+    return names
+
+
+def stage_of(slug, brief, st):
+    photos = photo_names(brief)
+    missing = [p for p in photos if not (IMAGES / slug / p).exists()]
+    has_video = (OUT / f"{slug}.mp4").exists()
+    if st.get("videoApproved") and has_video:
+        return "ready", missing
+    if has_video and brief.get("status") == "approved":
+        return "review", missing
+    if not st.get("scriptApproved"):
+        return "script", missing
+    if missing:
+        return "photos", missing
+    return "render", missing
+
+
+STAGE_LABEL = {"script": "Script awaiting approval", "photos": "Waiting for photos",
+               "render": "Ready to render", "review": "Video awaiting review",
+               "ready": "Ready to post"}
+
+
+def summary(slug):
+    brief = read_json(BRIEFS / f"{slug}.json", {}) or {}
+    st = get_state(slug)
+    stage, missing = stage_of(slug, brief, st)
+    video = OUT / f"{slug}.mp4"
+    mtime = max([p.stat().st_mtime for p in (BRIEFS / f"{slug}.json", video, state_path(slug)) if p.exists()] or [0])
+    return {"slug": slug, "title": brief.get("title", slug), "stage": stage,
+            "stageLabel": STAGE_LABEL[stage], "missingPhotos": missing,
+            "updated": mtime, "job": job_info(slug)}
+
+
+def list_slugs():
+    return sorted(p.stem for p in BRIEFS.glob("*.json") if SLUG_RE.match(p.stem))
+
+
+def detail(slug):
+    brief = read_json(BRIEFS / f"{slug}.json", None)
+    if brief is None:
+        return None
+    st = get_state(slug)
+    s = summary(slug)
+    photos = []
+    for name in photo_names(brief):
+        f = IMAGES / slug / name
+        photos.append({"file": name, "exists": f.exists(),
+                       "kb": round(f.stat().st_size / 1024) if f.exists() else None,
+                       "search": (st.get("photoSearch") or {}).get(name, "")})
+    text = lambda p: p.read_text(encoding="utf-8") if p.exists() else ""
+    s.update({"brief": brief, "state": st, "photos": photos,
+              "posting": text(OUT / f"{slug}-posting.md"), "qc": text(OUT / f"{slug}-qc.md"),
+              "hasVideo": (OUT / f"{slug}.mp4").exists(),
+              "hasSheet": (OUT / f"{slug}-qc.jpg").exists(),
+              "approvedCopies": sorted(p.name for p in OUT.glob(f"{slug}-approved-v*.mp4"))})
+    return s
+
+
+# ----------------------------------------------------------------- jobs ----
+JOB_LOCK = threading.Lock()
+JOB = {}          # the one running/last job: {id, slug, kind, running, ok, log, proc, started}
+LAST = {}         # slug -> last finished job (without proc)
+
+
+def job_info(slug=None):
+    j = JOB if JOB and (slug is None or JOB.get("slug") == slug) else LAST.get(slug)
+    if not j:
+        return None
+    return {k: j[k] for k in ("id", "slug", "kind", "running", "ok", "started", "label")} | {"log": j["log"][-400:]}
+
+
+def busy():
+    return bool(JOB and JOB.get("running"))
+
+
+def start_job(slug, kind, label, cmd, cwd, stdin_text=None, parse_stream=False, on_done=None):
+    with JOB_LOCK:
+        if busy():
+            return False, f"Another job is already running: {JOB['label']} ({JOB['slug']})."
+        JOB.clear()
+        JOB.update({"id": str(int(time.time() * 1000)), "slug": slug, "kind": kind, "label": label,
+                    "running": True, "ok": None, "log": [], "started": time.time()})
+    def run():
+        log = JOB["log"]
+        try:
+            proc = subprocess.Popen(cmd, cwd=cwd, env=ENV, stdin=subprocess.PIPE if stdin_text else subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            JOB["proc"] = proc
+            if stdin_text:
+                proc.stdin.write(stdin_text.encode("utf-8"))
+                proc.stdin.close()
+            for raw in proc.stdout:
+                line = raw.decode("utf-8", "replace").rstrip()
+                for out in (parse_claude_line(line) if parse_stream else [line]):
+                    if out:
+                        log.append(out)
+            code = proc.wait()
+            JOB["ok"] = code == 0
+            if code != 0:
+                log.append(f"[process exited with code {code}]")
+            if on_done:
+                on_done(JOB["ok"])
+        except Exception as e:  # noqa: BLE001
+            log.append(f"[error] {e}")
+            JOB["ok"] = False
+        finally:
+            JOB["running"] = False
+            JOB.pop("proc", None)
+            LAST[slug] = dict(JOB)
+            (LOGS / f"{slug}-{kind}.log").write_text("\n".join(log) + "\n", encoding="utf-8")
+    threading.Thread(target=run, daemon=True).start()
+    return True, "started"
+
+
+def stop_job():
+    proc = JOB.get("proc")
+    if proc and proc.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+        JOB["log"].append("[stopped from the dashboard]")
+        return True
+    return False
+
+
+TOOL_LABEL = {"Read": "reads", "Edit": "edits", "Write": "writes", "Bash": "runs",
+              "PowerShell": "runs", "WebFetch": "opens", "WebSearch": "searches", "Glob": "finds files",
+              "Grep": "searches text", "Skill": "uses skill"}
+
+
+def parse_claude_line(line):
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        return [line] if line.strip() else []
+    out = []
+    if ev.get("type") == "assistant":
+        for b in ev.get("message", {}).get("content", []):
+            if b.get("type") == "text" and b.get("text", "").strip():
+                out.append(b["text"].strip())
+            elif b.get("type") == "tool_use":
+                inp = b.get("input") or {}
+                what = inp.get("url") or inp.get("query") or inp.get("file_path") or inp.get("command") or inp.get("skill") or ""
+                out.append(f"› Claude {TOOL_LABEL.get(b.get('name'), b.get('name'))} {str(what)[:140]}")
+    elif ev.get("type") == "result":
+        if ev.get("permission_denials"):
+            for d in ev["permission_denials"]:
+                out.append(f"[blocked by permissions] {d.get('tool_name')}")
+        cost = ev.get("total_cost_usd")
+        out.append(f"[done{' · ' + str(round(ev.get('duration_ms', 0) / 1000)) + ' s' if ev.get('duration_ms') else ''}"
+                   f"{' · est. $' + format(cost, '.2f') if cost else ''}]")
+    return out
+
+
+# ------------------------------------------------------- claude actions ----
+def claude_cmd(extra_domains=()):
+    eng = ENGINE.as_posix()
+    eng_rule = "//" + eng[0].lower() + eng[2:]          # C:/x -> //c/x (Claude Code path rule form)
+    studio_rule = "//" + STUDIO.as_posix()[0].lower() + STUDIO.as_posix()[2:]
+    domains = {"dreamsalesjobs.com", "www.dreamsalesjobs.com", *extra_domains}
+    allowed = [f"Read({eng_rule}/**)", f"Edit({eng_rule}/briefs/**)", f"Read({studio_rule}/data/**)",
+               f"Edit({studio_rule}/data/**)", f"Bash(python {eng}/scripts/make_video.py *)",
+               f"PowerShell(python {eng}/scripts/make_video.py *)", "Skill(client-short)", "WebSearch",
+               *[f"WebFetch(domain:{d})" for d in sorted(domains)]]
+    return ["claude", "-p", "--output-format", "stream-json", "--verbose",
+            "--add-dir", str(ENGINE), "--add-dir", str(DATA), "--allowedTools", *allowed]
+
+
+def draft_prompt(slug, topic, url, notes):
+    return f"""You are working for the Client Studio dashboard (non-interactive). Use the client-short skill rules.
+Do ONLY skill steps 1 and 2 for a new Short, then stop:
+- slug: {slug}
+- topic: {topic}
+- source link: {url or "(none given: use dreamsalesjobs.com recruitment-facts and blog pages)"}
+- notes from the person: {notes or "(none)"}
+
+1. Read the source page(s). Collect only facts stated there, with dates. No earnings/OTE/bonus/advance figures, no invented stats or stories.
+2. Create {ENGINE.as_posix()}/briefs/{slug}.json from briefs/_template.json with "status": "draft" and "slug": "{slug}".
+   Photos: name them bg-1.jpg, bg-2.jpg, ... in the scenes (they do not exist yet; do NOT download anything).
+3. Run: python {ENGINE.as_posix()}/scripts/make_video.py {slug} --check  and fix every PROBLEM except missing photos.
+4. Write {DATA.as_posix()}/{slug}.photos.json as {{"bg-1.jpg": "<short Unsplash search phrase for a vertical photo>", ...}}.
+Do not render, download, post, install or delete anything. End with a 2-line summary in English."""
+
+
+def revise_prompt(slug, feedback):
+    return f"""You are working for the Client Studio dashboard (non-interactive). Use the client-short skill rules.
+Revise {ENGINE.as_posix()}/briefs/{slug}.json according to this feedback from the person:
+---
+{feedback}
+---
+Keep "status": "draft". Keep facts sourced (no earnings figures, nothing invented). If the facts change, update "facts" and "posting" too.
+Then run: python {ENGINE.as_posix()}/scripts/make_video.py {slug} --check  and fix every PROBLEM except missing photos.
+If you add or rename photos, update {DATA.as_posix()}/{slug}.photos.json with a search phrase for each.
+Do not render, download, post, install or delete anything. End with a 2-line summary in English of what changed."""
+
+
+def after_agent(slug):
+    def done(ok):
+        search = read_json(DATA / f"{slug}.photos.json", None)
+        st = get_state(slug)
+        if isinstance(search, dict):
+            st["photoSearch"] = {k: str(v) for k, v in search.items()}
+        st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
+                                             "text": "Claude finished the script" if ok else "Claude failed or was stopped"})
+        save_state(slug, st)
+    return done
+
+
+def make_slug(text):
+    words = re.sub(r"[^a-z0-9\s-]", "", text.lower()).split()
+    return "-".join(words[:7])[:60].strip("-")
+
+
+# --------------------------------------------------------------- photos ----
+def fit_jpeg(data):
+    from PIL import Image, ImageOps
+    img = Image.open(io.BytesIO(data))
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    img = ImageOps.fit(img, (1080, 1920), Image.LANCZOS, centering=(0.5, 0.5))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=85, optimize=True)
+    return buf.getvalue()
+
+
+def unsplash_id(text):
+    m = UNSPLASH_ID_RE.search(text or "")
+    if not m or "images.unsplash.com" not in text and not text.strip().startswith("photo-"):
+        return None
+    return m.group(1)
+
+
+def download_photo(slug, name, source):
+    pid = unsplash_id(source)
+    if not pid:
+        raise ValueError("Paste an image address from images.unsplash.com (right-click the photo → Copy image address).")
+    url = PHOTO_URL.format(id=pid)
+    req = urllib.request.Request(url, headers={"User-Agent": "client-studio/1.0"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        if "image" not in (r.headers.get("Content-Type") or ""):
+            raise ValueError("That address did not return an image.")
+        data = r.read(15 * 1024 * 1024)
+    return save_photo(slug, name, data, f"Unsplash {pid}")
+
+
+def save_photo(slug, name, data, origin):
+    if not re.fullmatch(r"bg-\d+\.jpg", name):
+        raise ValueError("Invalid photo name.")
+    folder = IMAGES / slug
+    folder.mkdir(parents=True, exist_ok=True)
+    jpg = fit_jpeg(data)
+    (folder / name).write_bytes(jpg)
+    log_event(slug, f"Photo {name} saved ({origin}, {round(len(jpg) / 1024)} KB)")
+    return round(len(jpg) / 1024)
+
+
+# ---------------------------------------------------------------- render ----
+def render(slug):
+    brief_path = BRIEFS / f"{slug}.json"
+    brief = read_json(brief_path)
+    st = get_state(slug)
+    if not st.get("scriptApproved"):
+        return False, "The script is not approved yet."
+    _, missing = stage_of(slug, brief, st)
+    if missing:
+        return False, "Photos still missing: " + ", ".join(missing)
+    if busy():
+        return False, "Another job is already running."
+    video = OUT / f"{slug}.mp4"
+    if video.exists() and st.get("videoApproved"):   # never overwrite an approved video
+        copies = list(OUT.glob(f"{slug}-approved-v*.mp4"))
+        if all(c.stat().st_size != video.stat().st_size for c in copies):   # not saved yet
+            n = 1
+            while (OUT / f"{slug}-approved-v{n}.mp4").exists():
+                n += 1
+            shutil.copy2(video, OUT / f"{slug}-approved-v{n}.mp4")
+        st["videoApproved"] = False
+    if brief.get("status") != "approved":
+        brief["status"] = "approved"
+        write_json(brief_path, brief)
+    st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Render started"})
+    save_state(slug, st)
+    cmd = [sys.executable, str(ENGINE / "scripts" / "make_video.py"), slug]
+    return start_job(slug, "render", "Render video", cmd, str(ENGINE),
+                     on_done=lambda ok: log_event(slug, "Render finished" if ok else "Render failed or was stopped"))
+
+
+# ---------------------------------------------------------------- draft ----
+def start_draft(slug, topic, link, notes):
+    domains = []
+    if link:
+        u = urllib.parse.urlparse(link)
+        if not u.hostname or u.scheme not in ("http", "https"):
+            return False, "Invalid source link."
+        domains.append(u.hostname)
+    if busy():
+        return False, f"Another job is already running: {JOB['label']} ({JOB['slug']})."
+    save_state(slug, {"scriptApproved": False, "videoApproved": False, "photoSearch": {},
+                      "request": {"topic": topic, "url": link, "notes": notes},
+                      "history": [{"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Draft requested: " + topic}]})
+    return start_job(slug, "draft", "Claude is writing the script", claude_cmd(domains), str(AGENT_DIR),
+                     stdin_text=draft_prompt(slug, topic, link, notes), parse_stream=True,
+                     on_done=after_agent(slug))
+
+
+# --------------------------------------------------------- content plan ----
+PLAN_PATH, SUGG_PATH = DATA / "_plan.json", DATA / "_suggestions.json"
+PLAN_LOCK = threading.Lock()
+PLAN_ID_RE = re.compile(r"^p[0-9a-z]{6,20}$")
+SUGGEST_SLUG = "content-plan"
+TYPES = {"short": "Short", "x": "X post", "text": "Text post"}
+PLATFORMS = ["youtube", "tiktok", "instagram", "facebook", "x", "linkedin"]
+PLATFORM_NAMES = {"youtube": "YouTube Shorts", "tiktok": "TikTok", "instagram": "Instagram", "facebook": "Facebook",
+                  "x": "X", "linkedin": "LinkedIn"}
+PLAN_STATUS = ["idea", "progress", "ready", "posted"]
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def plan_load():
+    return (read_json(PLAN_PATH, {}) or {}).get("items", [])
+
+
+def plan_save(items):
+    write_json(PLAN_PATH, {"items": items})
+
+
+def plan_clean(b, base=None):
+    it = dict(base or {})
+    if "topic" in b or base is None:
+        topic = str(b.get("topic") or "").strip()
+        if not topic:
+            raise ValueError("Please enter a topic.")
+        it["topic"] = topic[:200]
+    if "type" in b or base is None:
+        t = b.get("type") or "short"
+        if t not in TYPES:
+            raise ValueError("Unknown content type.")
+        it["type"] = t
+    if "platforms" in b or base is None:
+        p = b.get("platforms") or []
+        it["platforms"] = [x for x in PLATFORMS if x in p]
+    if "date" in b or base is None:
+        d = str(b.get("date") or "").strip()
+        if d and not DATE_RE.match(d):
+            raise ValueError("Date must look like 2026-12-15.")
+        it["date"] = d
+    if "url" in b or base is None:
+        u = str(b.get("url") or "").strip()
+        if u and urllib.parse.urlparse(u).scheme not in ("http", "https"):
+            raise ValueError("Invalid source link.")
+        it["url"] = u[:500]
+    if "notes" in b or base is None:
+        it["notes"] = str(b.get("notes") or "").strip()[:1000]
+    if "status" in b or base is None:
+        s = b.get("status") or "idea"
+        if s not in PLAN_STATUS:
+            raise ValueError("Unknown status.")
+        it["status"] = s
+    return it
+
+
+def plan_add(b):
+    it = plan_clean(b)
+    it["id"] = "p" + format(int(time.time() * 1000), "x")
+    it["created"] = time.strftime("%Y-%m-%d %H:%M")
+    with PLAN_LOCK:
+        items = plan_load()
+        while any(x["id"] == it["id"] for x in items):
+            it["id"] += "a"
+        items.append(it)
+        plan_save(items)
+    return it
+
+
+def plan_update(pid, b):
+    with PLAN_LOCK:
+        items = plan_load()
+        i = next((i for i, x in enumerate(items) if x["id"] == pid), None)
+        if i is None:
+            raise KeyError(pid)
+        items[i] = plan_clean(b, items[i])
+        plan_save(items)
+        return items[i]
+
+
+def plan_delete(pid):
+    with PLAN_LOCK:
+        items = plan_load()
+        if not any(x["id"] == pid for x in items):
+            raise KeyError(pid)
+        plan_save([x for x in items if x["id"] != pid])
+
+
+def plan_view():
+    """Plan items plus the live stage of the linked Short or post."""
+    out = []
+    for it in plan_load():
+        it = dict(it)
+        slug = it.get("slug")
+        if slug and it.get("type") == "short" and (BRIEFS / f"{slug}.json").exists():
+            s = summary(slug)
+            it["link"] = {"route": f"shorts/{slug}", "stage": s["stage"], "stageLabel": s["stageLabel"]}
+        elif slug and it.get("type") in ("x", "text") and post_meta_path(slug).exists():
+            s = post_summary(slug)
+            it["link"] = {"route": f"posts/{slug}", "stage": s["stage"], "stageLabel": s["stageLabel"]}
+        out.append(it)
+    return sorted(out, key=lambda x: (x.get("date") or "9999", x.get("created", "")))
+
+
+def plan_start(pid):
+    items = plan_load()
+    it = next((x for x in items if x["id"] == pid), None)
+    if it is None:
+        raise KeyError(pid)
+    kind = it["type"]
+    if kind not in ("short", "x", "text"):
+        return False, None, f"{TYPES[kind]} is not built yet."
+    route = "shorts" if kind == "short" else "posts"
+    exists = (lambda sl: (BRIEFS / f"{sl}.json").exists()) if kind == "short" else (lambda sl: post_meta_path(sl).exists())
+    if it.get("slug") and exists(it["slug"]):
+        return True, f"{route}/{it['slug']}", None
+    slug = free_slug(it["topic"])
+    if kind == "short":
+        ok, msg = start_draft(slug, it["topic"], it.get("url", ""), it.get("notes", ""))
+    else:
+        ok, msg = start_post_draft(slug, kind, it["topic"], it.get("url", ""), it.get("notes", ""), pid)
+    if ok:
+        with PLAN_LOCK:
+            items = plan_load()
+            for x in items:
+                if x["id"] == pid:
+                    x["slug"], x["status"] = slug, "progress" if x.get("status") == "idea" else x.get("status")
+            plan_save(items)
+    return ok, f"{route}/{slug}" if ok else None, msg
+
+
+def free_slug(text):
+    base = make_slug(text) or "item"
+    slug, n = base, 2
+    while (BRIEFS / f"{slug}.json").exists() or state_path(slug).exists() or post_meta_path(slug).exists():
+        slug, n = f"{base}-{n}", n + 1
+    return slug
+
+
+def suggest_prompt(n, notes):
+    existing = "\n".join(f"- {x['topic']}" for x in plan_load()) or "(none yet)"
+    videos = "\n".join(f"- {summary(s)['title']}" for s in list_slugs()) or "(none yet)"
+    return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT use the client-short skill and do NOT make a video.
+Task: suggest {n} content topics for this client: {client_about()}
+The content is faceless and posted to {", ".join(n_ for k, n_ in PLATFORM_NAMES.items() if get_settings()["platforms"][k]["on"])}.
+
+1. Read dreamsalesjobs.com pages: start with {" and ".join(get_settings()["sources"])} and open
+   the posts that look useful. Use only dreamsalesjobs.com pages.
+2. Every topic must be fully answerable with facts stated on one of those pages. Do not invent anything.
+3. Never suggest topics about earnings: no OTE, salary figures, commission, bonuses, the advance, or income promises.{extra_rules()}
+4. Mix the types: mostly "short", some "x" (standalone X post) and a few "text" (LinkedIn/Facebook post). No long videos.
+5. Skip anything already planned or made:
+Planned:
+{existing}
+Already made:
+{videos}
+Notes from the person: {notes or "(none)"}
+
+Write {SUGG_PATH.as_posix()} as UTF-8 JSON (no BOM), exactly this shape:
+{{"at": "<YYYY-MM-DD HH:MM>", "items": [{{"topic": "<short English title>", "type": "short|x|text",
+  "url": "<the dreamsalesjobs.com page the facts come from>", "why": "<one English sentence: why this helps candidates>"}}]}}
+Do not create or edit any other file. Do not render, download, post, install or delete anything.
+End with a 1-line summary in English."""
+
+
+# ------------------------------------------------------------- settings ----
+SETTINGS_PATH = DATA / "_settings.json"
+SOURCE_HOSTS = ("dreamsalesjobs.com", "www.dreamsalesjobs.com")
+DEFAULT_SETTINGS = {
+    "client": {
+        "name": "Jeff Goodwin",
+        "brand": "Dream Sales Jobs",
+        "about": "Jeff Goodwin / Dream Sales Jobs (dreamsalesjobs.com) recruits English-speaking salespeople from Australia, "
+                 "New Zealand and the UK for 2 on-site sales roles in Hoi An, Vietnam.",
+    },
+    "sources": ["https://dreamsalesjobs.com/recruitment-facts", "https://dreamsalesjobs.com/blog/"],
+    "blockedWords": [],
+    "platforms": {k: {"on": True, "account": ""} for k in ("youtube", "tiktok", "instagram", "facebook", "x", "linkedin")},
+}
+
+
+def get_settings():
+    st = read_json(SETTINGS_PATH, {}) or {}
+    out = json.loads(json.dumps(DEFAULT_SETTINGS))
+    out["client"].update({k: v for k, v in (st.get("client") or {}).items() if k in out["client"]})
+    for key in ("sources", "blockedWords"):
+        if isinstance(st.get(key), list):
+            out[key] = st[key]
+    for k, v in (st.get("platforms") or {}).items():
+        if k in out["platforms"] and isinstance(v, dict):
+            out["platforms"][k].update({"on": bool(v.get("on", True)), "account": str(v.get("account", ""))})
+    return out
+
+
+def clean_settings(b):
+    cur = get_settings()
+    c = b.get("client") or {}
+    for key, limit in (("name", 80), ("brand", 80), ("about", 800)):
+        if key in c:
+            val = str(c[key] or "").strip()
+            if not val:
+                raise ValueError(f"Client {key} cannot be empty.")
+            cur["client"][key] = val[:limit]
+    if "sources" in b:
+        srcs = []
+        for u in b.get("sources") or []:
+            u = str(u).strip()
+            if not u:
+                continue
+            pu = urllib.parse.urlparse(u)
+            if pu.scheme not in ("http", "https") or pu.hostname not in SOURCE_HOSTS:
+                raise ValueError(f"Fact sources must be dreamsalesjobs.com pages: {u[:80]}")
+            if u not in srcs:
+                srcs.append(u[:300])
+        if not srcs:
+            raise ValueError("Keep at least one fact source.")
+        cur["sources"] = srcs[:20]
+    if "blockedWords" in b:
+        words = []
+        for w in b.get("blockedWords") or []:
+            w = str(w).strip()
+            if w and len(w) <= 40 and w.lower() not in (x.lower() for x in words):
+                words.append(w)
+        cur["blockedWords"] = words[:50]
+    if "platforms" in b:
+        for k, v in (b.get("platforms") or {}).items():
+            if k in cur["platforms"] and isinstance(v, dict):
+                acc = str(v.get("account", "")).strip()[:200]
+                if re.search(r"(?i)pass(word)?|token|secret|api[_ -]?key", acc):
+                    raise ValueError("Account fields are for a handle or link only. Never store passwords or keys here.")
+                cur["platforms"][k] = {"on": bool(v.get("on")), "account": acc}
+        if not any(v["on"] for v in cur["platforms"].values()):
+            raise ValueError("Keep at least one platform on.")
+    return cur
+
+
+def engine_voice():
+    tpl = read_json(BRIEFS / "_template.json", {}) or {}
+    return tpl.get("voice") or "en-US-AndrewMultilingualNeural"
+
+
+def blocked_word_hits(text):
+    hits = []
+    for w in get_settings()["blockedWords"]:
+        if re.search(r"(?<!\w)" + re.escape(w) + r"(?!\w)", text, re.I):
+            hits.append(w)
+    return hits
+
+
+def client_about():
+    return get_settings()["client"]["about"]
+
+
+def extra_rules():
+    words = get_settings()["blockedWords"]
+    return f"\n- Never use these words or phrases: {', '.join(words)}." if words else ""
+
+
+# ---------------------------------------------------------- text posts ----
+# data/posts/<slug>.json          dashboard state: title, type, status, request, planId, history
+# data/posts/<slug>.content.json  written by Claude (and edited in the dashboard): blocks, facts, sources
+POSTS = DATA / "posts"
+POSTS.mkdir(parents=True, exist_ok=True)
+POST_BLOCKS = {
+    "x": [("x1", "X post 1"), ("x2", "X post 2"), ("x3", "X post 3"), ("reply", "X first reply (link)")],
+    "text": [("linkedin", "LinkedIn post"), ("facebook", "Facebook post")],
+}
+POST_STAGE = {"writing": "Being written", "draft": "Draft awaiting approval", "approved": "Approved · ready to post",
+              "failed": "Draft failed"}
+X_LIMIT, LINKEDIN_LIMIT, FACEBOOK_LIMIT = 280, 3000, 5000
+URL_RE = re.compile(r"https?://\S+|\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|co|au|uk|nz|vn|gov)(?:/\S*)?", re.I)
+EARN_BLOCK_RE = re.compile(r"\bOTE\b|commission|\bbonus(?:es)?\b|\badvance\b|\b(?:36|42)\s?k\b|(?:USD|US\$|\$)\s?1,?000\b", re.I)
+EARN_WARN_RE = re.compile(r"\bsalar(?:y|ies)\b|\bearn(?:s|ing|ings)?\b|\bincome\b|\bper (?:month|year)\b.*\b(?:USD|AUD|GBP|NZD|\$)", re.I)
+MONEY_RE = re.compile(r"(?:\$|USD|AUD|GBP|NZD|VND|£|€)\s?\d|\d[\d,.]*\s?(?:USD|AUD|GBP|NZD|VND|dong)\b", re.I)
+HEDGE_RE = re.compile(r"\b(?:about|around|roughly|approx\w*|advertised|listed|from|up to)\b", re.I)
+
+
+def post_meta_path(slug):
+    return POSTS / f"{slug}.json"
+
+
+def post_content_path(slug):
+    return POSTS / f"{slug}.content.json"
+
+
+def x_weight(text):
+    """Character count the way X weighs it: links 23, most Latin text 1, other symbols/emoji 2."""
+    import unicodedata
+    text = unicodedata.normalize("NFC", text or "")
+    n = 0
+    for m in URL_RE.finditer(text):
+        n += 23
+    rest = URL_RE.sub("", text)
+    for ch in rest:
+        cp = ord(ch)
+        n += 1 if (cp <= 4351 or 8192 <= cp <= 8205 or 8208 <= cp <= 8223 or 8242 <= cp <= 8247) else 2
+    return n
+
+
+def check_post(kind, content):
+    """Client rules for a text post. Returns (problems, warnings, counts per block)."""
+    problems, warnings, counts = [], [], {}
+    blocks = {b.get("key"): (b.get("text") or "") for b in (content or {}).get("blocks", [])}
+    for key, label in POST_BLOCKS[kind]:
+        t = blocks.get(key, "").strip()
+        if not t:
+            problems.append(f"{label} is empty.")
+            continue
+        if key in ("x1", "x2", "x3", "reply"):
+            counts[key] = x_weight(t)
+            if counts[key] > X_LIMIT:
+                problems.append(f"{label} is {counts[key]}/{X_LIMIT} characters (X counting).")
+            if key != "reply" and URL_RE.search(t):
+                problems.append(f"{label} has a link. Links go only in the first reply.")
+            if key != "reply" and re.search(r"[→•➜✓]", t):
+                warnings.append(f"{label} uses arrows/bullets that X counts double. Use \"-\".")
+            if key != "reply" and t.count("#") > 2:
+                warnings.append(f"{label} has more than 2 hashtags.")
+        else:
+            counts[key] = len(t)
+            limit = LINKEDIN_LIMIT if key == "linkedin" else FACEBOOK_LIMIT
+            if counts[key] > limit:
+                problems.append(f"{label} is {counts[key]}/{limit} characters.")
+        for w in blocked_word_hits(t):
+            problems.append(f"{label} uses “{w}”, which is blocked in Settings.")
+        for m in EARN_BLOCK_RE.finditer(t):
+            problems.append(f"{label} mentions “{m.group(0)}”. No earnings, commission, bonus or advance figures.")
+        for m in EARN_WARN_RE.finditer(t):
+            warnings.append(f"{label} mentions “{m.group(0)}”. Make sure there is no income promise.")
+        for line in t.splitlines():
+            if MONEY_RE.search(line) and not HEDGE_RE.search(line):
+                warnings.append(f"{label}: “{line.strip()[:60]}” has a price. Say about / advertised / listed.")
+    if kind == "x" and blocks.get("reply") and not URL_RE.search(blocks["reply"]):
+        problems.append("The X first reply needs the source link.")
+    facts = (content or {}).get("facts") or []
+    if not facts:
+        problems.append("No facts listed. Every claim needs a source.")
+    elif any(not (f.get("claim") and f.get("source")) for f in facts):
+        problems.append("Some facts have no source.")
+    sources = (content or {}).get("sources") or []
+    if not sources:
+        problems.append("No sources listed.")
+    elif any(not (s.get("url") and DATE_RE.match(str(s.get("checked") or ""))) for s in sources):
+        problems.append("Every source needs a link and a checked date (YYYY-MM-DD).")
+    return problems, list(dict.fromkeys(warnings)), counts
+
+
+def post_meta(slug):
+    return read_json(post_meta_path(slug), None)
+
+
+def post_summary(slug):
+    meta = post_meta(slug) or {}
+    content = read_json(post_content_path(slug), None)
+    status = meta.get("status", "draft")
+    j = job_info(slug)
+    if j and j.get("running"):
+        stage = "writing"
+    elif content is None:
+        stage = "writing" if status == "writing" else "failed"
+    else:
+        stage = "approved" if status == "approved" else "draft"
+    mtime = max([p.stat().st_mtime for p in (post_meta_path(slug), post_content_path(slug)) if p.exists()] or [0])
+    return {"slug": slug, "title": (content or {}).get("title") or meta.get("title") or slug, "type": meta.get("type", "x"),
+            "stage": stage, "stageLabel": POST_STAGE[stage], "updated": mtime, "job": j}
+
+
+def list_posts():
+    return sorted(p.stem for p in POSTS.glob("*.json") if SLUG_RE.match(p.stem))
+
+
+def post_detail(slug):
+    meta = post_meta(slug)
+    if meta is None:
+        return None
+    content = read_json(post_content_path(slug), None)
+    d = post_summary(slug)
+    problems, warnings, counts = check_post(meta["type"], content) if content else ([], [], {})
+    d.update({"meta": meta, "content": content, "problems": problems, "warnings": warnings, "counts": counts,
+              "blockSpec": [{"key": k, "label": l} for k, l in POST_BLOCKS[meta["type"]]]})
+    return d
+
+
+def post_log(slug, text):
+    meta = post_meta(slug) or {}
+    meta.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": text})
+    write_json(post_meta_path(slug), meta)
+
+
+def post_cmd(domains):
+    me = STUDIO.as_posix() + "/server.py"
+    return claude_cmd(domains) + [f"Bash(python {me} --check-post *)", f"PowerShell(python {me} --check-post *)"]
+
+
+def post_rules(kind):
+    if kind == "x":
+        return f"""Blocks (keys in this order): "x1", "x2", "x3" = three different standalone X posts (not a thread), each one an
+alternative way to tell the topic, ending with a short question; "reply" = the first reply that carries the source link.
+- Each block max {X_LIMIT} characters the way X counts them (links count 23; emoji and symbols like arrows/bullets count 2: use "-").
+- No links in x1/x2/x3. The link goes only in "reply". At most 2 hashtags per post (0-1 is better)."""
+    return f"""Blocks (keys in this order): "linkedin" = a LinkedIn post (professional, first person as Jeff the recruiter,
+short paragraphs, a list with "-", a question at the end, source link at the end, 2-3 hashtags, max {LINKEDIN_LIMIT} characters);
+"facebook" = a shorter, friendlier Facebook post (3-6 short lines, a question, the source link)."""
+
+
+def post_prompt(slug, kind, topic, url, notes):
+    out = post_content_path(slug).as_posix()
+    labels = ", ".join(f'{{"key": "{k}", "label": "{l}", "text": "..."}}' for k, l in POST_BLOCKS[kind])
+    return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT use the client-short skill and do NOT make a video.
+Write a standalone {"X post set" if kind == "x" else "LinkedIn + Facebook text post"} for this client: {client_about()}
+- topic: {topic}
+- source link: {url or "(none given: use " + " and ".join(get_settings()["sources"]) + ")"}
+- notes from the person: {notes or "(none)"}
+
+Client rules (strict):
+- Facts only from the source page(s), stated as they are. No invented stats, quotes, testimonials or stories.
+- Never mention earnings: no OTE, salary figures, commission, bonuses, the USD 1,000 advance, or any income promise.
+- Prices only as "about / advertised / listed".
+- English. Plain, honest, no hype, no clickbait.{extra_rules()}
+{post_rules(kind)}
+
+Write {out} as UTF-8 JSON (no BOM), exactly this shape:
+{{"title": "<short English title>", "blocks": [{labels}],
+  "facts": [{{"claim": "<each fact you used>", "source": "<page name + date it states, if any>"}}],
+  "sources": [{{"name": "<page name>", "url": "<url>", "checked": "<today YYYY-MM-DD>"}}]}}
+Then run: python {STUDIO.as_posix()}/server.py --check-post {slug}  and fix every PROBLEM it prints (rewrite the file). Look at the warnings too.
+Do not create or edit any other file. Do not post, download, install or delete anything. End with a 1-line summary in English."""
+
+
+def post_revise_prompt(slug, kind, feedback):
+    return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT use the client-short skill and do NOT make a video.
+Revise {post_content_path(slug).as_posix()} according to this feedback from the person:
+---
+{feedback}
+---
+Keep the same JSON shape and block keys. Same client rules: facts only from the source pages, no earnings/OTE/commission/bonus/advance,
+prices only as "about / advertised / listed", nothing invented.{extra_rules()}
+{post_rules(kind)}
+If facts change, update "facts" and "sources". Then run: python {STUDIO.as_posix()}/server.py --check-post {slug}  and fix every PROBLEM.
+Do not create or edit any other file. Do not post, download, install or delete anything. End with a 1-line summary in English of what changed."""
+
+
+def post_domains(url):
+    host = urllib.parse.urlparse(url).hostname if url else None
+    return [host] if host else []
+
+
+def start_post_draft(slug, kind, topic, url, notes, plan_id=None):
+    if kind not in POST_BLOCKS:
+        return False, "Unknown post type."
+    if url and urllib.parse.urlparse(url).scheme not in ("http", "https"):
+        return False, "Invalid source link."
+    if busy():
+        return False, f"Another job is already running: {JOB['label']} ({JOB['slug']})."
+    write_json(post_meta_path(slug), {"title": topic, "type": kind, "status": "writing", "planId": plan_id,
+                                      "request": {"topic": topic, "url": url, "notes": notes},
+                                      "created": time.strftime("%Y-%m-%d %H:%M"),
+                                      "history": [{"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Draft requested: " + topic}]})
+    return start_job(slug, "post-draft", "Claude is writing the post", post_cmd(post_domains(url)), str(AGENT_DIR),
+                     stdin_text=post_prompt(slug, kind, topic, url, notes), parse_stream=True, on_done=after_post(slug))
+
+
+def after_post(slug):
+    def done(ok):
+        meta = post_meta(slug) or {}
+        if meta.get("status") == "writing":
+            meta["status"] = "draft"
+        meta.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
+                                               "text": "Claude finished the draft" if ok else "Claude failed or was stopped"})
+        write_json(post_meta_path(slug), meta)
+    return done
+
+
+def post_set_status(slug, status, note):
+    meta = post_meta(slug)
+    meta["status"] = status
+    meta.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": note})
+    write_json(post_meta_path(slug), meta)
+    pid = meta.get("planId")
+    if pid:   # keep the plan row in step
+        with PLAN_LOCK:
+            items = plan_load()
+            for x in items:
+                if x["id"] == pid and x.get("status") != "posted":
+                    x["status"] = "ready" if status == "approved" else "progress"
+            plan_save(items)
+
+
+def check_post_cli(slug):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except AttributeError:
+        pass
+    meta = post_meta(slug)
+    if meta is None:
+        print(f"PROBLEM: no post called {slug}")
+        return 1
+    content = read_json(post_content_path(slug), None)
+    if content is None:
+        print(f"PROBLEM: {post_content_path(slug)} is missing or not valid JSON")
+        return 1
+    problems, warnings, counts = check_post(meta["type"], content)
+    for k, v in counts.items():
+        print(f"count {k}: {v}")
+    for p in problems:
+        print("PROBLEM:", p)
+    for w in warnings:
+        print("warning:", w)
+    print("OK" if not problems else f"{len(problems)} problem(s)")
+    return 1 if problems else 0
+
+
+# ---------------------------------------------------------- ready to post ----
+# Collects approved content per platform. Posting is still done by hand; the user marks each platform as posted.
+POSTED_PATH = DATA / "_posted.json"
+POSTED_LOCK = threading.Lock()
+PLATFORM_ORDER = ["youtube", "tiktok", "instagram", "facebook", "x", "linkedin"]
+
+
+def platform_of(heading):
+    h = heading.lower()
+    for key, words in (("youtube", ("youtube",)), ("tiktok", ("tiktok",)), ("instagram", ("instagram",)),
+                       ("facebook", ("facebook",)), ("linkedin", ("linkedin",)), ("x", ("x post", "x first", "x reply"))):
+        if any(h.startswith(w) or w in h for w in words):
+            return key
+    return None
+
+
+def posting_blocks(md):
+    return [(m.group(1).strip(), m.group(2)) for m in re.finditer(r"^## (.+)\n```\n([\s\S]*?)\n```", md or "", re.M)]
+
+
+def ready_items():
+    posted = read_json(POSTED_PATH, {}) or {}
+    items = []
+    for slug in list_slugs():
+        s = summary(slug)
+        if s["stage"] != "ready":
+            continue
+        md = (OUT / f"{slug}-posting.md").read_text(encoding="utf-8") if (OUT / f"{slug}-posting.md").exists() else ""
+        plats = {}
+        for head, text in posting_blocks(md):
+            pf = platform_of(head)
+            if pf:
+                plats.setdefault(pf, []).append({"label": head, "text": text})
+        items.append({"kind": "short", "slug": slug, "title": s["title"], "type": "short", "route": f"shorts/{slug}",
+                      "video": f"/media/{slug}/{slug}.mp4", "updated": s["updated"], "platforms": plats})
+    for slug in list_posts():
+        s = post_summary(slug)
+        if s["stage"] != "approved":
+            continue
+        content = read_json(post_content_path(slug), {}) or {}
+        labels = dict(POST_BLOCKS[s["type"]])
+        plats = {}
+        for blk in content.get("blocks", []):
+            k = blk.get("key")
+            pf = "x" if k in ("x1", "x2", "x3", "reply") else k if k in ("linkedin", "facebook") else None
+            if pf:
+                plats.setdefault(pf, []).append({"label": labels.get(k, k), "text": blk.get("text", "")})
+        items.append({"kind": "post", "slug": slug, "title": s["title"], "type": s["type"], "route": f"posts/{slug}",
+                      "video": None, "updated": s["updated"], "platforms": plats})
+    for it in items:
+        rec = posted.get(f"{it['kind']}:{it['slug']}", {})
+        it["platforms"] = {pf: {"texts": it["platforms"][pf], "posted": rec.get(pf)}
+                           for pf in PLATFORM_ORDER if pf in it["platforms"]}
+        it["done"] = bool(it["platforms"]) and all(v["posted"] for v in it["platforms"].values())
+    return sorted(items, key=lambda x: (x["done"], -x["updated"]))
+
+
+def mark_posted(kind, slug, platform, on):
+    if kind not in ("short", "post") or platform not in PLATFORM_ORDER or not SLUG_RE.match(slug or ""):
+        raise ValueError("Unknown item or platform.")
+    item = next((x for x in ready_items() if x["kind"] == kind and x["slug"] == slug), None)
+    if item is None or platform not in item["platforms"]:
+        raise ValueError("This item is not ready for that platform.")
+    with POSTED_LOCK:
+        posted = read_json(POSTED_PATH, {}) or {}
+        rec = posted.setdefault(f"{kind}:{slug}", {})
+        if on:
+            rec[platform] = time.strftime("%Y-%m-%d %H:%M")
+        else:
+            rec.pop(platform, None)
+        write_json(POSTED_PATH, posted)
+    names = {"youtube": "YouTube", "tiktok": "TikTok", "instagram": "Instagram", "facebook": "Facebook", "x": "X", "linkedin": "LinkedIn"}
+    note = f"Marked as posted on {names[platform]}" if on else f"Unmarked as posted on {names[platform]}"
+    if kind == "short":
+        log_event(slug, note)
+    else:
+        post_log(slug, note)
+    # keep the plan row in step: posted once every platform is done
+    item = next(x for x in ready_items() if x["kind"] == kind and x["slug"] == slug)
+    with PLAN_LOCK:
+        items = plan_load()
+        changed = False
+        for x in items:
+            if x.get("slug") == slug and (x["type"] == "short") == (kind == "short"):
+                want = "posted" if item["done"] else ("ready" if x.get("status") == "posted" else x.get("status"))
+                if x.get("status") != want:
+                    x["status"], changed = want, True
+        if changed:
+            plan_save(items)
+    return item
+
+
+# ------------------------------------------------------------------ http ----
+MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+        ".jpg": "image/jpeg", ".png": "image/png", ".mp4": "video/mp4", ".md": "text/markdown; charset=utf-8",
+        ".svg": "image/svg+xml", ".woff2": "font/woff2"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ClientStudio/1.0"
+
+    def log_message(self, fmt, *args):  # quiet console
+        if not (self.path.startswith(("/api/videos", "/api/video/", "/media/"))
+                or (self.command == "GET" and self.path.startswith(("/api/plan", "/api/posts", "/api/post/", "/api/ready")))):
+            sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+    # --- helpers
+    def send_json(self, data, code=200):
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def fail(self, msg, code=400):
+        self.send_json({"ok": False, "error": msg}, code)
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def json_body(self):
+        try:
+            return json.loads(self.body() or b"{}")
+        except ValueError:
+            return {}
+
+    def same_origin(self):
+        origin = self.headers.get("Origin")
+        return origin in (None, f"http://{HOST}:{PORT}", f"http://localhost:{PORT}")
+
+    def send_file(self, path):
+        if not path.is_file():
+            return self.fail("Not found", 404)
+        size = path.stat().st_size
+        ctype = MIME.get(path.suffix.lower(), "application/octet-stream")
+        rng = self.headers.get("Range")
+        start, end = 0, size - 1
+        if rng and rng.startswith("bytes="):
+            a, _, b = rng[6:].partition("-")
+            start = int(a) if a else max(0, size - int(b))
+            end = min(int(b), size - 1) if a and b else end
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        else:
+            self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        with path.open("rb") as f:
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                chunk = f.read(min(1 << 20, left))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (ConnectionResetError, BrokenPipeError, ConnectionAbortedError):
+                    return
+                left -= len(chunk)
+
+    # --- routes
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        parts = [urllib.parse.unquote(p) for p in url.path.strip("/").split("/") if p]
+        if not parts:
+            return self.send_file(STUDIO / "static" / "index.html")
+        if parts[0] == "static" and len(parts) == 2 and re.fullmatch(r"[\w.-]+", parts[1]):
+            return self.send_file(STUDIO / "static" / parts[1])
+        if parts == ["api", "videos"]:
+            return self.send_json({"videos": sorted((summary(s) for s in list_slugs()), key=lambda v: -v["updated"]),
+                                   "job": job_info(), "engine": str(ENGINE)})
+        if len(parts) == 3 and parts[:2] == ["api", "video"] and SLUG_RE.match(parts[2]):
+            d = detail(parts[2])
+            return self.send_json(d) if d else self.fail("Brief not found", 404)
+        if parts == ["api", "posts"]:
+            return self.send_json({"posts": sorted((post_summary(x) for x in list_posts()), key=lambda v: -v["updated"]),
+                                   "job": job_info()})
+        if len(parts) == 3 and parts[:2] == ["api", "post"] and SLUG_RE.match(parts[2]):
+            d = post_detail(parts[2])
+            return self.send_json(d) if d else self.fail("Post not found", 404)
+        if parts == ["api", "ready"]:
+            return self.send_json({"items": ready_items()})
+        if parts == ["api", "settings"]:
+            return self.send_json({"settings": get_settings(), "defaults": DEFAULT_SETTINGS,
+                                   "info": {"engine": str(ENGINE), "address": f"http://{HOST}:{PORT}",
+                                            "voice": engine_voice(), "data": str(DATA)}})
+        if parts == ["api", "plan"]:
+            return self.send_json({"items": plan_view(), "suggestions": read_json(SUGG_PATH, {}) or {},
+                                   "job": job_info(SUGGEST_SLUG)})
+        if len(parts) == 3 and parts[0] == "media" and SLUG_RE.match(parts[1]):
+            slug, name = parts[1], parts[2]
+            allowed = {f"{slug}.mp4": OUT / f"{slug}.mp4", f"{slug}-qc.jpg": OUT / f"{slug}-qc.jpg"}
+            if name in allowed:
+                return self.send_file(allowed[name])
+            if re.fullmatch(r"bg-\d+\.jpg", name):
+                return self.send_file(IMAGES / slug / name)
+        return self.fail("Not found", 404)
+
+    def post_action(self, slug, action):
+        meta = post_meta(slug)
+        if meta is None:
+            return self.fail("Post not found", 404)
+        if busy() and JOB.get("slug") == slug:
+            return self.fail("Wait for Claude to finish first.", 409)
+        kind = meta["type"]
+        if action == "save":
+            content = read_json(post_content_path(slug), None)
+            if content is None:
+                return self.fail("There is no draft to edit yet.")
+            texts = self.json_body().get("blocks") or {}
+            for blk in content.get("blocks", []):
+                if blk.get("key") in texts:
+                    blk["text"] = str(texts[blk["key"]])[:10000]
+            write_json(post_content_path(slug), content)
+            if meta.get("status") == "approved":
+                post_set_status(slug, "draft", "Edited by hand (approval removed)")
+            else:
+                post_log(slug, "Edited by hand")
+            return self.send_json({"ok": True})
+        if action == "revise":
+            fb = (self.json_body().get("feedback") or "").strip()
+            if not fb:
+                return self.fail("Describe what should change first.")
+            if read_json(post_content_path(slug), None) is None:
+                return self.fail("There is no draft to revise yet.")
+            if busy():
+                return self.fail(f"Another job is already running: {JOB['label']} ({JOB['slug']}).", 409)
+            post_set_status(slug, "draft", "Revision requested: " + fb[:120])
+            url = (meta.get("request") or {}).get("url", "")
+            ok, msg = start_job(slug, "post-revise", "Claude is revising the post", post_cmd(post_domains(url)),
+                                str(AGENT_DIR), stdin_text=post_revise_prompt(slug, kind, fb), parse_stream=True,
+                                on_done=after_post(slug))
+            return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
+        if action == "redraft":
+            if busy():
+                return self.fail(f"Another job is already running: {JOB['label']} ({JOB['slug']}).", 409)
+            r = meta.get("request") or {}
+            ok, msg = start_post_draft(slug, kind, r.get("topic") or meta.get("title", slug), r.get("url", ""),
+                                       r.get("notes", ""), meta.get("planId"))
+            return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
+        if action == "approve":
+            content = read_json(post_content_path(slug), None)
+            if content is None:
+                return self.fail("There is no draft yet.")
+            problems, _, _ = check_post(kind, content)
+            if problems:
+                return self.fail("Fix these first:\n- " + "\n- ".join(problems))
+            post_set_status(slug, "approved", "Post approved")
+            return self.send_json({"ok": True})
+        if action == "unapprove":
+            post_set_status(slug, "draft", "Approval removed")
+            return self.send_json({"ok": True})
+        return self.fail("Not found", 404)
+
+    def do_POST(self):
+        if not self.same_origin():
+            return self.fail("Forbidden", 403)
+        url = urllib.parse.urlparse(self.path)
+        parts = [p for p in url.path.strip("/").split("/") if p]
+        q = dict(urllib.parse.parse_qsl(url.query))
+        if parts == ["api", "stop"]:
+            return self.send_json({"ok": stop_job()})
+        if parts == ["api", "draft"]:
+            b = self.json_body()
+            topic, link, notes = (b.get("topic") or "").strip(), (b.get("url") or "").strip(), (b.get("notes") or "").strip()
+            if not topic:
+                return self.fail("Please enter a topic.")
+            slug = make_slug(b.get("slug") or topic)
+            if not SLUG_RE.match(slug or ""):
+                return self.fail("Invalid short name (slug).")
+            if (BRIEFS / f"{slug}.json").exists():
+                return self.fail(f"Brief '{slug}' already exists. Use another short name.")
+            ok, msg = start_draft(slug, topic, link, notes)
+            return self.send_json({"ok": ok, "slug": slug, "error": None if ok else msg}, 200 if ok else 409)
+
+        # --- content plan
+        if parts == ["api", "plan"]:
+            try:
+                item = plan_add(self.json_body())
+            except ValueError as e:
+                return self.fail(str(e))
+            return self.send_json({"ok": True, "item": item})
+        if parts == ["api", "suggest"]:
+            b = self.json_body()
+            n = max(3, min(15, int(b.get("count") or 10)))
+            ok, msg = start_job(SUGGEST_SLUG, "suggest", "Claude is suggesting topics", claude_cmd([]), str(AGENT_DIR),
+                                stdin_text=suggest_prompt(n, (b.get("notes") or "").strip()[:500]), parse_stream=True)
+            return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
+        if parts == ["api", "suggestions", "dismiss"]:
+            topic = (self.json_body().get("topic") or "").strip()
+            sg = read_json(SUGG_PATH, {}) or {}
+            sg["items"] = [s for s in sg.get("items", []) if s.get("topic") != topic]
+            write_json(SUGG_PATH, sg)
+            return self.send_json({"ok": True})
+        if len(parts) in (3, 4) and parts[:2] == ["api", "plan"] and PLAN_ID_RE.match(parts[2]):
+            pid, sub = parts[2], (parts[3] if len(parts) == 4 else "")
+            try:
+                if sub == "":
+                    return self.send_json({"ok": True, "item": plan_update(pid, self.json_body())})
+                if sub == "delete":
+                    plan_delete(pid)
+                    return self.send_json({"ok": True})
+                if sub == "start":
+                    ok, route, msg = plan_start(pid)
+                    return self.send_json({"ok": ok, "route": route, "error": None if ok else msg}, 200 if ok else 409)
+            except KeyError:
+                return self.fail("Plan item not found", 404)
+            except ValueError as e:
+                return self.fail(str(e))
+            return self.fail("Not found", 404)
+
+        if parts == ["api", "settings"]:
+            try:
+                st = clean_settings(self.json_body())
+            except ValueError as e:
+                return self.fail(str(e))
+            write_json(SETTINGS_PATH, st)
+            return self.send_json({"ok": True, "settings": st})
+        if parts == ["api", "ready", "mark"]:
+            b = self.json_body()
+            try:
+                item = mark_posted(b.get("kind"), b.get("slug"), b.get("platform"), bool(b.get("posted")))
+            except ValueError as e:
+                return self.fail(str(e))
+            return self.send_json({"ok": True, "item": item})
+
+        # --- text posts
+        if parts == ["api", "posts", "draft"]:
+            b = self.json_body()
+            topic = (b.get("topic") or "").strip()
+            if not topic:
+                return self.fail("Please enter a topic.")
+            slug = free_slug(topic)
+            ok, msg = start_post_draft(slug, b.get("type") or "x", topic, (b.get("url") or "").strip(),
+                                       (b.get("notes") or "").strip()[:1000])
+            return self.send_json({"ok": ok, "slug": slug, "error": None if ok else msg}, 200 if ok else 409)
+        if len(parts) == 4 and parts[:2] == ["api", "post"] and SLUG_RE.match(parts[2]):
+            return self.post_action(parts[2], parts[3])
+
+        if len(parts) != 3 or parts[0] != "api" or not SLUG_RE.match(parts[2]):
+            return self.fail("Not found", 404)
+        action, slug = parts[1], parts[2]
+        brief_path = BRIEFS / f"{slug}.json"
+        if not brief_path.exists():
+            return self.fail("Brief not found", 404)
+        st = get_state(slug)
+
+        if action == "revise":
+            fb = (self.json_body().get("feedback") or "").strip()
+            if not fb:
+                return self.fail("Describe what should change first.")
+            if st.get("scriptApproved"):
+                st["scriptApproved"] = False
+            brief = read_json(brief_path)
+            if brief.get("status") != "draft":
+                brief["status"] = "draft"
+                write_json(brief_path, brief)
+            st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Revision requested: " + fb[:120]})
+            save_state(slug, st)
+            src = (st.get("request") or {}).get("url") or ""
+            domains = [urllib.parse.urlparse(src).hostname] if src else []
+            ok, msg = start_job(slug, "revise", "Claude is revising the script", claude_cmd([d for d in domains if d]),
+                                str(AGENT_DIR), stdin_text=revise_prompt(slug, fb), parse_stream=True,
+                                on_done=after_agent(slug))
+            return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
+
+        if action == "approve-script":
+            if busy() and JOB.get("slug") == slug:
+                return self.fail("Wait for Claude to finish first.", 409)
+            check = subprocess.run([sys.executable, str(ENGINE / "scripts" / "make_video.py"), slug, "--check"],
+                                   cwd=str(ENGINE), env=ENV, capture_output=True, text=True, encoding="utf-8")
+            problems = [l.strip() for l in check.stdout.splitlines() if "PROBLEM" in l and "photo" not in l.lower()]
+            if problems:
+                return self.fail("The brief still has problems:\n" + "\n".join(problems))
+            st["scriptApproved"] = True
+            st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Script approved"})
+            save_state(slug, st)
+            return self.send_json({"ok": True})
+
+        if action == "photo":
+            name = q.get("file", "")
+            try:
+                if q.get("mode") == "upload":
+                    data = self.body()
+                    if not data or len(data) > 25 * 1024 * 1024:
+                        return self.fail("File is empty or too large (max 25 MB).")
+                    kb = save_photo(slug, name, data, "upload")
+                else:
+                    kb = download_photo(slug, name, (self.json_body().get("source") or "").strip())
+            except ValueError as e:
+                return self.fail(str(e))
+            except Exception as e:  # noqa: BLE001
+                return self.fail(f"Could not save the photo: {e}")
+            return self.send_json({"ok": True, "kb": kb})
+
+        if action == "render":
+            ok, msg = render(slug)
+            return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
+
+        if action == "approve-video":
+            if not (OUT / f"{slug}.mp4").exists():
+                return self.fail("There is no video yet.")
+            st["videoApproved"] = True
+            st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Video approved"})
+            save_state(slug, st)
+            return self.send_json({"ok": True})
+
+        if action == "open-folder":
+            subprocess.Popen(["explorer", str(OUT)])
+            return self.send_json({"ok": True})
+
+        return self.fail("Not found", 404)
+
+
+def main():
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-post":
+        sys.exit(check_post_cli(sys.argv[2]) if SLUG_RE.match(sys.argv[2]) else 2)
+    if not (ENGINE / "scripts" / "make_video.py").exists():
+        sys.exit(f"Video engine not found at {ENGINE}")
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    print(f"Client Studio running at http://{HOST}:{PORT}  (Ctrl+C to stop)", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,76 @@
+/* Dark theme: tokens + hand fixes. Loaded after style.css (which holds the generated DARK-AUTO block).
+   Theme is set on <html data-theme="light|dark"> by the toggle in the sidebar. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #0E1116; --side-bg: #12161C; --ink: #E6E9EE; --muted: #98A2B3;
+  --line: #262D36; --line-2: #1C222A; --cream: #1C222A; --hover: #1A2028;
+  --accent: #EE7448; --accent-soft: #33201A; --orange: #EE7448; --orange-d: #F08A62; --peach: #F4A97F;
+  --ok: #4CC38A; --ok-bg: #11261B; --warn-bg: #2A1D12; --bad: #F2766A;
+  --navy: #0B0F14; --navy-2: #161C24; --navy-3: #222A34;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .4);
+}
+[data-theme="dark"] body { background: var(--paper); color: var(--ink); }
+[data-theme="dark"] .side { background: var(--side-bg); border-right-color: #232A33; }
+[data-theme="dark"] .brand { border-bottom-color: var(--line); }
+[data-theme="dark"] .side-foot { border-top-color: var(--line); }
+[data-theme="dark"] .card, [data-theme="dark"] .stat, [data-theme="dark"] .steps,
+[data-theme="dark"] dialog { background: #151A21; border-color: var(--line); color: var(--ink); }
+[data-theme="dark"] .nav { color: #C3CAD5; }
+[data-theme="dark"] .nav:hover { background: var(--hover); color: #fff; }
+[data-theme="dark"] .nav.active { background: var(--accent-soft); color: #F6A37F; }
+[data-theme="dark"] .nav .count { background: #222A34; color: #C3CAD5; }
+[data-theme="dark"] .nav.active .count { background: #151A21; color: #F6A37F; box-shadow: 0 0 0 1px #5A3426; }
+[data-theme="dark"] .nav .count.hot { background: var(--accent); color: #fff; box-shadow: none; }
+[data-theme="dark"] .brand-name { color: var(--ink); }
+[data-theme="dark"] .btn { background: #1A2028; color: var(--ink); border-color: #303844; }
+[data-theme="dark"] .btn:hover { background: #222934; }
+[data-theme="dark"] .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+[data-theme="dark"] .btn.primary:hover { background: #D9653B; }
+[data-theme="dark"] textarea, [data-theme="dark"] input, [data-theme="dark"] select { background: #0F1318; color: var(--ink); border-color: #303844; }
+[data-theme="dark"] th { background: #12171D; }
+[data-theme="dark"] tbody tr:hover td { background: #181E26; }
+[data-theme="dark"] .tab.on { background: var(--ink); color: #0E1116; }
+[data-theme="dark"] .badge { background: #1C222A; color: #C3CAD5; border-color: var(--line); }
+[data-theme="dark"] .badge.render, [data-theme="dark"] .badge.review { background: var(--accent-soft); color: #F6A37F; border-color: #5A3426; }
+[data-theme="dark"] .badge.ready { background: #11261B; color: #6DD3A0; border-color: #1F4A33; }
+[data-theme="dark"] .step.done, [data-theme="dark"] .step.done .step-n { color: #6DD3A0; }
+[data-theme="dark"] .step.done .step-n { background: #11261B; box-shadow: inset 0 0 0 1px #1F4A33; }
+[data-theme="dark"] .card > h2 .n { background: #1C222A; color: var(--ink); border-color: var(--line); }
+[data-theme="dark"] .stat.warn { background: #151A21; }
+/* platform logo chips stay white so the brand marks keep their real colours */
+[data-theme="dark"] .pf { background: #fff; border-color: #fff; }
+[data-theme="dark"] .check span svg path[fill="#111"], [data-theme="dark"] .tab svg path[fill="#111"] { fill: #E6E9EE; }
+[data-theme="dark"] .tab.on svg path[fill="#111"] { fill: #111; }
+[data-theme="dark"] dialog::backdrop { background: rgba(0, 0, 0, .6); }
+[data-theme="dark"] a { color: #F08A62; }
+[data-theme="dark"] a.nav { color: #C3CAD5; }
+[data-theme="dark"] a.nav.active { color: #F6A37F; }
+
+/* theme toggle (sidebar) */
+.theme-toggle { margin-left: auto; width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 7px; border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; padding: 0; }
+.theme-toggle:hover { background: var(--hover); color: var(--ink); }
+.theme-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.theme-toggle svg { width: 16px; height: 16px; fill: currentColor; }
+/* switch instantly: no colour animations while the theme flips */
+html.theme-switching *, html.theme-switching *::before, html.theme-switching *::after { transition: none !important; }
+.brand > div:nth-child(2) { min-width: 0; }
+.brand-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[data-theme="dark"] .savebar { background: rgba(14, 17, 22, .92); border-color: var(--line); }
+
+/* toggle icon morph: moon spins out, sun spins in (and back) */
+.theme-toggle { position: relative; overflow: hidden; }
+.theme-toggle svg { position: absolute; transition: transform .55s cubic-bezier(.34, 1.4, .5, 1), opacity .3s ease; }
+.theme-toggle .moon { transform: rotate(0) scale(1); opacity: 1; }
+.theme-toggle .sun { transform: rotate(-120deg) scale(.2); opacity: 0; }
+[data-theme="dark"] .theme-toggle .moon { transform: rotate(120deg) scale(.2); opacity: 0; }
+[data-theme="dark"] .theme-toggle .sun { transform: rotate(0) scale(1); opacity: 1; }
+html.theme-switching .theme-toggle svg { transition: transform .55s cubic-bezier(.34, 1.4, .5, 1), opacity .3s ease !important; }
+.theme-toggle:active { transform: scale(.92); }
+
+/* page reveal: new theme grows as a circle from the toggle (View Transitions) */
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+::view-transition-new(root) { z-index: 2; }
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-toggle svg, html.theme-switching .theme-toggle svg { transition: none !important; }
+}

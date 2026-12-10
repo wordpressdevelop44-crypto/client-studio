@@ -1,0 +1,4 @@
+# Keep LF line endings in the repo so scripts also run on macOS
+* text=auto eol=lf
+*.bat text eol=crlf
+*.woff2 binary

@@ -1,0 +1,36 @@
+# ---- client data and generated media: never in git ----
+/data/
+/engine/briefs/*.json
+!/engine/briefs/_template.json
+/engine/briefs/.resolved/*
+!/engine/briefs/.resolved/.gitkeep
+/engine/public/images/*
+!/engine/public/images/.gitkeep
+/engine/public/audio/*
+!/engine/public/audio/.gitkeep
+/engine/out/*
+!/engine/out/.gitkeep
+*.mp4
+*.mp3
+*.wav
+*.jpg
+*.jpeg
+*.png
+
+# ---- dependencies, caches, local tools ----
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+.remotion/
+*.log
+*.tmp
+
+# ---- secrets and local settings ----
+.env
+.env.*
+*.pem
+*.key
+.claude/settings.local.json
+.DS_Store
+Thumbs.db

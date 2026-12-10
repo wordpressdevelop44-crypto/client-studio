@@ -1,0 +1,926 @@
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const STAGES = ["script", "photos", "render", "review", "ready"];
+const STEP_LABELS = [["script", "Script"], ["photos", "Photos"], ["render", "Render"], ["review", "Review"], ["ready", "Ready to post"]];
+const TYPES = { short: "Short", x: "X post", text: "Text post" };
+const PLATFORMS = [["youtube", "YouTube", "YT"], ["tiktok", "TikTok", "TT"], ["instagram", "Instagram", "IG"],
+                   ["facebook", "Facebook", "FB"], ["x", "X", "X"], ["linkedin", "LinkedIn", "in"]];
+const DEFAULT_PLATFORMS = { short: ["youtube", "tiktok", "instagram", "facebook"], x: ["x"], text: ["linkedin", "facebook"] };
+/* platform logos (simple inline SVG, brand colours) */
+const PF_SVG = {
+  youtube: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="4.5" width="22" height="15" rx="4.5" fill="#FF0000"/><path d="M9.75 8.4v7.2l6.2-3.6z" fill="#fff"/></svg>`,
+  tiktok: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#111" d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/></svg>`,
+  instagram: `<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="igGrad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#FEDA75"/><stop offset=".35" stop-color="#FA7E1E"/><stop offset=".6" stop-color="#D62976"/><stop offset=".85" stop-color="#962FBF"/><stop offset="1" stop-color="#4F5BD5"/></linearGradient></defs><rect x="2" y="2" width="20" height="20" rx="6" fill="url(#igGrad)"/><circle cx="12" cy="12" r="4.3" fill="none" stroke="#fff" stroke-width="2"/><circle cx="17.4" cy="6.6" r="1.3" fill="#fff"/></svg>`,
+  facebook: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#1877F2"/><path fill="#fff" transform="translate(3 4.5) scale(.75)" d="M15.12 5.32H17V2.14A26.11 26.11 0 0 0 14.26 2c-2.72 0-4.58 1.66-4.58 4.7v2.62H6.61v3.56h3.07V22h3.68v-9.12h3.06l.46-3.56h-3.52V7.05c0-1.03.28-1.73 1.76-1.73z"/></svg>`,
+  x: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#111" transform="translate(2 2) scale(.8333)" d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"/></svg>`,
+  linkedin: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="1.5" width="21" height="21" rx="4" fill="#0A66C2"/><rect x="5.2" y="9.4" width="3.1" height="9.4" fill="#fff"/><circle cx="6.75" cy="6.3" r="1.8" fill="#fff"/><path fill="#fff" d="M10.4 9.4h3v1.3c.45-.8 1.5-1.6 3.1-1.6 3.2 0 3.8 2.1 3.8 4.8v4.9h-3.1v-4.3c0-1.1 0-2.4-1.5-2.4s-1.75 1.15-1.75 2.35v4.35h-3.1z"/></svg>`,
+};
+const pfIcon = (k) => `<span class="pf" title="${esc(PLATFORMS.find((x) => x[0] === k)?.[1] || k)}">${PF_SVG[k] || esc(k)}</span>`;
+const STATUS = { idea: "Idea", progress: "In progress", ready: "Ready", posted: "Posted" };
+const SOON = {
+};
+
+let route = { page: "overview" };
+let current = null;          // slug of the open Short
+let videos = [];
+let posts = [];
+let postDetail = null;
+let plan = { items: [], suggestions: {}, job: null };
+let detail = null;
+let detailSig = "";
+let pageSig = "";
+let planFilter = "all";
+const keep = {};             // user-typed values survive re-renders
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const data = await res.json().catch(() => ({ ok: false, error: "Unreadable response" }));
+  if (!res.ok || data.ok === false) throw new Error(data.error || `Failed (${res.status})`);
+  return data;
+}
+const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body || {}) });
+
+function toast(msg, err = false) {
+  const t = $("#toast");
+  t.textContent = msg; t.className = "toast" + (err ? " err" : ""); t.hidden = false;
+  t.classList.add("show");
+  clearTimeout(toast.h); clearTimeout(toast.o);
+  toast.h = setTimeout(() => { t.classList.replace("show", "hide"); toast.o = setTimeout(() => (t.hidden = true), 240); }, err ? 7000 : 3000);
+}
+async function act(fn, okMsg) {
+  try { await fn(); if (okMsg) toast(okMsg); await refresh(true); }
+  catch (e) { toast(e.message, true); }
+}
+
+/* X counts links as 23 and most symbols/emoji as 2 (same rule as the server) */
+const URL_RE = /https?:\/\/\S+|\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|co|au|uk|nz|vn|gov)(?:\/\S*)?/gi;
+function xWeight(text) {
+  text = (text || "").normalize("NFC");
+  let n = (text.match(URL_RE) || []).length * 23;
+  for (const ch of text.replace(URL_RE, "")) {
+    const cp = ch.codePointAt(0);
+    n += (cp <= 4351 || (cp >= 8192 && cp <= 8205) || (cp >= 8208 && cp <= 8223) || (cp >= 8242 && cp <= 8247)) ? 1 : 2;
+  }
+  return n;
+}
+
+/* --------------------------------------------------------------- dates */
+const pad = (n) => String(n).padStart(2, "0");
+const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const today = () => iso(new Date());
+function weekRange() {
+  const d = new Date(); const day = (d.getDay() + 6) % 7;          // Monday = 0
+  const mon = new Date(d); mon.setDate(d.getDate() - day);
+  const sun = new Date(mon); sun.setDate(mon.getDate() + 6);
+  return [iso(mon), iso(sun)];
+}
+function niceDate(s) {
+  if (!s) return `<span class="muted">No date</span>`;
+  const d = new Date(s + "T00:00:00");
+  return d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+}
+
+/* ---------------------------------------------------------------- list */
+let listHtml = "";
+function renderList(job) {
+  const html = videos.length ? videos.map((v) => {
+    const running = job && job.running && job.slug === v.slug;
+    return `<a class="item ${v.slug === current ? "active" : ""}" href="#/shorts/${esc(v.slug)}">
+      <div class="t">${esc(v.title)}</div>
+      <div class="s"><span class="dot ${running ? "busy" : v.stage}"></span>${running ? esc(job.label) + "…" : esc(v.stageLabel)}</div>
+    </a>`;
+  }).join("") : `<div class="side-empty">No Shorts yet.</div>`;
+  if (html !== listHtml && $("#list")) $("#list").innerHTML = listHtml = html;
+  setCount($("#shortCount"), videos.length);
+  const phtml = posts.map((v) => {
+    const running = job && job.running && job.slug === v.slug;
+    return `<a class="item ${route.page === "post" && v.slug === route.slug ? "active" : ""}" href="#/posts/${esc(v.slug)}">
+      <div class="t">${esc(v.title)}</div>
+      <div class="s"><span class="dot ${running ? "busy" : "p-" + v.stage}"></span>${running ? esc(job.label) + "…" : esc(TYPES[v.type] + " · " + v.stageLabel)}</div>
+    </a>`;
+  }).join("");
+  if (phtml !== renderList.p && $("#postList")) $("#postList").innerHTML = renderList.p = phtml;
+  setCount($("#postCount"), posts.length);
+  setCount($("#readyCount"), pendingCount());
+  const open = plan.items.filter((i) => i.status !== "posted").length;
+  setCount($("#planCount"), open);
+  document.querySelectorAll("#menu .nav").forEach((a) => {
+    const r = a.dataset.route;
+    a.classList.toggle("active", r === route.page || (r === "shorts" && route.page === "short") || (r === "posts" && route.page === "post") || r === "soon-" + route.key);
+  });
+}
+
+/* -------------------------------------------------------------- detail */
+function onscreen(sc) {
+  const parts = [];
+  if (sc.kicker?.text) parts.push(esc(sc.kicker.text));
+  if (sc.headline) parts.push(sc.headline.map((h) => h.accent ? `<span class="acc">${esc(h.text)}</span>` : esc(h.text)).join(" "));
+  if (sc.sub?.text) parts.push(esc(sc.sub.text));
+  (sc.steps || []).forEach((s) => parts.push(`${esc(s.n)} ${esc(s.text)}`));
+  (sc.chips || []).forEach((c) => parts.push("• " + esc(c.label)));
+  (sc.items || []).forEach((c) => parts.push("✓ " + esc(c.text)));
+  if (sc.note?.text) parts.push(esc(sc.note.text));
+  return parts.join("<br>");
+}
+const words = (b) => (b.scenes || []).reduce((n, s) => n + (s.voiceover || "").trim().split(/\s+/).filter(Boolean).length, 0);
+
+function jobBox(job) {
+  if (!job) return "";
+  const cls = job.running ? "" : job.ok ? "okd" : "failed";
+  const done = /^Claude is /.test(job.label)
+    ? job.label.replace(/^Claude is /, job.ok ? "Claude finished " : "Claude stopped ") + (job.ok ? "" : " (failed or stopped)")
+    : `${job.label} ${job.ok ? "finished" : "failed or stopped"}`;
+  const status = job.running ? `<span class="dot busy"></span>${esc(job.label)}…` : `${job.ok ? "✓" : "✕"} ${esc(done)}`;
+  return `<div class="job ${cls}" id="job">
+    <div class="job-head"><b>${status}</b>${job.running ? `<button class="btn small" data-act="stop">Stop</button>` : ""}</div>
+    ${job.running ? `<div class="job-bar" role="progressbar" aria-label="${esc(job.label)}"><span></span></div>` : ""}
+    <pre id="joblog">${esc((job.log || []).join("\n")) || "Preparing…"}</pre></div>`;
+}
+
+function scriptCard(d) {
+  const b = d.brief, approved = d.state.scriptApproved, running = d.job?.running;
+  const scenes = (b.scenes || []).map((sc, i) => `<tr>
+      <td>${i + 1}</td>
+      <td><span class="pill">${esc(sc.pill)}</span><div class="bg-tag">${esc(sc.type)} · ${sc.bg?.photo ? esc(sc.bg.photo) : esc(sc.bg?.color || "")}</div></td>
+      <td class="vo">${esc(sc.voiceover)}</td>
+      <td class="onscreen">${onscreen(sc)}</td></tr>`).join("");
+  const facts = (b.facts || []).map((f) => `<tr><td>${esc(f.claim)}</td><td class="muted">${esc(f.source)}</td></tr>`).join("");
+  const sources = (b.sources || []).map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.name)}</a> <span class="muted">(checked ${esc(s.checked)})</span></li>`).join("");
+  return `<section class="card"><h2><span class="n">1</span>Script</h2>
+    <div class="meta"><span class="chip">${(b.scenes || []).length} scenes</span><span class="chip">${words(b)} words · ~${Math.round(words(b) / 2.6)} s</span><span class="chip">Voice: ${esc(b.voice)}</span></div>
+    <table><thead><tr><th>#</th><th>Label</th><th>Voiceover</th><th>On-screen text</th></tr></thead><tbody>${scenes}</tbody></table>
+    <div class="subh">Facts & sources (must match the source)</div>
+    <table><thead><tr><th>Claim</th><th>Source</th></tr></thead><tbody>${facts}</tbody></table>
+    <ul class="sources">${sources}</ul>
+    <div class="subh">Ask Claude for a revision</div>
+    <textarea id="fb" rows="3" placeholder="e.g. Scene 2 is too long; turn the hook into a question about rent">${esc(keep.fb || "")}</textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="btn" data-act="revise" ${running ? "disabled" : ""}>Send revision</button>
+      ${approved ? `<span class="done-note">✓ Script approved</span>`
+                 : `<button class="btn ok" data-act="approve-script" ${running ? "disabled" : ""}>Approve script</button>`}
+    </div></section>`;
+}
+
+function photoCard(d) {
+  const locked = !d.state.scriptApproved;
+  const cards = d.photos.map((p) => {
+    const k = "src-" + p.file, val = keep[k] || "";
+    const q = encodeURIComponent(p.search || d.brief.title || "");
+    const preview = p.exists ? `<img src="/media/${esc(d.slug)}/${esc(p.file)}?v=${Date.now()}" alt="${esc(p.file)}">`
+      : val ? `<img src="${esc(val)}" alt="preview" referrerpolicy="no-referrer">` : `<span class="ph-empty">No photo yet</span>`;
+    return `<div class="ph">
+      <div class="name"><span>${esc(p.file)}</span>${p.exists ? `<span class="done-note">✓ ${p.kb} KB</span>` : ""}</div>
+      <div class="frame">${preview}</div>
+      ${p.search ? `<div class="hint">Suggested search: “${esc(p.search)}”</div>` : ""}
+      <a class="hint" href="https://unsplash.com/s/photos/${q}?orientation=portrait&license=free" target="_blank" rel="noopener noreferrer">Search Unsplash (free) ↗</a>
+      <input data-keep="${esc(k)}" placeholder="Paste image address (images.unsplash.com/…)" value="${esc(val)}">
+      <button class="btn small primary" data-act="download" data-file="${esc(p.file)}">${p.exists ? "Replace &" : "Approve &"} download</button>
+      <label class="upload">or upload your own file<input type="file" accept="image/jpeg,image/png,image/webp" data-upload="${esc(p.file)}"></label>
+    </div>`;
+  }).join("");
+  return `<section class="card ${locked ? "locked" : ""}"><h2><span class="n">2</span>Background photos</h2>
+    ${locked ? `<p class="lock-note">Approve the script first.</p>` : `<p class="muted" style="margin-top:0">Photos are only downloaded when you click “Approve & download”. Source: Unsplash (free license, not Unsplash+). Every photo is cropped to 1080×1920 automatically.</p>`}
+    <div class="photos">${cards || "<p class='muted'>This script uses no photos.</p>"}</div></section>`;
+}
+
+function renderCard(d) {
+  const ready = d.state.scriptApproved && d.missingPhotos.length === 0;
+  const running = d.job?.running;
+  const note = !d.state.scriptApproved ? "Approve the script first." : d.missingPhotos.length ? "Photos still missing: " + d.missingPhotos.join(", ") : "Voice → render → QC → caption pack. About 3–5 minutes.";
+  return `<section class="card ${ready ? "" : "locked"}"><h2><span class="n">3</span>Render</h2>
+    <p class="${ready ? "muted" : "lock-note"}" style="margin-top:0">${esc(note)}</p>
+    ${d.hasVideo && d.state.videoApproved ? `<div class="notice">The approved video will be saved as a copy (…-approved-vN.mp4) before re-rendering.</div>` : ""}
+    <button class="btn primary" data-act="render" ${ready && !running ? "" : "disabled"}>${d.hasVideo ? "Re-render" : "Render video"}</button></section>`;
+}
+
+function postingBlocks(md) {
+  const out = []; const re = /^## (.+)\n```\n([\s\S]*?)\n```/gm; let m;
+  while ((m = re.exec(md))) out.push({ title: m[1], text: m[2] });
+  return out;
+}
+
+function resultCard(d) {
+  if (!d.hasVideo) return "";
+  const v = Math.round(d.updated);
+  const posts = postingBlocks(d.posting).map((p, i) => `<div class="post"><div class="post-h">${esc(p.title)}
+      <button class="btn small" data-act="copy" data-i="${i}">${copyLabel()}</button></div><pre>${esc(p.text)}</pre></div>`).join("");
+  return `<section class="card"><h2><span class="n">4</span>Result & captions</h2>
+    <div class="notice">Nothing has been posted. When you post, <b>turn on the AI-content label</b> on every platform.</div>
+    <div class="result">
+      <div>
+        <video controls preload="metadata" src="/media/${esc(d.slug)}/${esc(d.slug)}.mp4?v=${v}"></video>
+        <div class="row" style="margin-top:10px">
+          ${d.state.videoApproved ? `<span class="done-note">✓ Video approved</span>` : `<button class="btn ok" data-act="approve-video">Approve video</button>`}
+          <button class="btn small" data-act="open-folder">Open folder</button>
+        </div>
+        ${d.approvedCopies.length ? `<p class="hint muted">Saved copies: ${d.approvedCopies.map(esc).join(", ")}</p>` : ""}
+      </div>
+      <div>
+        ${d.hasSheet ? `<div class="subh" style="margin-top:0">QC frame sheet (check for late or cut-off text)</div>
+          <a href="/media/${esc(d.slug)}/${esc(d.slug)}-qc.jpg?v=${v}" target="_blank"><img class="sheet" src="/media/${esc(d.slug)}/${esc(d.slug)}-qc.jpg?v=${v}" alt="QC"></a>` : ""}
+        ${d.qc ? `<details class="qc"><summary class="subh">QC report</summary><pre>${esc(d.qc)}</pre></details>` : ""}
+      </div>
+    </div>
+    <div class="subh">Captions per platform</div>${posts || "<p class='muted'>No caption pack yet.</p>"}
+    <div class="subh">Auto-posting</div><p class="muted">Not connected yet. The service (Upload-Post / Blotato / official APIs) is still to be chosen; every post will always ask for confirmation.</p>
+  </section>`;
+}
+
+function renderDetail(d) {
+  const idx = STAGES.indexOf(d.stage);
+  const doneN = d.stage === "ready" ? STEP_LABELS.length : idx, fresh = stepJust(d.slug, doneN);
+  const steps = STEP_LABELS.map(([k, l], i) => `<div class="step ${i < doneN ? "done" : i === idx ? "now" : ""} ${fresh.has(i) ? "just-done" : ""}" style="--i:${[...fresh].indexOf(i)}"><span class="step-n">${i < doneN ? "✓" : i + 1}</span><span class="step-l">${esc(l)}</span></div>`).join("");
+  const hist = (d.state.history || []).slice(-8).reverse().map((h) => `<li>${esc(h.at)} — ${esc(h.text)}</li>`).join("");
+  $("#main").innerHTML = `
+    <div class="head"><div><div class="eyebrow">Video</div><h1>${esc(d.title)}</h1><div class="slug">${esc(d.slug)}</div></div>
+      <span class="badge ${esc(d.stage)}">${esc(d.stageLabel)}</span></div>
+    <div class="steps">${steps}</div>
+    ${jobBox(d.job)}
+    ${resultCard(d)}
+    ${scriptCard(d)}
+    ${photoCard(d)}
+    ${renderCard(d)}
+    ${hist ? `<section class="card"><h2>History</h2><ul class="history">${hist}</ul></section>` : ""}`;
+  const log = $("#joblog"); if (log) log.scrollTop = log.scrollHeight;
+}
+
+function renderWaiting(job) {
+  $("#main").innerHTML = `<div class="head"><div><h1>${esc(current)}</h1><div class="slug">draft in progress</div></div></div>${jobBox(job)}
+    <p class="muted">Claude is reading the source and writing the script. This page fills in automatically once the brief is saved.</p>`;
+}
+
+
+/* ------------------------------------------------------------ overview */
+function needsAction() {
+  const what = { script: "Approve the script", photos: "Add photos", render: "Start the render", review: "Check the video" };
+  const pwhat = { draft: "Approve the post", failed: "Write it again" };
+  return [...videos.filter((v) => what[v.stage]).map((v) => ({ ...v, todo: what[v.stage], href: "#/shorts/" + v.slug })),
+          ...posts.filter((v) => pwhat[v.stage]).map((v) => ({ ...v, stage: "p-" + v.stage, todo: pwhat[v.stage], href: "#/posts/" + v.slug }))];
+}
+function platformChips(list) {
+  return PLATFORMS.filter(([k]) => (list || []).includes(k)).map(([k]) => pfIcon(k)).join("");
+}
+function statusBadge(it) {
+  if (it.link) return `<span class="st st-${esc(it.link.stage)}">${esc(it.link.stageLabel)}</span>`;
+  return `<span class="st st-${esc(it.status)}">${esc(STATUS[it.status] || it.status)}</span>`;
+}
+
+function renderOverview(job) {
+  const [mon, sun] = weekRange(), t = today();
+  const week = plan.items.filter((i) => i.date >= mon && i.date <= sun);
+  const readyCount = ready.filter((it) => Object.entries(it.platforms).some(([k, p]) => pfOn(k) && !p.posted)).length;
+  const todo = needsAction();
+  const next = plan.items.filter((i) => i.status !== "posted" && (!i.date || i.date >= t)).slice(0, 5);
+  const overdue = plan.items.filter((i) => i.status !== "posted" && i.date && i.date < t);
+  const running = job && job.running;
+
+  const stat = (n, l, sub, cls = "") => `<div class="stat ${cls}"><div class="stat-n">${n}</div><div class="stat-l">${l}</div><div class="stat-s">${sub}</div></div>`;
+  $("#main").innerHTML = `
+    <div class="head"><div><div class="eyebrow">Overview</div><h1>This week</h1>
+      <div class="sub">Week of ${niceDate(mon)} – ${niceDate(sun)}</div></div>
+      <div class="row"><a class="btn" href="#/plan">Open content plan</a></div></div>
+
+    <div class="stats">
+      ${stat(week.length, "Planned this week", `${week.filter((i) => i.status === "posted").length} posted`)}
+      ${stat(todo.length, "Needs action", todo.length ? "see below" : "all clear", todo.length ? "warn" : "")}
+      ${stat(readyCount, "Ready to post", `<a href="#/ready">${pendingCount()} platform post${pendingCount() === 1 ? "" : "s"} to do</a>`)}
+      ${stat(plan.items.filter((i) => i.status === "idea").length, "Ideas in the plan", "not started yet")}
+    </div>
+
+    ${running ? `<section class="card"><h2>Running now</h2>
+      <div class="running"><span class="dot busy"></span><b>${esc(job.label)}…</b>
+      ${job.slug === "content-plan" ? `<a href="#/plan">Open content plan</a>`
+        : `<a href="#/${posts.some((p) => p.slug === job.slug) ? "posts" : "shorts"}/${esc(job.slug)}">Open ${esc(job.slug)}</a>`}</div>
+      <pre class="mini-log">${esc((job.log || []).slice(-6).join("\n")) || "Preparing…"}</pre></section>` : ""}
+
+    <div class="cols">
+      <section class="card"><h2>Needs action</h2>
+        ${todo.length ? `<ul class="tasks">${todo.map((v) => `<li><a href="${esc(v.href)}">
+            <span class="dot ${esc(v.stage)}"></span><span class="tt">${esc(v.title)}</span><span class="todo">${esc(v.todo)} →</span></a></li>`).join("")}</ul>`
+          : `<p class="muted">Nothing waiting for you.</p>`}
+        ${overdue.length ? `<div class="notice" style="margin:12px 0 0">${overdue.length} planned item${overdue.length > 1 ? "s are" : " is"} past the planned date. <a href="#/plan">Review the plan</a></div>` : ""}
+      </section>
+      <section class="card"><h2>Up next</h2>
+        ${next.length ? `<ul class="upnext">${next.map((i) => `<li>
+            <div class="un-date">${niceDate(i.date)}</div>
+            <div class="un-main"><div class="tt">${esc(i.topic)}</div>
+              <div class="un-meta"><span class="type">${esc(TYPES[i.type])}</span>${platformChips(i.platforms)}</div></div>
+            ${statusBadge(i)}</li>`).join("")}</ul>`
+          : `<p class="muted">The plan is empty. <a href="#/plan">Add topics</a> or ask Claude to suggest some.</p>`}
+      </section>
+    </div>`;
+}
+
+/* -------------------------------------------------------- content plan */
+function suggestionsBox(job) {
+  const sg = plan.suggestions || {}, items = sg.items || [];
+  const running = job && job.running && job.slug === "content-plan";
+  const failed = job && !job.running && job.ok === false && job.slug === "content-plan";
+  if (!items.length && !running && !failed) return "";
+  return `<section class="card sugg"><h2>Suggested by Claude${sg.at ? `<span class="muted small">· ${esc(sg.at)}</span>` : ""}</h2>
+    ${running || failed ? jobBox(job) : ""}
+    ${items.length ? `<p class="muted" style="margin-top:0">Pick the ones you like. Adding opens a form so you can set the date and platforms.</p>
+      <div class="sugg-grid">${items.map((s, i) => `<div class="sg">
+        <div class="sg-top"><span class="type">${esc(TYPES[s.type] || s.type)}</span></div>
+        <div class="tt">${esc(s.topic)}</div>
+        <div class="why">${esc(s.why)}</div>
+        ${s.url ? `<a class="src" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.url.replace(/^https?:\/\/(www\.)?/, ""))} ↗</a>` : ""}
+        <div class="row"><button class="btn small primary" data-pact="accept" data-i="${i}">Add to plan</button>
+          <button class="btn small ghost" data-pact="dismiss" data-i="${i}">Dismiss</button></div></div>`).join("")}</div>` : ""}
+  </section>`;
+}
+
+function renderPlan(job) {
+  const t = today();
+  const counts = Object.fromEntries(Object.keys(STATUS).map((k) => [k, plan.items.filter((i) => i.status === k).length]));
+  const items = plan.items.filter((i) => planFilter === "all" || i.status === planFilter);
+  const busy = job && job.running;
+  const rows = items.map((i) => {
+    const late = i.status !== "posted" && i.date && i.date < t;
+    const action = i.link ? `<a class="btn small" href="#/${esc(i.link.route)}">Open</a>`
+      : ["short", "x", "text"].includes(i.type) ? `<button class="btn small primary" data-pact="start" data-id="${esc(i.id)}" ${busy ? "disabled" : ""} title="Claude writes the first draft">Start</button>`
+      : `<button class="btn small" disabled title="This content type is not built yet">Start</button>`;
+    return `<tr>
+      <td class="d ${late ? "late" : ""}">${niceDate(i.date)}${late ? `<div class="late-tag">overdue</div>` : ""}</td>
+      <td><div class="tt">${esc(i.topic)}</div>${i.notes ? `<div class="note">${esc(i.notes)}</div>` : ""}
+        ${i.url ? `<a class="src" href="${esc(i.url)}" target="_blank" rel="noopener noreferrer">${esc(i.url.replace(/^https?:\/\/(www\.)?/, ""))} ↗</a>` : ""}</td>
+      <td><span class="type">${esc(TYPES[i.type])}</span></td>
+      <td class="pfs">${platformChips(i.platforms) || `<span class="muted">—</span>`}</td>
+      <td>${statusBadge(i)}</td>
+      <td class="acts">${action}
+        <button class="btn small ghost" data-pact="edit" data-id="${esc(i.id)}">Edit</button>
+        <button class="btn small ghost danger" data-pact="delete" data-id="${esc(i.id)}" title="Remove from plan">✕</button></td></tr>`;
+  }).join("");
+  const tab = (k, l, n) => `<button class="tab ${planFilter === k ? "on" : ""}" data-pact="filter" data-f="${k}">${l}<span>${n}</span></button>`;
+  $("#main").innerHTML = `
+    <div class="head"><div><div class="eyebrow">Content plan</div><h1>What we make, and when</h1>
+      <div class="sub">Every topic must be backed by facts on dreamsalesjobs.com.</div></div>
+      <div class="row"><button class="btn" data-pact="suggest" ${busy ? "disabled" : ""}>✦ Suggest topics</button>
+        <button class="btn primary" data-pact="add">+ Add topic</button></div></div>
+    ${suggestionsBox(job)}
+    <section class="card flush">
+      <div class="tabs">${tab("all", "All", plan.items.length)}${Object.entries(STATUS).map(([k, l]) => tab(k, l, counts[k])).join("")}</div>
+      ${items.length ? `<table class="plan"><thead><tr><th>Date</th><th>Topic</th><th>Type</th><th>Platforms</th><th>Status</th><th></th></tr></thead>
+        <tbody>${rows}</tbody></table>`
+        : `<div class="empty small">${plan.items.length ? "Nothing with this status." : "No topics yet. Click “+ Add topic”, or let Claude suggest some."}</div>`}
+    </section>`;
+}
+
+/* ---------------------------------------------------------- other pages */
+function renderShortsHome() {
+  $("#main").innerHTML = `
+    <div class="head"><div><div class="eyebrow">Shorts</div><h1>Vertical Shorts</h1>
+      <div class="sub">YouTube Shorts, Reels and TikTok in the Editorial Orange style.</div></div>
+      <button class="btn primary" data-pact="new-short">+ New Short</button></div>
+    ${videos.length ? `<div class="short-grid">${videos.map((v) => `<a class="short" href="#/shorts/${esc(v.slug)}">
+        <div class="tt">${esc(v.title)}</div>
+        <div class="s"><span class="dot ${esc(v.stage)}"></span>${esc(v.stageLabel)}</div></a>`).join("")}</div>`
+      : `<div class="empty">No Shorts yet. Start one from the content plan, or click “+ New Short”.</div>`}`;
+}
+function renderSoon(key) {
+  const [title, text] = SOON[key] || ["Coming soon", ""];
+  $("#main").innerHTML = `<div class="head"><div><div class="eyebrow">Coming soon</div><h1>${esc(title)}</h1></div></div>
+    <section class="card soon-card"><p>${esc(text)}</p><p class="muted">This part is planned but not built yet.</p></section>`;
+}
+
+
+/* ------------------------------------------------------ routing/polling */
+function parseRoute() {
+  const h = location.hash.replace(/^#\/?/, "");
+  const [a, b] = h.split("/");
+  if (!a || a === "overview") return { page: "overview" };
+  if (a === "plan") return { page: "plan" };
+  if (a === "shorts") return b ? { page: "short", slug: decodeURIComponent(b) } : { page: "shorts" };
+  if (a === "ready") return { page: "ready" };
+  if (a === "settings") return { page: "settings" };
+  if (a === "posts") return b ? { page: "post", slug: decodeURIComponent(b) } : { page: "posts" };
+  if (a === "soon") return { page: "soon", key: b };
+  const RESERVED = ["overview", "plan", "shorts", "posts", "ready", "soon", "settings"];
+  if (/^[a-z0-9]+(-[a-z0-9]+)+$/.test(a) && !RESERVED.includes(a)) { location.replace("#/shorts/" + a); return { page: "short", slug: a }; }   // old links
+  return { page: "overview" };
+}
+
+let navToken = 0;               // bumps on every page change; late answers for an old page are dropped
+const stale = (tok) => tok !== navToken;
+
+async function refresh(force = false) {
+  const tok = navToken;
+  const needPlan = route.page === "overview" || route.page === "plan" || force || !refresh.planLoaded;
+  const needSettings = !settings || (force && route.page === "settings" && !renderSettings.dirty);
+  const soft = (p) => p.catch(() => null);
+  const [vRes, pRes, rRes, planRes] = await Promise.all([
+    api("/api/videos").catch((e) => ({ error: e })), soft(api("/api/posts")), soft(api("/api/ready")),
+    needPlan ? api("/api/plan").catch((e) => { toast(e.message, true); return null; }) : null,
+    needSettings ? soft(loadSettings()) : null]);
+  if (stale(tok)) return;
+  if (vRes.error) { $("#main").innerHTML = `<div class="empty">Server unreachable: ${esc(vRes.error.message)}</div>`; return; }
+  const data = vRes;
+  videos = data.videos;
+  if (pRes) posts = pRes.posts;
+  if (rRes) ready = rRes.items;
+  if (planRes) { plan = planRes; refresh.planLoaded = true; }
+  current = route.page === "short" ? route.slug : null;
+  renderList(data.job);
+
+  if (route.page === "short") return refreshShort(data, force);
+  if (route.page === "post") return refreshPost(data, force);
+  if (route.page === "settings") { if (force && !renderSettings.dirty) { pageSig = "settings"; renderSettings(); } return; }
+  const job = route.page === "plan" ? (plan.job || data.job) : data.job;
+  const sig = JSON.stringify([route, planFilter, videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, readyFilter, plan.items, plan.suggestions,
+    job && [job.id, job.running, job.ok, route.page === "plan" ? (job.log || []).length : 0]]);
+  if (!force && sig === pageSig) return;
+  if (route.page === "plan" && job && job.running && !force && pageSig) {   // only the log moved
+    if (updateJobOnly(job)) return;
+  }
+  pageSig = sig;
+  if (route.page === "overview") renderOverview(data.job);
+  else if (route.page === "plan") renderPlan(job);
+  else if (route.page === "shorts") renderShortsHome();
+  else if (route.page === "posts") renderPostsHome();
+  else if (route.page === "ready") renderReady();
+  else renderSoon(route.key);
+}
+
+async function refreshShort(data, force) {
+  const exists = videos.some((v) => v.slug === current);
+  if (!exists) {
+    const j = data.job && data.job.slug === current ? data.job : null;
+    if (j) return updateJobOnly(j) || renderWaiting(j);
+    $("#main").innerHTML = `<div class="empty">Video “${esc(current)}” not found.</div>`; return;
+  }
+  const v = videos.find((x) => x.slug === current);
+  const sig = [v.slug, v.stage, v.updated, v.job?.running, v.job?.ok, v.job?.id].join("|");
+  if (!force && sig === detailSig) { if (v.job) updateJobOnly(v.job); return; }
+  const tok = navToken;
+  try { detail = await api(`/api/video/${encodeURIComponent(current)}`); } catch (e) { toast(e.message, true); return; }
+  if (stale(tok)) return;
+  detailSig = sig;
+  renderDetail(detail);
+}
+
+function updateJobOnly(job) {
+  const pre = $("#joblog"); if (!pre) return false;
+  const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 30;
+  pre.textContent = (job.log || []).join("\n") || "Preparing…";
+  if (atBottom) pre.scrollTop = pre.scrollHeight;
+  return true;
+}
+
+function go() { navToken++; route = parseRoute(); detailSig = ""; pageSig = ""; $("#main").scrollTop = 0; refresh(true); }
+window.addEventListener("hashchange", go);
+setInterval(() => refresh(false), 2000);
+
+/* ------------------------------------------------------------- actions */
+document.addEventListener("input", (e) => {
+  if (e.target.id === "fb") keep.fb = e.target.value;
+  if (e.target.dataset.keep) {
+    keep[e.target.dataset.keep] = e.target.value.trim();
+    const img = e.target.closest(".ph")?.querySelector(".frame");
+    if (img && /^https:\/\/images\.unsplash\.com\//.test(e.target.value.trim())) img.innerHTML = `<img src="${esc(e.target.value.trim())}" alt="preview" referrerpolicy="no-referrer">`;
+  }
+});
+
+document.addEventListener("change", async (e) => {
+  const file = e.target.dataset?.upload; if (!file || !e.target.files[0]) return;
+  const f = e.target.files[0];
+  if (!confirm(`Save “${f.name}” (${Math.round(f.size / 1024)} KB) as ${file}?`)) { e.target.value = ""; return; }
+  await act(async () => {
+    const res = await fetch(`/api/photo/${encodeURIComponent(current)}?file=${encodeURIComponent(file)}&mode=upload`, { method: "POST", body: f });
+    const data = await res.json(); if (!res.ok || !data.ok) throw new Error(data.error || "Failed");
+  }, `${file} saved`);
+});
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-act]"); if (!b || b.disabled) return;
+  const s = encodeURIComponent(current);
+  switch (b.dataset.act) {
+    case "stop": return act(() => post("/api/stop"), "Job stopped");
+    case "revise":
+      if (!keep.fb?.trim()) return toast("Describe what should change first.", true);
+      return act(async () => { await post(`/api/revise/${s}`, { feedback: keep.fb }); keep.fb = ""; }, "Claude started revising");
+    case "approve-script": return act(() => post(`/api/approve-script/${s}`), "Script approved");
+    case "download": {
+      const file = b.dataset.file, src = keep["src-" + file];
+      if (!src) return toast("Paste an Unsplash image address first.", true);
+      if (!confirm(`Download this photo from Unsplash and save it as ${file}?\n\n${src}\n\nSize about 300–600 KB.`)) return;
+      return act(async () => { const r = await post(`/api/photo/${s}?file=${encodeURIComponent(file)}`, { source: src }); delete keep["src-" + file]; toast(`${file} saved (${r.kb} KB)`); });
+    }
+    case "render":
+      if (!confirm("Start rendering? It takes about 3–5 minutes and runs on this computer.")) return;
+      return act(() => post(`/api/render/${s}`), "Render started");
+    case "approve-video": return act(() => post(`/api/approve-video/${s}`), "Video approved");
+    case "open-folder": return act(() => post(`/api/open-folder/${s}`));
+    case "copy": {
+      const p = postingBlocks(detail.posting)[+b.dataset.i];
+      await navigator.clipboard.writeText(p.text); return copied(b);
+    }
+  }
+});
+
+/* ------------------------------------------------------- plan actions */
+
+function setPlatforms(list) {
+  document.querySelectorAll("#platformChecks input").forEach((c) => (c.checked = list.includes(c.value)));
+}
+function openPlanDlg(it = {}, title = "Add topic") {
+  $("#platformChecks").innerHTML = PLATFORMS.filter(([k]) => pfOn(k) || (it.platforms || []).includes(k)).map(([k, l]) =>
+    `<label class="check"><input type="checkbox" name="platforms" value="${k}"><span>${PF_SVG[k]}${l}</span></label>`).join("");
+  const f = $("#planForm"); f.reset();
+  $("#planDlgTitle").textContent = title;
+  f.pid.value = it.id || ""; f.topic.value = it.topic || ""; f.type.value = it.type || "short";
+  f.date.value = it.date || ""; f.url.value = it.url || ""; f.status.value = it.status || "idea"; f.notes.value = it.notes || "";
+  setPlatforms(it.platforms || DEFAULT_PLATFORMS[f.type.value].filter(pfOn));
+  f.dataset.fromSuggestion = it._suggestion || "";
+  $("#planDlg").showModal();
+}
+$("#planForm").type.addEventListener("change", (e) => { if (!$("#planForm").pid.value) setPlatforms(DEFAULT_PLATFORMS[e.target.value].filter(pfOn)); });
+
+$("#planForm").addEventListener("submit", async (e) => {
+  if (e.submitter?.value !== "ok") return;
+  e.preventDefault();
+  const f = e.target;
+  const body = { topic: f.topic.value, type: f.type.value, date: f.date.value, url: f.url.value, status: f.status.value,
+                 notes: f.notes.value, platforms: [...f.querySelectorAll("input[name=platforms]:checked")].map((c) => c.value) };
+  try {
+    if (f.pid.value) await post(`/api/plan/${encodeURIComponent(f.pid.value)}`, body);
+    else await post("/api/plan", body);
+    if (f.dataset.fromSuggestion) await post("/api/suggestions/dismiss", { topic: f.dataset.fromSuggestion });
+    $("#planDlg").close(); toast(f.pid.value ? "Saved" : "Added to the plan"); refresh(true);
+  } catch (err) { toast(err.message, true); }
+});
+
+$("#suggestForm").addEventListener("submit", async (e) => {
+  if (e.submitter?.value !== "ok") return;
+  e.preventDefault();
+  try {
+    await post("/api/suggest", { count: +e.target.count.value, notes: e.target.notes.value });
+    $("#suggestDlg").close(); toast("Claude is reading dreamsalesjobs.com…"); refresh(true);
+  } catch (err) { toast(err.message, true); }
+});
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-pact]"); if (!b || b.disabled) return;
+  const item = () => plan.items.find((i) => i.id === b.dataset.id);
+  const sugg = () => (plan.suggestions.items || [])[+b.dataset.i];
+  switch (b.dataset.pact) {
+    case "filter": planFilter = b.dataset.f; pageSig = ""; return refresh(false);
+    case "add": return openPlanDlg();
+    case "edit": return openPlanDlg(item(), "Edit topic");
+    case "delete": {
+      const it = item(); if (!it) return;
+      if (!confirm(`Remove “${it.topic}” from the plan?${it.link ? "\n\nThe Short or post itself is kept." : ""}`)) return;
+      return act(() => post(`/api/plan/${encodeURIComponent(it.id)}/delete`), "Removed from the plan");
+    }
+    case "start": {
+      const it = item(); if (!it) return;
+      if (!confirm(`Start “${it.topic}”?\n\nClaude reads the source and drafts the script. Nothing is rendered, downloaded or posted.`)) return;
+      try {
+        const r = await post(`/api/plan/${encodeURIComponent(it.id)}/start`);
+        toast("Claude started writing the draft"); location.hash = "#/" + r.route;
+      } catch (err) { toast(err.message, true); }
+      return;
+    }
+    case "suggest": $("#suggestForm").reset(); return $("#suggestDlg").showModal();
+    case "accept": {
+      const s = sugg(); if (!s) return;
+      return openPlanDlg({ topic: s.topic, type: TYPES[s.type] ? s.type : "short", url: s.url, notes: s.why, _suggestion: s.topic }, "Add suggested topic");
+    }
+    case "dismiss": {
+      const s = sugg(); if (!s) return;
+      return act(() => post("/api/suggestions/dismiss", { topic: s.topic }));
+    }
+    case "new-short": $("#newForm").reset(); return $("#newDlg").showModal();
+  }
+});
+
+/* ------------------------------------------------------------ new Short */
+$("#newForm").addEventListener("submit", async (e) => {
+  if (e.submitter?.value !== "ok") return;
+  e.preventDefault();
+  const fd = Object.fromEntries(new FormData(e.target));
+  try {
+    const r = await post("/api/draft", fd);
+    $("#newDlg").close(); toast("Claude started writing the draft"); location.hash = "#/shorts/" + r.slug;
+  } catch (err) { toast(err.message, true); }
+});
+
+
+/* ---------------------------------------------------------- text posts */
+const P_ICON = { x: "X", text: "in · FB" };
+function renderPostsHome() {
+  $("#main").innerHTML = `
+    <div class="head"><div><div class="eyebrow">X &amp; text posts</div><h1>Standalone posts</h1>
+      <div class="sub">X post sets (3 options + a link reply) and LinkedIn / Facebook posts, written from sourced facts.</div></div>
+      <button class="btn primary" data-xact="new">+ New post</button></div>
+    ${posts.length ? `<div class="short-grid">${posts.map((v) => `<a class="short" href="#/posts/${esc(v.slug)}">
+        <div class="sg-top"><span class="type">${esc(TYPES[v.type])}</span></div>
+        <div class="tt">${esc(v.title)}</div>
+        <div class="s"><span class="dot p-${esc(v.stage)}"></span>${esc(v.stageLabel)}</div></a>`).join("")}</div>`
+      : `<div class="empty">No posts yet. Start one from the content plan, or click “+ New post”.</div>`}`;
+}
+
+async function refreshPost(data, force) {
+  const slug = route.slug;
+  const v = posts.find((x) => x.slug === slug);
+  if (!v) { $("#main").innerHTML = `<div class="empty">Post “${esc(slug)}” not found.</div>`; return; }
+  const sig = [v.slug, v.stage, v.updated, v.job?.running, v.job?.ok, v.job?.id].join("|");
+  if (!force && sig === detailSig) { if (v.job) updateJobOnly(v.job); return; }
+  const tok = navToken;
+  try { postDetail = await api(`/api/post/${encodeURIComponent(slug)}`); } catch (e) { toast(e.message, true); return; }
+  if (stale(tok)) return;
+  detailSig = sig;
+  renderPost(postDetail);
+}
+
+const isX = (key) => ["x1", "x2", "x3", "reply"].includes(key);
+const limitOf = (key) => (isX(key) ? 280 : key === "linkedin" ? 3000 : 5000);
+const countOf = (key, text) => (isX(key) ? xWeight(text) : (text || "").length);
+const draftKey = (slug, key) => `post:${slug}:${key}`;
+
+function blockCard(d, spec) {
+  const blk = (d.content.blocks || []).find((b) => b.key === spec.key) || { text: "" };
+  const k = draftKey(d.slug, spec.key);
+  const text = keep[k] ?? blk.text ?? "";
+  const n = countOf(spec.key, text), lim = limitOf(spec.key);
+  return `<div class="pblock ${spec.key === "reply" ? "reply" : ""}">
+    <div class="pblock-h"><b>${esc(spec.label)}</b>
+      <span class="cnt ${cntState(n, lim)}" data-cnt="${esc(spec.key)}" title="${n} of ${lim} characters">${cntHtml(n, lim)}</span>
+      <button class="btn small" data-xact="copy" data-key="${esc(spec.key)}">${copyLabel()}</button></div>
+    <textarea data-pkey="${esc(spec.key)}" rows="${isX(spec.key) ? (spec.key === "reply" ? 2 : 7) : 12}">${esc(text)}</textarea></div>`;
+}
+
+function renderPost(d) {
+  const running = d.job?.running;
+  const dirty = d.blockSpec.some((s) => keep[draftKey(d.slug, s.key)] !== undefined);
+  const facts = (d.content?.facts || []).map((f) => `<tr><td>${esc(f.claim)}</td><td class="muted">${esc(f.source)}</td></tr>`).join("");
+  const sources = (d.content?.sources || []).map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.name || s.url)}</a> <span class="muted">(checked ${esc(s.checked)})</span></li>`).join("");
+  const hist = (d.meta.history || []).slice(-8).reverse().map((h) => `<li>${esc(h.at)} — ${esc(h.text)}</li>`).join("");
+  const checks = !d.content ? "" : d.problems.length
+    ? `<div class="checks-box bad"><b>${d.problems.length} problem${d.problems.length > 1 ? "s" : ""} to fix before approval</b><ul>${d.problems.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>`
+    : `<div class="checks-box good"><b>✓ All client-rule checks passed</b></div>`;
+  const warns = d.content && d.warnings.length ? `<div class="checks-box warn"><b>Please double-check</b><ul>${d.warnings.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
+
+  $("#main").innerHTML = `
+    <div class="head"><div><div class="eyebrow">${esc(TYPES[d.type])}</div><h1>${esc(d.title)}</h1><div class="slug">${esc(d.slug)}</div></div>
+      <span class="badge p-${esc(d.stage)}">${esc(d.stageLabel)}</span></div>
+    ${jobBox(d.job)}
+    ${!d.content ? (running ? `<p class="muted">Claude is reading the source and writing the post. This page fills in automatically.</p>`
+        : `<section class="card"><h2>No draft</h2><p class="muted">The draft was not written (Claude failed or was stopped).</p>
+           <button class="btn primary" data-xact="redraft">Write it again</button></section>`) : `
+    <section class="card"><h2><span class="n">1</span>Text</h2>
+      ${checks}${warns}
+      <div class="pblocks ${d.type}">${d.blockSpec.map((s) => blockCard(d, s)).join("")}</div>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" data-xact="save" ${dirty && !running ? "" : "disabled"} id="saveBtn">Save edits</button>
+        ${dirty ? `<button class="btn ghost" data-xact="discard">Discard edits</button>` : ""}
+        <span class="muted small">Edits are checked again after saving. Saving removes an approval.</span></div>
+    </section>
+    <section class="card"><h2><span class="n">2</span>Facts &amp; sources</h2>
+      <table><thead><tr><th>Claim</th><th>Source</th></tr></thead><tbody>${facts || `<tr><td colspan="2" class="muted">No facts listed.</td></tr>`}</tbody></table>
+      <ul class="sources">${sources}</ul></section>
+    <section class="card"><h2><span class="n">3</span>Revise &amp; approve</h2>
+      <div class="subh" style="margin-top:0">Ask Claude for a revision</div>
+      <textarea id="pfb" rows="3" placeholder="e.g. Make post 2 shorter and start with a question about visas">${esc(keep["pfb:" + d.slug] || "")}</textarea>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" data-xact="revise" ${running ? "disabled" : ""}>Send revision</button>
+        ${d.stage === "approved"
+          ? `<span class="done-note">✓ Post approved</span><button class="btn small ghost" data-xact="unapprove">Remove approval</button>`
+          : `<button class="btn ok" data-xact="approve" ${running || dirty || d.problems.length ? "disabled" : ""}
+               title="${d.problems.length ? "Fix the problems first" : dirty ? "Save your edits first" : ""}">Approve post</button>`}
+      </div>
+      <div class="notice" style="margin:14px 0 0">Nothing is posted from here. When you post, <b>turn on the AI-content label</b> on every platform.</div>
+    </section>`}
+    ${hist ? `<section class="card"><h2>History</h2><ul class="history">${hist}</ul></section>` : ""}`;
+  const log = $("#joblog"); if (log) log.scrollTop = log.scrollHeight;
+}
+
+document.addEventListener("input", (e) => {
+  if (e.target.id === "pfb" && route.slug) keep["pfb:" + route.slug] = e.target.value;
+  const key = e.target.dataset?.pkey; if (!key || !postDetail) return;
+  keep[draftKey(postDetail.slug, key)] = e.target.value;
+  const n = countOf(key, e.target.value), lim = limitOf(key), c = $(`[data-cnt="${key}"]`);
+  if (c) { updateCnt(c, n, lim); c.title = `${n} of ${lim} characters`; }
+  const sb = $("#saveBtn"); if (sb) sb.disabled = false;
+  const ab = $('[data-xact="approve"]'); if (ab) { ab.disabled = true; ab.title = "Save your edits first"; }
+});
+
+function clearDrafts(slug) { Object.keys(keep).filter((k) => k.startsWith(`post:${slug}:`)).forEach((k) => delete keep[k]); }
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-xact]"); if (!b || b.disabled) return;
+  const slug = route.slug, s = encodeURIComponent(slug || "");
+  switch (b.dataset.xact) {
+    case "new": $("#postForm").reset(); return $("#postDlg").showModal();
+    case "copy": {
+      const ta = $(`[data-pkey="${b.dataset.key}"]`); if (!ta) return;
+      await navigator.clipboard.writeText(ta.value); return copied(b);
+    }
+    case "save": {
+      const blocks = {};
+      postDetail.blockSpec.forEach((sp) => { const v = keep[draftKey(slug, sp.key)]; if (v !== undefined) blocks[sp.key] = v; });
+      return act(async () => { await post(`/api/post/${s}/save`, { blocks }); clearDrafts(slug); detailSig = ""; }, "Saved");
+    }
+    case "discard": clearDrafts(slug); detailSig = ""; return refresh(true);
+    case "revise": {
+      const fb = (keep["pfb:" + slug] || "").trim();
+      if (!fb) return toast("Describe what should change first.", true);
+      if (Object.keys(keep).some((k) => k.startsWith(`post:${slug}:`)) && !confirm("You have unsaved edits. Claude revises the saved version and your edits are discarded. Continue?")) return;
+      return act(async () => { await post(`/api/post/${s}/revise`, { feedback: fb }); delete keep["pfb:" + slug]; clearDrafts(slug); }, "Claude started revising");
+    }
+    case "redraft": return act(() => post(`/api/post/${s}/redraft`), "Claude started writing the draft");
+    case "approve": return act(() => post(`/api/post/${s}/approve`), "Post approved");
+    case "unapprove": return act(() => post(`/api/post/${s}/unapprove`), "Approval removed");
+  }
+});
+
+$("#postForm").addEventListener("submit", async (e) => {
+  if (e.submitter?.value !== "ok") return;
+  e.preventDefault();
+  const fd = Object.fromEntries(new FormData(e.target));
+  try {
+    const r = await post("/api/posts/draft", fd);
+    $("#postDlg").close(); toast("Claude started writing the post"); location.hash = "#/posts/" + r.slug;
+  } catch (err) { toast(err.message, true); }
+});
+
+
+
+/* ------------------------------------------------------- ready to post */
+let ready = [];
+let readyFilter = "all";
+const PF_NAME = Object.fromEntries(PLATFORMS.map(([k, l]) => [k, l]));
+const PF_HINT = {
+  youtube: "Upload the video as a Short. Paste the title. Set “Altered or synthetic content” to Yes.",
+  tiktok: "Upload the video, paste the caption, and turn on the “AI-generated content” label.",
+  instagram: "Post as a Reel, paste the caption, and add the “AI info” label.",
+  facebook: "Post the Reel or the text, and add the AI label where Facebook offers it.",
+  x: "Post ONE of the options, then reply to it with the link reply.",
+  linkedin: "Paste the post. Mention it was made with AI help if you add media.",
+};
+const pendingCount = () => ready.reduce((n, it) => n + Object.entries(it.platforms).filter(([k, p]) => pfOn(k) && !p.posted).length, 0);
+
+function readyCard(it) {
+  const pfs = Object.entries(it.platforms).filter(([k]) => pfOn(k) && (readyFilter === "all" || k === readyFilter));
+  if (!pfs.length) return "";
+  const id = `${it.kind}:${it.slug}`;
+  return `<section class="card rcard ${it.done ? "done" : ""}">
+    <div class="rhead"><div><span class="type">${esc(TYPES[it.type] || it.type)}</span>
+        <h2>${esc(it.title)}</h2><a class="small" href="#/${esc(it.route)}">Open ${it.kind === "short" ? "Short" : "post"} →</a></div>
+      ${it.video ? `<div class="rvid"><video controls preload="metadata" src="${esc(it.video)}"></video>
+        <a class="btn small" href="${esc(it.video)}" download="${esc(it.slug)}.mp4">Download video</a></div>` : ""}</div>
+    ${pfs.map(([pf, v]) => `<div class="rpf ${v.posted ? "posted" : ""} ${justMarked === `${id}|${pf}` ? "just" : ""}">
+      <div class="rpf-h">${pfIcon(pf)}<b>${esc(PF_NAME[pf])}</b>
+        <span class="hint">${esc(PF_HINT[pf])}</span>
+        ${v.posted ? `<span class="done-note"><svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Posted ${esc(v.posted)}</span><button class="btn small ghost" data-ract="unmark" data-id="${esc(id)}" data-pf="${pf}">Undo</button>`
+                   : `<button class="btn small ok" data-ract="mark" data-id="${esc(id)}" data-pf="${pf}">Mark as posted</button>`}</div>
+      <div class="rtexts">${v.texts.map((t, i) => `<div class="rtext"><div class="rtext-h">${esc(t.label)}
+          <button class="btn small" data-ract="copy" data-id="${esc(id)}" data-pf="${pf}" data-i="${i}">${copyLabel()}</button></div>
+          <pre>${esc(t.text)}</pre></div>`).join("")}</div></div>`).join("")}
+  </section>`;
+}
+
+let justMarked = "";
+function renderReady() {
+  const counts = Object.fromEntries(PLATFORMS.map(([k]) => [k, ready.filter((it) => it.platforms[k] && !it.platforms[k].posted).length]));
+  const doneOn = (it) => Object.entries(it.platforms).every(([k, p]) => !pfOn(k) || p.posted);
+  const open = ready.filter((it) => !doneOn(it)), done = ready.filter(doneOn);
+  const tab = (k, l, n) => `<button class="tab ${readyFilter === k ? "on" : ""}" data-ract="filter" data-f="${k}">${l}<span>${n}</span></button>`;
+  const openHtml = open.map(readyCard).join("");
+  $("#main").innerHTML = `
+    <div class="head"><div><div class="eyebrow">Ready to post</div><h1>Approved and waiting</h1>
+      <div class="sub">Posting is by hand for now. Copy the text, post it, then mark the platform as posted.</div></div></div>
+    <div class="notice"><b>Every post:</b> turn on the AI / synthetic-content label on the platform. Instagram max 5 hashtags. On X the link goes only in the reply.</div>
+    <div class="card flush" style="margin-bottom:18px"><div class="tabs">${tab("all", "All platforms", pendingCount())}
+      ${PLATFORMS.filter(([k]) => pfOn(k)).map(([k, l]) => tab(k, PF_SVG[k] + l, counts[k])).join("")}</div></div>
+    ${openHtml || `<div class="empty small">${ready.length ? "Everything here is posted." : "Nothing approved yet. Approve a Short or a post and it shows up here."}</div>`}
+    ${done.length ? `<details class="done-list"><summary>Posted everywhere (${done.length})</summary>${done.map(readyCard).join("")}</details>` : ""}`;
+}
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-ract]"); if (!b || b.disabled) return;
+  const [kind, slug] = (b.dataset.id || ":").split(":");
+  const it = ready.find((x) => x.kind === kind && x.slug === slug);
+  switch (b.dataset.ract) {
+    case "filter": readyFilter = b.dataset.f; pageSig = ""; return refresh(false);
+    case "copy": {
+      const t = it?.platforms[b.dataset.pf]?.texts[+b.dataset.i]; if (!t) return;
+      await navigator.clipboard.writeText(t.text); return copied(b);
+    }
+    case "mark":
+      if (!confirm(`Mark “${it.title}” as posted on ${PF_NAME[b.dataset.pf]}?\n\nThis only records it here. Nothing is posted by the dashboard.`)) return;
+      justMarked = `${b.dataset.id}|${b.dataset.pf}`;
+      setTimeout(() => { justMarked = ""; }, 2500);
+      return act(() => post("/api/ready/mark", { kind, slug, platform: b.dataset.pf, posted: true }), `Marked as posted on ${PF_NAME[b.dataset.pf]}`);
+    case "unmark":
+      return act(() => post("/api/ready/mark", { kind, slug, platform: b.dataset.pf, posted: false }), "Undone");
+  }
+});
+
+
+
+/* ------------------------------------------------------------ settings */
+let settings = null, settingsInfo = {};
+const pfOn = (k) => !settings || settings.platforms[k]?.on !== false;
+const BUILTIN_RULES = [
+  "Facts only from the source pages, each with a source and date",
+  "No earnings: OTE (USD 36k / 42k), commission, bonuses, the USD 1,000 advance, income promises",
+  "No invented stats, quotes, testimonials or stories",
+  "Prices only as “about / advertised / listed”",
+  "X: max 280 characters (X counting), link only in the first reply",
+  "Instagram: max 5 hashtags",
+  "Turn on the AI / synthetic-content label on every platform",
+];
+
+async function loadSettings() {
+  const r = await api("/api/settings");
+  settings = r.settings; settingsInfo = r.info;
+}
+
+function renderSettings() {
+  if (!settings) { $("#main").innerHTML = skeletonHtml(); return; }
+  const st = settings;
+  $("#main").innerHTML = `
+    <div class="head"><div><div class="eyebrow">Settings</div><h1>Client &amp; rules</h1>
+      <div class="sub">Used in every Claude prompt and in the automatic checks.</div></div></div>
+    <form id="setForm" autocomplete="off">
+    <section class="card"><h2><span class="n">1</span>Client</h2>
+      <div class="grid2">
+        <label>Name<input name="cname" value="${esc(st.client.name)}" required></label>
+        <label>Brand<input name="cbrand" value="${esc(st.client.brand)}" required></label>
+      </div>
+      <label>About the client <span class="muted small">(Claude reads this before writing anything)</span>
+        <textarea name="cabout" rows="3" required>${esc(st.client.about)}</textarea></label>
+    </section>
+
+    <section class="card"><h2><span class="n">2</span>Fact sources</h2>
+      <p class="muted" style="margin-top:0">Claude starts from these pages when it suggests topics or writes without a link. Only dreamsalesjobs.com pages are allowed.</p>
+      <div id="srcList">${st.sources.map((u) => srcRow(u)).join("")}</div>
+      <button type="button" class="btn small" data-sact="add-src">+ Add page</button>
+    </section>
+
+    <section class="card"><h2><span class="n">3</span>Client rules</h2>
+      <div class="subh" style="margin-top:0">Always on</div>
+      <ul class="rules">${BUILTIN_RULES.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+      <label>Extra blocked words <span class="muted small">(one per line · a post that uses one cannot be approved)</span>
+        <textarea name="blocked" rows="4" placeholder="e.g. guaranteed&#10;dream job&#10;get rich">${esc(st.blockedWords.join("\n"))}</textarea></label>
+    </section>
+
+    <section class="card"><h2><span class="n">4</span>Platforms</h2>
+      <p class="muted" style="margin-top:0">Turned-off platforms are hidden in the content plan and in Ready to post. Account: a handle or link only, <b>never a password or key</b>.</p>
+      <div class="pf-rows">${PLATFORMS.map(([k, l, ab]) => `<div class="pf-row">
+        <label class="switch"><input type="checkbox" name="on-${k}" ${st.platforms[k].on ? "checked" : ""}><span></span></label>
+        ${pfIcon(k)}<b>${esc(l)}</b>
+        <input name="acc-${k}" value="${esc(st.platforms[k].account)}" placeholder="@handle or profile link"></div>`).join("")}</div>
+    </section>
+
+    <section class="card"><h2>System</h2>
+      <div class="sys">
+        <div><span>Dashboard</span><b>${esc(settingsInfo.address)}</b> <span class="lock-tag">local only</span></div>
+        <div><span>Voice for Shorts</span><b>${esc(settingsInfo.voice)}</b></div>
+        <div><span>Video engine</span><code>${esc(settingsInfo.engine)}</code></div>
+        <div><span>Data folder</span><code>${esc(settingsInfo.data)}</code></div>
+      </div>
+    </section>
+
+    <div class="savebar"><span class="muted small" id="setState">No changes</span>
+      <button type="button" class="btn ghost" data-sact="discard">Discard</button>
+      <button type="submit" class="btn primary">Save settings</button></div>
+    </form>`;
+}
+const srcRow = (u = "") => `<div class="src-row"><input name="src" type="url" value="${esc(u)}" placeholder="https://dreamsalesjobs.com/…">
+  <button type="button" class="btn small ghost danger" data-sact="del-src" title="Remove">✕</button></div>`;
+
+function settingsDirty(on = true) {
+  const s = $("#setState"); if (s) { s.textContent = on ? "Unsaved changes" : "No changes"; s.classList.toggle("dirty", on); }
+  renderSettings.dirty = on;
+}
+document.addEventListener("input", (e) => { if (e.target.closest("#setForm")) settingsDirty(); });
+document.addEventListener("change", (e) => { if (e.target.closest("#setForm")) settingsDirty(); });
+
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-sact]"); if (!b) return;
+  if (b.dataset.sact === "add-src") { $("#srcList").insertAdjacentHTML("beforeend", srcRow()); settingsDirty(); }
+  if (b.dataset.sact === "del-src") { b.closest(".src-row").remove(); settingsDirty(); }
+  if (b.dataset.sact === "discard") { renderSettings.dirty = false; renderSettings(); }
+});
+
+document.addEventListener("submit", async (e) => {
+  if (e.target.id !== "setForm") return;
+  e.preventDefault();
+  const f = e.target;
+  const body = {
+    client: { name: f.cname.value, brand: f.cbrand.value, about: f.cabout.value },
+    sources: [...f.querySelectorAll("input[name=src]")].map((i) => i.value.trim()).filter(Boolean),
+    blockedWords: f.blocked.value.split("\n").map((w) => w.trim()).filter(Boolean),
+    platforms: Object.fromEntries(PLATFORMS.map(([k]) => [k, { on: f[`on-${k}`].checked, account: f[`acc-${k}`].value }])),
+  };
+  try {
+    const r = await post("/api/settings", body);
+    settings = r.settings; renderSettings.dirty = false; renderSettings(); toast("Settings saved");
+    listHtml = ""; refresh(true);
+  } catch (err) { toast(err.message, true); }
+});
+
+
+go();

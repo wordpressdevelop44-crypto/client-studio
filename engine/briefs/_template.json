@@ -1,0 +1,78 @@
+{
+  "slug": "my-topic-slug",
+  "status": "draft",
+  "title": "Working title of the Short",
+  "client": "Jeff Goodwin · Dream Sales Jobs",
+  "voice": "en-US-AndrewMultilingualNeural",
+  "rate": "+0%",
+  "sourceLine": "Source: <Name> · <Page> · <date>",
+  "sources": [{ "name": "<Page name>", "url": "https://...", "checked": "YYYY-MM-DD" }],
+  "facts": [{ "claim": "<claim used in the video>", "source": "<page + confirmation date>" }],
+  "vaultNote": "Proyek/Klien - Relokasi Australia.md",
+  "scenes": [
+    {
+      "type": "title",
+      "pill": "Australia → Vietnam",
+      "bg": { "photo": "bg-1.jpg" },
+      "voiceover": "Hook question in under 12 words?",
+      "kicker": { "text": "Small line above", "cue": 2 },
+      "headline": [
+        { "text": "Big", "cue": 6 },
+        { "text": "headline?", "accent": true, "size": 136, "cue": "headline" }
+      ],
+      "sub": { "text": "Short supporting line" }
+    },
+    {
+      "type": "steps",
+      "pill": "Topic",
+      "bg": { "color": "navy" },
+      "voiceover": "One sourced fact explained in steps.",
+      "headline": [{ "text": "50% + 50%", "accent": true, "size": 150, "cue": 4 }],
+      "sub": { "text": "What the number means", "cue": 10 },
+      "steps": [
+        { "n": "01", "text": "First step", "cue": "fact" },
+        { "n": "02", "text": "Second step", "hot": true, "cue": "steps" }
+      ]
+    },
+    {
+      "type": "chips",
+      "pill": "Topic",
+      "bg": { "photo": "bg-2.jpg" },
+      "voiceover": "Three short items are listed here.",
+      "headline": [{ "text": "Covered", "size": 150, "cue": 4 }],
+      "chips": [
+        { "label": "Item one", "cue": "Three" },
+        { "label": "Item two", "cue": "items" },
+        { "label": "Item three", "hot": true, "cue": "listed" }
+      ]
+    },
+    {
+      "type": "checklist",
+      "pill": "Before you book",
+      "bg": { "color": "cream" },
+      "voiceover": "Before you book, check this list.",
+      "headline": [{ "text": "Check first", "size": 124, "cue": 4 }],
+      "items": [{ "text": "Written pay", "cue": "check" }, { "text": "Full package", "cue": "list" }]
+    },
+    {
+      "type": "title",
+      "pill": "Your next chapter",
+      "bg": { "photo": "bg-3.jpg" },
+      "voiceover": "Soft closing question?",
+      "headline": [
+        { "text": "Closing", "cue": 2 },
+        { "text": "question?", "accent": true, "size": 140, "cue": 8 }
+      ],
+      "sub": { "text": "dreamsalesjobs.com", "cue": "question" }
+    }
+  ],
+  "posting": {
+    "youtubeTitle": "",
+    "tiktok": "",
+    "instagram": "",
+    "facebook": "",
+    "linkedin": "",
+    "x": ["", "", ""],
+    "xReply": ""
+  }
+}

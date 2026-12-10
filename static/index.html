@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Client Studio · Dream Sales Jobs</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/theme-dark.css">
+  <link rel="stylesheet" href="/static/motion.css">
+  <script>
+    (function () {
+      var saved = null; try { saved = localStorage.getItem("cs-theme"); } catch (e) {}
+      var dark = saved ? saved === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    })();
+  </script>
+</head>
+<body>
+  <aside class="side">
+    <div class="brand">
+      <div class="brand-mark">CS</div>
+      <div>
+        <div class="brand-name">Client Studio</div>
+        <div class="brand-sub">Dream Sales Jobs</div>
+      </div>
+      <button type="button" class="theme-toggle" id="themeToggle" title="Switch to dark mode" aria-label="Switch to dark mode">
+        <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.7 14.6A8.5 8.5 0 0 1 9.4 3.3a8.5 8.5 0 1 0 11.3 11.3"/></svg>
+        <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M11 1h2v3h-2zm0 19h2v3h-2zM1 11h3v2H1zm19 0h3v2h-3zM4.2 2.8l2.1 2.1-1.4 1.4-2.1-2.1zm14.9 14.9 2.1 2.1-1.4 1.4-2.1-2.1zM2.8 19.8l2.1-2.1 1.4 1.4-2.1 2.1zM17.7 4.9l2.1-2.1 1.4 1.4-2.1 2.1z"/></svg>
+      </button>
+    </div>
+
+    <nav class="menu" id="menu">
+      <a class="nav" href="#/overview" data-route="overview">
+        <svg viewBox="0 0 24 24"><path d="M4 13h6V4H4zm0 7h6v-5H4zm10 0h6v-9h-6zm0-16v5h6V4z"/></svg>Overview</a>
+      <a class="nav" href="#/plan" data-route="plan">
+        <svg viewBox="0 0 24 24"><path d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2zm-2 8h14v10H5zm2 2v2h4v-2zm6 0v2h4v-2z"/></svg>Content plan<span class="count" id="planCount"></span></a>
+      <a class="nav" href="#/shorts" data-route="shorts">
+        <svg viewBox="0 0 24 24"><path d="M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2m3 6v8l6-4z"/></svg>Shorts<span class="count" id="shortCount"></span></a>
+      <a class="nav" href="#/posts" data-route="posts">
+        <svg viewBox="0 0 24 24"><path d="M4 4h16v12H7l-3 3zm3 4v2h10V8zm0 4v2h7v-2z"/></svg>X &amp; text posts<span class="count" id="postCount"></span></a>
+      <a class="nav" href="#/ready" data-route="ready">
+        <svg viewBox="0 0 24 24"><path d="M2 21l21-9L2 3v7l15 2-15 2z"/></svg>Ready to post<span class="count hot" id="readyCount"></span></a>
+      <a class="nav" href="#/settings" data-route="settings">
+        <svg viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8m8.6 5.5 2-1.5-2-3.5-2.4.8a7 7 0 0 0-1.7-1L16 4h-4l-.5 2.3a7 7 0 0 0-1.7 1l-2.4-.8-2 3.5 2 1.5a7 7 0 0 0 0 2l-2 1.5 2 3.5 2.4-.8a7 7 0 0 0 1.7 1L12 22h4l.5-2.3a7 7 0 0 0 1.7-1l2.4.8 2-3.5-2-1.5a7 7 0 0 0 0-2"/></svg>Settings</a>
+    </nav>
+
+    <div class="side-foot"><span class="lock-dot"></span>Local only · 127.0.0.1 · never posts anything</div>
+  </aside>
+
+  <main id="main" class="main">
+    <div class="skel" aria-busy="true" aria-label="Loading">
+      <div class="sk sk-eyebrow"></div><div class="sk sk-title"></div><div class="sk sk-line"></div>
+      <div class="sk-stats"><div class="sk sk-box"></div><div class="sk sk-box"></div><div class="sk sk-box"></div><div class="sk sk-box"></div></div>
+      <div class="sk-cols"><div class="sk sk-card"></div><div class="sk sk-card"></div></div>
+    </div>
+  </main>
+
+  <!-- new Short -->
+  <dialog id="newDlg" class="dlg">
+    <form method="dialog" id="newForm">
+      <h2>New Short</h2>
+      <p class="muted">Claude reads the source and drafts a script. Nothing is rendered or downloaded yet.</p>
+      <label>Topic <span class="req">*</span>
+        <input name="topic" required placeholder="e.g. Cost of living in Hoi An vs Sydney">
+      </label>
+      <label>Source link
+        <input name="url" type="url" placeholder="https://dreamsalesjobs.com/blog/…">
+      </label>
+      <label>Short name (slug, optional)
+        <input name="slug" pattern="[a-z0-9]+(-[a-z0-9]+)*" placeholder="generated from the topic">
+      </label>
+      <label>Notes for Claude
+        <textarea name="notes" rows="3" placeholder="e.g. focus on rent, relaxed tone"></textarea>
+      </label>
+      <div class="row end">
+        <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" value="ok">Write draft</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- new text post -->
+  <dialog id="postDlg" class="dlg">
+    <form method="dialog" id="postForm">
+      <h2>New post</h2>
+      <p class="muted">Claude reads the source and writes the post. Nothing is posted.</p>
+      <label>Topic <span class="req">*</span>
+        <input name="topic" required placeholder="e.g. Applying through Dream Sales Jobs is free">
+      </label>
+      <label>Type
+        <select name="type">
+          <option value="x">X post set (3 options + link reply)</option>
+          <option value="text">LinkedIn + Facebook post</option>
+        </select>
+      </label>
+      <label>Source link
+        <input name="url" type="url" placeholder="https://dreamsalesjobs.com/recruitment-facts">
+      </label>
+      <label>Notes for Claude
+        <textarea name="notes" rows="2" placeholder="e.g. friendly tone, end with a question"></textarea>
+      </label>
+      <div class="row end">
+        <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" value="ok">Write post</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- add / edit plan item -->
+  <dialog id="planDlg" class="dlg">
+    <form method="dialog" id="planForm">
+      <h2 id="planDlgTitle">Add topic</h2>
+      <input type="hidden" name="pid">
+      <label>Topic <span class="req">*</span>
+        <input name="topic" required placeholder="e.g. What the Hoi An relocation package covers">
+      </label>
+      <div class="grid2">
+        <label>Type
+          <select name="type">
+            <option value="short">Short</option>
+            <option value="x">X post</option>
+            <option value="text">Text post (LinkedIn / Facebook)</option>
+          </select>
+        </label>
+        <label>Planned date
+          <input name="date" type="date">
+        </label>
+      </div>
+      <div class="field">
+        <div class="field-l">Platforms</div>
+        <div class="checks" id="platformChecks"></div>
+      </div>
+      <label>Source link
+        <input name="url" type="url" placeholder="https://dreamsalesjobs.com/…">
+      </label>
+      <div class="grid2">
+        <label>Status
+          <select name="status">
+            <option value="idea">Idea</option>
+            <option value="progress">In progress</option>
+            <option value="ready">Ready</option>
+            <option value="posted">Posted</option>
+          </select>
+        </label>
+        <div></div>
+      </div>
+      <label>Notes
+        <textarea name="notes" rows="2" placeholder="e.g. focus on rent, relaxed tone"></textarea>
+      </label>
+      <div class="row end">
+        <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" value="ok">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- ask Claude for topics -->
+  <dialog id="suggestDlg" class="dlg">
+    <form method="dialog" id="suggestForm">
+      <h2>Suggest topics with Claude</h2>
+      <p class="muted">Claude reads dreamsalesjobs.com and suggests topics that can be backed by facts on those pages. Nothing is added to the plan until you pick it.</p>
+      <label>How many topics
+        <select name="count"><option>5</option><option selected>10</option><option>15</option></select>
+      </label>
+      <label>Focus (optional)
+        <textarea name="notes" rows="2" placeholder="e.g. more about visas and the first week in Hoi An"></textarea>
+      </label>
+      <div class="row end">
+        <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" value="ok">Suggest topics</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/static/motion.js"></script>
+  <script src="/static/app.js"></script>
+  <script>
+    (function () {
+      var btn = document.getElementById("themeToggle"), root = document.documentElement;
+      function label() {
+        var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        btn.title = btn.ariaLabel = "Switch to " + next + " mode";
+        btn.setAttribute("aria-label", btn.title);
+      }
+      function apply(next) {
+        root.classList.add("theme-switching");
+        root.setAttribute("data-theme", next);
+        try { localStorage.setItem("cs-theme", next); } catch (e) {}
+        label();
+        setTimeout(function () { root.classList.remove("theme-switching"); }, 60);
+      }
+      btn.addEventListener("click", function () {
+        var next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        var calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (!document.startViewTransition || calm) { apply(next); return; }
+        var r = btn.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+        var end = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+        var vt = document.startViewTransition(function () { apply(next); });
+        vt.ready.then(function () {
+          root.animate({ clipPath: ["circle(0px at " + x + "px " + y + "px)", "circle(" + end + "px at " + x + "px " + y + "px)"] },
+                       { duration: 600, easing: "cubic-bezier(.4, 0, .2, 1)", pseudoElement: "::view-transition-new(root)" });
+        }).catch(function () {});
+      });
+      label();
+    })();
+  </script>
+</body>
+</html>

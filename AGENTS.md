@@ -1,0 +1,121 @@
+# AGENTS.md — Client Studio
+
+> If you were started by the dashboard inside `agent/` to draft or revise a brief, follow only the request you were given and `agent/CLAUDE.md`; the development notes below are not your task.
+
+## What this is
+**Client Studio** is a local dashboard for making faceless vertical Shorts (YouTube Shorts / Reels / TikTok, plus captions for FB, LinkedIn, X) for one client:
+**Jeff Goodwin · Dream Sales Jobs** (dreamsalesjobs.com). The client recruits English-speaking salespeople (AU / NZ / UK) for 2 sales roles in **Hoi An, Vietnam**.
+It replaces doing the workflow in AgentOS (AgentOS updates overwrite custom code; this folder is ours).
+
+## Talking to the user
+- Reply in **Bahasa Indonesia**, plain and simple. Explain step by step, test each step.
+- Video content, captions, briefs and the **dashboard UI** (and server messages) are in **English**.
+- The user is not a developer: give PowerShell commands, not bash.
+
+## Hard rules (from the user)
+- Run everything **locally**. Never expose the dashboard or an agent to the internet (server binds `127.0.0.1` only).
+- Never write API keys/passwords into code or shared files; ask the user when a credential is needed.
+- **Ask first** before: posting to any platform, signing up / paying for a service, deleting files, installing software, downloading files (say file name, source, size).- Only one agent edits the same code at a time.
+- Free options first; if suggesting paid, give the price and the reason.
+- No fake content or spam; quality over quantity.
+
+## Content rules (client)
+- Facts only from the source (mainly dreamsalesjobs.com `recruitment-facts` and `blog/`), with their confirmation dates. Every on-screen fact has a source line.
+- **Never** use earnings figures: OTE (USD 36k / 42k), commission, bonuses, the USD 1,000 advance. No income promises.
+- No invented stats, quotes, testimonials or stories. Prices: "about / advertised / listed".
+- Instagram max 5 hashtags. X: 3 posts ≤ 280 chars (X weighting: arrows/bullets count 2 → use "-"), link only in the first reply.
+- Turn on the AI/synthetic-content label on every platform when posting.
+
+## Architecture
+```
+Browser  ──►  server.py (Python stdlib + Pillow, 127.0.0.1:3838)
+                ├─ static/index.html, app.js, style.css   (UI, polls /api/videos every 2 s)
+                ├─ claude -p  (cwd agent/, narrow --allowedTools)  → drafts / revises briefs
+                └─ python <ENGINE>/scripts/make_video.py <slug>   → voice → render → QC → posting pack
+ENGINE = C:\Ghatfan\Coba\short-explainer   (Remotion 4.0.549 project; env CLIENT_STUDIO_ENGINE overrides)
+```
+- One job at a time (`JOB` in server.py); logs kept in memory and in `data/logs/<slug>-<kind>.log`.
+- Claude output is `--output-format stream-json`, turned into readable lines by `parse_claude_line`.
+- Claude's allowed tools (`claude_cmd`): Read engine, Edit `briefs/**`, Read/Edit `data/**`, `make_video.py` via Bash/PowerShell, `Skill(client-short)`, WebSearch, WebFetch only for dreamsalesjobs.com + the source link's domain. Path rules use the `//c/...` form.
+- The agent **never** renders, downloads, posts, installs or deletes. Those happen only from button clicks.
+
+### Stages (per slug, `stage_of`)
+`script` (naskah menunggu) → `photos` (foto kurang) → `render` (siap) → `review` (video ada, belum disetujui) → `ready` (siap posting).
+
+### API (all POST routes require same origin)
+| Route | Does |
+|---|---|
+| `GET /api/videos` | list + current job |
+| `GET /api/video/<slug>` | brief, state, photos, posting md, QC md |
+| `GET /media/<slug>/<slug>.mp4 \| <slug>-qc.jpg \| bg-N.jpg` | files (Range supported) |
+| `POST /api/draft` `{topic, url, slug?, notes}` | Claude writes `briefs/<slug>.json` (draft) + `data/<slug>.photos.json` |
+| `POST /api/revise/<slug>` `{feedback}` | Claude revises; resets script approval |
+| `POST /api/approve-script/<slug>` | runs `--check`, sets `scriptApproved` |
+| `POST /api/photo/<slug>?file=bg-N.jpg` `{source}` | downloads from images.unsplash.com only (user clicked approve) |
+| `POST /api/photo/<slug>?file=bg-N.jpg&mode=upload` | raw image body; all photos fitted to 1080×1920 JPEG |
+| `POST /api/render/<slug>` | sets brief `status: approved`, runs full pipeline; copies an approved video to `out/<slug>-approved-vN.mp4` first |
+| `POST /api/approve-video/<slug>`, `/api/open-folder/<slug>`, `/api/stop` | — |
+| `GET /api/plan` | content plan items (+ linked Short stage), Claude's topic suggestions, suggest job |
+| `POST /api/plan` · `/api/plan/<id>` · `/api/plan/<id>/delete` | add / update / remove a plan item (`topic, type short\|x\|text, platforms, date, url, status idea\|progress\|ready\|posted, notes`) |
+| `POST /api/plan/<id>/start` | Short / X / text: starts the Claude draft, links the slug, returns `route` |
+| `GET /api/posts` · `GET /api/post/<slug>` | text posts list / detail (+ `problems`, `warnings`, X-weighted `counts`) |
+| `POST /api/posts/draft` `{topic, type x\|text, url, notes}` | Claude writes `data/posts/<slug>.content.json` and runs `server.py --check-post <slug>` itself |
+| `POST /api/post/<slug>/save\|revise\|redraft\|approve\|unapprove` | hand edits (remove approval), Claude revision, approve only with 0 problems |
+| `GET /api/ready` · `POST /api/ready/mark` `{kind short\|post, slug, platform, posted}` | approved Shorts (from `-posting.md`) and posts grouped per platform; the user marks each platform as posted by hand (plan row → *posted* when all are done) |
+| `GET /api/settings` · `POST /api/settings` | client profile (used in post/suggest prompts), fact sources (dreamsalesjobs.com only), extra blocked words (block post approval), platforms on/off + handle (never passwords) |
+| `POST /api/suggest` `{count, notes}` · `/api/suggestions/dismiss` `{topic}` | Claude reads dreamsalesjobs.com and writes `data/_suggestions.json`; nothing enters the plan until the user adds it |
+
+### Files
+| What | Where |
+|---|---|
+| Dashboard code | `server.py`, `static/` |
+| Look & themes | Fonts IBM Plex Sans/Mono (`static/plex-*.woff2`, local). Light/dark toggle in the sidebar (`localStorage cs-theme`, default follows the OS). Dark = `static/theme-dark.css` (tokens + hand fixes) + the generated `DARK-AUTO` block at the end of `style.css`. Motions (copy check, rolling counts, X character ring, sliding menu/tab highlight, stage line fill, job progress bar, loading skeleton, dialog/toast entry): `static/motion.js` + `motion.css`, loaded before `app.js`, off under prefers-reduced-motion. After changing colours in `style.css`, rerun `python tools/make_dark.py static/style.css` or add the dark rule to `theme-dark.css`. |
+| Content plan / suggestions | `data/_plan.json`, `data/_suggestions.json` |
+| Settings | `data/_settings.json` (missing file = defaults in `DEFAULT_SETTINGS`) |
+| Posted record (manual) | `data/_posted.json` (`"<kind>:<slug>": {platform: date}`) |
+| Text posts | `data/posts/<slug>.json` (state) + `<slug>.content.json` (blocks, facts, sources). X set = x1, x2, x3 + reply (link only in reply); text = linkedin + facebook |
+| Post rule check | `python server.py --check-post <slug>` (same `check_post` the dashboard uses) |
+| Dashboard state per video | `data/<slug>.json` (`scriptApproved`, `videoApproved`, `photoSearch`, `request`, `history`) |
+| Agent working folder | `agent/` (+ `agent/CLAUDE.md`) |
+| Briefs | `ENGINE\briefs\<slug>.json` — schema in `ENGINE\briefs\README.md`, template `_template.json` |
+| Composition | `ENGINE\src\orange\OrangeShort.tsx` (data-driven "Editorial Orange"), registered in `src\Root.tsx` |
+| Pipeline | `ENGINE\scripts\make_video.py <slug> [--check] [--step voice\|render\|qc\|pack] [--force-voice] [--allow-draft]` |
+| Outputs | `ENGINE\out\<slug>.mp4`, `-qc.jpg`, `-qc.md`, `-posting.md` |
+| Photos | `ENGINE\public\images\<slug>\bg-N.jpg` |
+| Client notes / video log | Obsidian vault `C:\Users\LENOVO\Obsidian Vault` → `Proyek/Klien - Relokasi Australia.md` |
+| Style guide / templates | `C:\Proyek\agent-os\templates\` (00-style-guide.md: orange #E8663A, navy #16242F, cream #EFE6DA, peach #F4A97F) |
+| Auto-upload research | `C:\Proyek\agent-os\riset-upload-otomatis.md` |
+
+Do not touch in ENGINE: the user's Bali composition `BaliRemoteExplainer`, `VIDEO_STYLE_CONTEXT.md`, the `src-backup-*` folders.
+Unused old files `src/orange/OrangeEditorialVideo.tsx`, `src/data/hoiAnScenes.ts` — delete only if the user agrees.
+
+### Tooling notes
+- Voice: edge-tts 7.4.1, `en-US-AndrewMultilingualNeural`; cached per scene in `public/audio/<slug>/voice-cache.json`.
+- No system ffmpeg: QC uses Remotion's bundled ffmpeg (`npx.cmd remotion ffmpeg`, only the `scale` filter) + Python/Pillow.
+- Write JSON as UTF-8 without BOM (`load_brief` tolerates a BOM via utf-8-sig).
+- Windows: `claude` is `C:\Users\LENOVO\.local\bin\claude.exe`; use `npx.cmd` / `npm.cmd`.
+
+## Run & test
+```powershell
+python C:\Proyek\client-studio\server.py      # or double-click "Mulai Client Studio.bat"
+```
+Preview tool config: `C:\Proyek\agent-os\.claude\launch.json` → `client-studio` (port 3838).
+Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
+
+## Status (2026-12-10)
+- `hoi-an-relocation-package` — approved by the user, stage *ready* (copy: `out/hoi-an-relocation-package-approved-v1.mp4`). Nothing posted.
+- `check-before-sales-job-abroad` — drafted by Claude via the dashboard (6 scenes, 78 words), **waiting for the user's script approval**; photos not chosen yet.
+
+## Dashboard menu (agreed with the user 2026-12-10)
+Overview · Content plan · Shorts · X & text posts · Ready to post · Settings. (YouTube long-form was dropped by the user on 2026-12-10: not used.)
+Built: Overview, Content plan (list sorted by date, Claude topic suggestions), Shorts, X & text posts, Ready to post (manual posting + "Mark as posted"), Settings. All menus are built.
+Build order agreed: Overview + Content plan → X & text posts → Ready to post → Settings. Calendar view later.
+Client (Jeff) wants everything fully automatic; automation and the posting method are decided later (posting still needs the user's OK).
+UI routes: `#/overview`, `#/plan`, `#/shorts`, `#/shorts/<slug>`, `#/posts`, `#/posts/<slug>`, `#/ready`, `#/settings` (old `#<slug>` links redirect).
+
+## Open items
+1. **Posting** not wired. Options researched: Upload-Post (free 10 uploads/mo, no TikTok on free; paid ~USD 16–24/mo), Blotato (~USD 29/mo), official APIs (YouTube/TikTok unaudited apps post private only; Meta Graph works for own accounts; X pay-per-use; LinkedIn page posting needs approval). User must choose; every post needs confirmation; set the AI label correctly.
+2. Photo search is manual (Unsplash blocks scripted page fetches): user copies the image address; the server downloads only from images.unsplash.com.
+3. Ideas not started: more styles beyond Editorial Orange.
+
+AgentOS (`C:\Proyek\agent-os`, localhost:3737) still exists with a parallel setup (skill `client-short`, `~/.agentic-os/claude-projects/claude-default`), but the user now prefers Client Studio.
