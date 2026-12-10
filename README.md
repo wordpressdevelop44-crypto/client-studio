@@ -1,51 +1,66 @@
 # Client Studio — Dream Sales Jobs Shorts
 
-Dashboard lokal untuk seluruh alur Short klien, terpisah dari AgentOS.
-Hanya berjalan di komputer ini (`127.0.0.1:3838`), tidak terbuka ke internet, dan **tidak pernah memposting apa pun**.
+A local dashboard for the whole client Short workflow, separate from AgentOS.
+It only runs on this computer (`127.0.0.1:3838`), is not reachable from the internet, and **never posts anything**.
 
-## Menyalakan
-- **Windows:** klik dua kali **`Mulai Client Studio.bat`**. Jendela hitam = servernya; tutup untuk mematikan.
-- **Mac:** pertama kali, klik dua kali **`Install Client Studio.command`** (klik kanan → Open). Pemasang bertanya dulu sebelum
-  setiap unduhan, dan hanya memasang di folder pengguna (tanpa password admin). Setelah itu, klik dua kali **`Start Client Studio.command`**.
+## Starting it
+- **Windows:** double-click **`Start Client Studio.bat`**. The black window is the server; close it to stop the dashboard.
+- **Mac:** the first time, double-click **`Install Client Studio.command`** (right-click → Open). The installer asks before
+  every download and only installs into your user folder (no admin password). After that, double-click **`Start Client Studio.command`**.
 
-Ada masalah? Buka **Setup & help** di dashboard: daftar cek kesiapan, tombol pembaruan, dan tombol untuk menyimpan file diagnostik.
+The browser opens at http://127.0.0.1:3838.
 
-Browser terbuka di http://127.0.0.1:3838.
+Something wrong? Open **Setup & help** in the dashboard: a readiness checklist, the update button, and a button to save a diagnostics file.
 
-## Alur kerja
-1. **+ Video baru**: isi topik dan link sumber (mis. halaman dreamsalesjobs.com). AI membaca sumber dan menulis draf naskah. Prosesnya terlihat langsung di kotak gelap.
-2. **Naskah**: cek voiceover, teks di layar, dan tabel fakta + sumber.
-   - Ada yang kurang? Tulis di “Ask … for a revision” → **Send**.
-   - Sudah pas → **Setujui naskah**.
-3. **Foto latar**: per foto ada saran kata kunci dan link “Cari di Unsplash”.
-   Di Unsplash: klik kanan foto → *Copy image address* → tempel di kotaknya → **Setujui & unduh**.
-   Atau unggah file sendiri. Semua foto otomatis dipotong ke 1080×1920.
-4. **Render**: satu tombol (sekitar 3–5 menit): suara → video → QC → paket caption.
-5. **Cek video**: putar video, lihat lembar frame QC (teks telat/terpotong?). Kalau perlu ubah, minta revisi lalu render ulang. Sudah bagus → **Setujui video**.
-6. **Caption**: tiap platform punya tombol **Salin**. Saat posting, nyalakan label konten AI.
+## Workflow
+1. **+ New Short**: enter a topic and a source link (e.g. a dreamsalesjobs.com page). The AI reads the source and drafts a script.
+   You can watch it work in the dark log box.
+   Under **Written by** you can tick more than one AI to compare drafts (see below).
+2. **Script**: check the voice-over, the on-screen text, and the table of facts + sources.
+   - Something missing? Write it under "Ask … for a revision" → **Send revision**.
+   - Happy with it → **Approve script**.
+3. **Background photos**: each photo has a suggested search phrase and a "Search Unsplash" link.
+   On Unsplash: right-click the photo → *Copy image address* → paste it into the box → **Approve & download**.
+   Or upload your own file. Every photo is cropped to 1080×1920 automatically.
+4. **Render**: one button (about 3–5 minutes): voice → video → QC → caption pack.
+5. **Review the video**: play it and look at the QC frame sheet (late or cut-off text?). If something must change, ask for a
+   revision and render again. Looks good → **Approve video**.
+6. **Captions**: every platform has a **Copy** button. When posting, turn on the AI-content label.
 
-Video yang sudah disetujui tidak pernah tertimpa: sebelum render ulang, salinannya disimpan sebagai `out/<slug>-approved-vN.mp4`.
+An approved video is never overwritten: before a re-render, a copy is saved as `out/<slug>-approved-vN.mp4`.
 
-## Di mana file-nya
-Kode dan data dipisah: memperbarui kode tidak pernah menyentuh data.
+Text posts (**X & text posts**) work the same way: AI draft → automatic client-rule check → edit or revise → approve.
+Everything approved is collected under **Ready to post**, where each platform is marked as posted by hand.
 
-| Apa | Lokasi |
+## Where the files are
+Code and content are kept apart: updating the code never touches the content.
+
+| What | Where |
 |---|---|
-| Kode dashboard + mesin video | folder ini (`engine/` = mesin video Remotion) |
-| Semua konten klien (folder kerja) | `~/ClientStudio` (Windows: `C:\Users\<nama>\ClientStudio`) |
-| Brief (naskah) | `ClientStudio/briefs/<slug>.json` |
-| Video, QC, caption | `ClientStudio/out/` |
-| Foto / suara | `ClientStudio/public/images/<slug>/`, `ClientStudio/public/audio/<slug>/` |
-| Status dashboard, rencana, postingan, log | `ClientStudio/data/` |
+| Dashboard code + video engine | this folder (`engine/` = the Remotion video engine) |
+| All client content (work folder) | `~/ClientStudio` (Windows: `C:\Users\<name>\ClientStudio`) |
+| Briefs (scripts) | `ClientStudio/briefs/<slug>.json` |
+| Videos, QC, captions | `ClientStudio/out/` |
+| Photos / voice | `ClientStudio/public/images/<slug>/`, `ClientStudio/public/audio/<slug>/` |
+| Dashboard state, plan, posts, logs | `ClientStudio/data/` |
 
-## AI yang menulis (Claude, Codex atau Gemini)
-Pilih di **Settings → AI agent**. Dashboard memakai akun yang sudah login di komputer ini (tidak ada API key yang disimpan).
-Tombol **Test** mengecek apakah agennya jalan.
+## The AI that writes (Claude, Antigravity, Codex or Gemini)
+Choose it in **Settings → AI agent**. The dashboard uses the account already signed in on this computer (no API key is stored).
+The **Test** button checks that the agent works.
 
-Pengamannya ada di dashboard, bukan di agen: setiap kali menulis, agen bekerja di folder sementara yang berisi aturan,
-template, halaman sumber (sudah diunduh oleh dashboard) dan salinan file yang boleh diubah. Setelah selesai, dashboard hanya
-mengambil file yang diminta, memeriksanya, lalu menyimpannya sendiri. Folder sementara itu dihapus.
-Agen tidak bisa merender, mengunduh, memposting, memasang, atau menghapus apa pun. Itu semua hanya terjadi lewat tombol yang Anda klik.
+- **Claude** (Anthropic): paid Claude plan.
+- **Antigravity** (Google, command `agy`): personal Google account with a free weekly quota. It runs read-only: it sends its
+  text back to the dashboard, which checks and saves it.
+- **Codex** (OpenAI) and **Gemini CLI** (Google): supported, not tested with real accounts yet.
 
-## Belum ada
-- Posting otomatis. Menunggu pilihan layanan (Upload-Post / Blotato / API resmi), dan tiap posting akan selalu minta konfirmasi.
+**Compare mode:** in the New Short / New post dialog, tick two or more agents under **Written by**. Each writes its own draft from
+the same sources at the same time. The drafts appear side by side; **Use this draft** keeps one and deletes the others
+(**Discard all drafts** deletes all). Each agent uses its own quota.
+
+Safety is enforced by the dashboard, not by the agent: every time it writes, the agent works in a temporary folder holding the
+rules, the template, the source pages (already downloaded by the dashboard) and copies of the files it may change. When it is
+done, the dashboard takes only the requested files, checks them, and saves them itself. The temporary folder is then deleted.
+The agent cannot render, download, post, install or delete anything. Those only happen through buttons you click.
+
+## Not built yet
+- Automatic posting. Waiting for the choice of service (Upload-Post / Blotato / official APIs); every post will always ask for confirmation.

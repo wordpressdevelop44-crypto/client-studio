@@ -7,9 +7,10 @@
 **Jeff Goodwin · Dream Sales Jobs** (dreamsalesjobs.com). The client recruits English-speaking salespeople (AU / NZ / UK) for 2 sales roles in **Hoi An, Vietnam**.
 It replaces doing the workflow in AgentOS (AgentOS updates overwrite custom code; this folder is ours).
 
-## Talking to the user
-- Reply in **Bahasa Indonesia**, plain and simple. Explain step by step, test each step.
-- Video content, captions, briefs and the **dashboard UI** (and server messages) are in **English**.
+## Language
+- **Everything in this project is in English**: code, comments, docs (README, this file), instructions, the dashboard UI and
+  server messages, video content, captions, briefs, reports (progress reports go from Agus to Jeff, written in Agus's voice).
+- Only the chat with the user (Agus) is in **Bahasa Indonesia**, plain and simple. Explain step by step, test each step.
 - The user is not a developer: give PowerShell commands, not bash.
 
 ## Hard rules (from the user)
@@ -83,7 +84,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 - The agent **never** renders, downloads, posts, installs or deletes. Those happen only from button clicks.
 
 ### Stages (per slug, `stage_of`)
-`script` (naskah menunggu) → `photos` (foto kurang) → `render` (siap) → `review` (video ada, belum disetujui) → `ready` (siap posting).
+`script` (script awaiting approval) → `photos` (photos missing) → `render` (ready to render) → `review` (video made, not approved yet) → `ready` (ready to post).
 
 ### API (all POST routes require same origin)
 | Route | Does |
@@ -125,7 +126,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 | Pipeline | `engine/scripts/make_video.py <slug> [--check] [--step voice\|render\|qc\|pack] [--force-voice] [--allow-draft]` |
 | Outputs | `WORK/out/<slug>.mp4`, `-qc.jpg`, `-qc.md`, `-posting.md` |
 | Photos | `WORK/public/images/<slug>/bg-N.jpg` (Remotion gets `--public-dir=WORK/public`) |
-| Client notes / video log | Obsidian vault `C:\Users\LENOVO\Obsidian Vault` → `Proyek/Klien - Relokasi Australia.md` |
+| Client notes / video log | Obsidian vault `C:\Users\LENOVO\Obsidian Vault` → `Proyek/Klien - Relokasi Australia.md` (existing note, name kept; rows go under its "Video yang sudah dibuat" table, else a new "## Videos made") |
 | Style guide / templates | `C:\Proyek\agent-os\templates\` (00-style-guide.md: orange #E8663A, navy #16242F, cream #EFE6DA, peach #F4A97F) |
 | Auto-upload research | `C:\Proyek\agent-os\riset-upload-otomatis.md` |
 
@@ -140,7 +141,7 @@ Repo: private GitHub `wordpressdevelop44-crypto/client-studio` (branch `main`). 
 
 ## Run & test
 ```powershell
-python C:\Proyek\client-studio\server.py      # or double-click "Mulai Client Studio.bat"
+python C:\Proyek\client-studio\server.py      # or double-click "Start Client Studio.bat"
 ```
 Preview tool config: `C:\Proyek\agent-os\.claude\launch.json` → `client-studio` (port 3838).
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.

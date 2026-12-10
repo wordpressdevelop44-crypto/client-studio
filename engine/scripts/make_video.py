@@ -343,10 +343,11 @@ def step_pack(brief):
     row = f"| {date.today().isoformat()} | {slug} | {brief['title']} | Orange | Waiting for QC |"
     lines = text.rstrip("\n").split("\n")
     # append after the last row of the table under the videos heading
-    heading = brief.get("vaultHeading", "## Video yang sudah dibuat")
-    start = next((i for i, l in enumerate(lines) if l.strip() == heading), None)
+    # The note may already use its original (Indonesian) heading; reuse it so rows stay in one table.
+    headings = [brief.get("vaultHeading") or "## Videos made", "## Video yang sudah dibuat"]
+    start = next((i for i, l in enumerate(lines) if l.strip() in headings), None)
     if start is None:
-        lines += ["", heading, "| Tanggal | Slug | Topik | Gaya | Status |", "|---|---|---|---|---|", row]
+        lines += ["", headings[0], "| Date | Slug | Topic | Style | Status |", "|---|---|---|---|---|", row]
     else:
         idx = start
         for i in range(start + 1, len(lines)):
