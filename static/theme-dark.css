@@ -4,7 +4,7 @@
   color-scheme: dark;
   --paper: #0E1116; --side-bg: #12161C; --ink: #E6E9EE; --muted: #98A2B3;
   --line: #262D36; --line-2: #1C222A; --cream: #1C222A; --hover: #1A2028;
-  --accent: #EE7448; --accent-soft: #33201A; --orange: #EE7448; --orange-d: #F08A62; --peach: #F4A97F;
+  --accent: #EE7448; --accent-strong: #C94F26; --accent-soft: #33201A; --orange: #EE7448; --orange-d: #F08A62; --peach: #F4A97F;
   --ok: #4CC38A; --ok-bg: #11261B; --warn-bg: #2A1D12; --bad: #F2766A;
   --navy: #0B0F14; --navy-2: #161C24; --navy-3: #222A34;
   --shadow: 0 1px 2px rgba(0, 0, 0, .4);
@@ -24,8 +24,9 @@
 [data-theme="dark"] .brand-name { color: var(--ink); }
 [data-theme="dark"] .btn { background: #1A2028; color: var(--ink); border-color: #303844; }
 [data-theme="dark"] .btn:hover { background: #222934; }
-[data-theme="dark"] .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-[data-theme="dark"] .btn.primary:hover { background: #D9653B; }
+[data-theme="dark"] .btn.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; }
+[data-theme="dark"] .btn.primary:hover { background: #B4441F; border-color: #B4441F; }
+[data-theme="dark"] .btn.bad { background: #C2413A; border-color: #C2413A; color: #fff; }
 [data-theme="dark"] textarea, [data-theme="dark"] input, [data-theme="dark"] select { background: #0F1318; color: var(--ink); border-color: #303844; }
 [data-theme="dark"] th { background: #12171D; }
 [data-theme="dark"] tbody tr:hover td { background: #181E26; }
@@ -84,3 +85,7 @@ html.theme-switching .theme-toggle svg { transition: transform .55s cubic-bezier
 [data-theme="dark"] .agent-pick .pick-one:has(input:checked) { background: rgba(232, 102, 58, .16); }
 [data-theme="dark"] .badge.choose, [data-theme="dark"] .badge.p-choose { background: rgba(232, 102, 58, .18); color: #F4A97F; }
 [data-theme="dark"] .chip.bad { background: rgba(184, 58, 46, .22); color: #F2B5AD; }
+/* content plan calendar */
+:root[data-theme="dark"] .view-switch button.on { background: #2A3441; }
+:root[data-theme="dark"] .cal-it { background: #161B22; }
+:root[data-theme="dark"] .cal-it.ty-x .dot, :root[data-theme="dark"] .cal-key i.ty-x { background: #8FA3B8; }

@@ -31,6 +31,8 @@ let detail = null;
 let detailSig = "";
 let pageSig = "";
 let planFilter = "all";
+let planView = localStorage.getItem("cs-plan-view") === "calendar" ? "calendar" : "list";   // list | calendar
+let calMonth = "";                 // "YYYY-MM" shown in the calendar ("" = this month)
 const keep = {};             // user-typed values survive re-renders
 
 async function api(path, opts = {}) {
@@ -48,6 +50,27 @@ function toast(msg, err = false) {
   clearTimeout(toast.h); clearTimeout(toast.o);
   toast.h = setTimeout(() => { t.classList.replace("show", "hide"); toast.o = setTimeout(() => (t.hidden = true), 240); }, err ? 7000 : 3000);
 }
+/* Our own pop-up instead of the browser's confirm() / alert(). The first paragraph is the title.
+   Resolves true when the person clicks the OK button; Cancel, Esc or a click outside resolve false. */
+function ask(message, { ok = "OK", cancel = "Cancel", danger = false } = {}) {
+  return new Promise((resolve) => {
+    const d = $("#askDlg"), okBtn = $("#askOk"), cancelBtn = $("#askCancel");
+    const [title, ...rest] = String(message).split("\n\n");
+    $("#askTitle").textContent = title;
+    $("#askText").innerHTML = rest.map((x) => `<p>${esc(x).replace(/\n/g, "<br>")}</p>`).join("");
+    okBtn.textContent = ok;
+    okBtn.className = "btn " + (danger ? "bad" : "primary");
+    cancelBtn.textContent = cancel || "";
+    cancelBtn.hidden = !cancel;
+    d.returnValue = "";
+    d.showModal();
+    (danger && cancel ? cancelBtn : okBtn).focus();      // risky actions: Enter does not delete by accident
+    d.addEventListener("close", () => resolve(d.returnValue === "ok"), { once: true });
+  });
+}
+const notice = (message, ok = "OK") => ask(message, { ok, cancel: null });
+$("#askDlg").addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.close(""); });   // click outside = cancel
+
 async function act(fn, okMsg) {
   try { await fn(); if (okMsg) toast(okMsg); await refresh(true); }
   catch (e) { toast(e.message, true); }
@@ -396,11 +419,56 @@ function renderPlan(job) {
         <button class="btn primary" data-pact="add">+ Add topic</button></div></div>
     ${suggestionsBox(job)}
     <section class="card flush">
-      <div class="tabs">${tab("all", "All", plan.items.length)}${Object.entries(STATUS).map(([k, l]) => tab(k, l, counts[k])).join("")}</div>
-      ${items.length ? `<table class="plan"><thead><tr><th>Date</th><th>Topic</th><th>Type</th><th>Platforms</th><th>Status</th><th></th></tr></thead>
+      <div class="tabs">${tab("all", "All", plan.items.length)}${Object.entries(STATUS).map(([k, l]) => tab(k, l, counts[k])).join("")}
+        <div class="view-switch" role="group" aria-label="View">
+          <button class="${planView === "list" ? "on" : ""}" data-pact="view" data-v="list">☰ List</button>
+          <button class="${planView === "calendar" ? "on" : ""}" data-pact="view" data-v="calendar">▦ Calendar</button></div></div>
+      ${planView === "calendar" ? calendarView(items) : items.length ? `<table class="plan"><thead><tr><th>Date</th><th>Topic</th><th>Type</th><th>Platforms</th><th>Status</th><th></th></tr></thead>
         <tbody>${rows}</tbody></table>`
         : `<div class="empty small">${plan.items.length ? "Nothing with this status." : "No topics yet. Click “+ Add topic”, or let ${AGENT} suggest some."}</div>`}
     </section>`;
+}
+
+/* Month calendar (Monday first). Each topic sits on its date; click opens its Short/post, or the edit form. */
+function calendarView(items) {
+  const t = today();
+  const [y, m] = (calMonth || t.slice(0, 7)).split("-").map(Number);
+  const first = new Date(y, m - 1, 1);
+  const start = new Date(first); start.setDate(1 - ((first.getDay() + 6) % 7));    // back to Monday
+  const last = new Date(y, m, 0);
+  const days = Math.ceil(((last - start) / 86400000 + 1) / 7) * 7;
+  const byDate = {};
+  for (const it of items) if (it.date) (byDate[it.date] ||= []).push(it);
+  const monthKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+  const prev = monthKey(new Date(y, m - 2, 1)), next = monthKey(new Date(y, m, 1));
+  const chip = (it) => {
+    const late = it.status !== "posted" && !!it.date && it.date < t;
+    const st = it.link ? it.link.stageLabel : STATUS[it.status] || it.status;
+    return `<button class="cal-it ty-${esc(it.type)} ${it.status === "posted" ? "done" : ""} ${late ? "late" : ""}" data-pact="cal-open" data-id="${esc(it.id)}"
+      title="${esc(`${TYPES[it.type] || it.type} · ${st}${late ? " · overdue" : ""}\n${it.topic}`)}"><span class="dot"></span><span class="tx">${esc(it.topic)}</span></button>`;
+  };
+  let cells = "";
+  for (let i = 0; i < days; i++) {
+    const d = new Date(start); d.setDate(start.getDate() + i);
+    const key = iso(d), list = byDate[key] || [];
+    cells += `<div class="cal-day ${d.getMonth() !== m - 1 ? "out" : ""} ${key === t ? "today" : ""} ${key < t ? "past" : ""}">
+      <div class="cal-n"><span>${d.getDate()}</span><button class="cal-plus" data-pact="cal-add" data-date="${key}" title="Add a topic on ${esc(key)}">+</button></div>
+      ${list.map(chip).join("")}</div>`;
+  }
+  const undated = items.filter((i) => !i.date);
+  const inMonth = items.filter((i) => i.date && i.date.startsWith(`${y}-${pad(m)}`)).length;
+  return `<div class="cal">
+    <div class="cal-head">
+      <button class="btn small ghost" data-pact="cal-move" data-m="${prev}" aria-label="Previous month">‹</button>
+      <b>${first.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}</b>
+      <button class="btn small ghost" data-pact="cal-move" data-m="${next}" aria-label="Next month">›</button>
+      ${calMonth && calMonth !== t.slice(0, 7) ? `<button class="btn small" data-pact="cal-move" data-m="">Today</button>` : ""}
+      <span class="muted small">${inMonth} topic${inMonth === 1 ? "" : "s"} this month</span>
+      <span class="cal-key"><i class="ty-short"></i>Short <i class="ty-x"></i>X post <i class="ty-text"></i>Text post</span>
+    </div>
+    <div class="cal-grid">${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((w) => `<div class="cal-w">${w}</div>`).join("")}${cells}</div>
+    ${undated.length ? `<div class="cal-undated"><b>No date yet</b> <span class="muted small">(${undated.length})</span><div>${undated.map(chip).join("")}</div></div>` : ""}
+  </div>`;
 }
 
 /* ---------------------------------------------------------- other pages */
@@ -473,7 +541,7 @@ async function refresh(force = false) {
   if (route.page === "settings") { if (force && !renderSettings.dirty) { pageSig = "settings"; renderSettings(); } return; }
   if (route.page === "setup") { if (force) loadSetup(); return; }
   const job = route.page === "plan" ? (plan.job || data.job) : data.job;
-  const sig = JSON.stringify([route, planFilter, videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, readyFilter, plan.items, plan.suggestions,
+  const sig = JSON.stringify([route, planFilter, planView, calMonth, videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, readyFilter, plan.items, plan.suggestions,
     job && [job.id, job.running, job.ok, route.page === "plan" ? (job.log || []).length : 0]]);
   if (!force && sig === pageSig) return;
   if (route.page === "plan" && job && job.running && !force && pageSig) {   // only the log moved
@@ -530,7 +598,7 @@ document.addEventListener("input", (e) => {
 document.addEventListener("change", async (e) => {
   const file = e.target.dataset?.upload; if (!file || !e.target.files[0]) return;
   const f = e.target.files[0];
-  if (!confirm(`Save “${f.name}” (${Math.round(f.size / 1024)} KB) as ${file}?`)) { e.target.value = ""; return; }
+  if (!(await ask(`Save “${f.name}” (${Math.round(f.size / 1024)} KB) as ${file}?`, { ok: "Save photo" }))) { e.target.value = ""; return; }
   await act(async () => {
     const res = await fetch(`/api/photo/${encodeURIComponent(current)}?file=${encodeURIComponent(file)}&mode=upload`, { method: "POST", body: f });
     const data = await res.json(); if (!res.ok || !data.ok) throw new Error(data.error || "Failed");
@@ -544,11 +612,11 @@ document.addEventListener("click", async (e) => {
     case "stop": return act(() => post("/api/stop"), "Job stopped");
     case "pick": {
       const name = b.dataset.name;
-      if (!confirm(`Use the ${name} draft? The other drafts are deleted.`)) return;
+      if (!(await ask(`Use the ${name} draft?\n\nThe other drafts are deleted.`, { ok: "Use this draft" }))) return;
       return act(() => post(`/api/pick/${s}`, { agent: b.dataset.agent }), `${name} draft chosen`);
     }
     case "pick-none":
-      if (!confirm("Delete all these drafts? This Short is then removed from the list.")) return;
+      if (!(await ask("Delete all these drafts?\n\nThis Short is then removed from the list.", { ok: "Delete drafts", danger: true }))) return;
       await act(() => post(`/api/pick/${s}`, { discard: true }), "Drafts deleted");
       location.hash = "#/shorts"; return;
     case "revise":
@@ -558,17 +626,17 @@ document.addEventListener("click", async (e) => {
     case "download": {
       const file = b.dataset.file, src = keep["src-" + file];
       if (!src) return toast("Paste an Unsplash image address first.", true);
-      if (!confirm(`Download this photo from Unsplash and save it as ${file}?\n\n${src}\n\nSize about 300–600 KB.`)) return;
+      if (!(await ask(`Download this photo from Unsplash and save it as ${file}?\n\n${src}\n\nSize about 300–600 KB.`, { ok: "Download" }))) return;
       return act(async () => { const r = await post(`/api/photo/${s}?file=${encodeURIComponent(file)}`, { source: src }); delete keep["src-" + file]; toast(`${file} saved (${r.kb} KB)`); });
     }
     case "capture": {
       const file = b.dataset.file, pg = (detail.pages || []).find((x) => x.file === file);
-      if (!pg || !confirm(`Open ${pg.url} in a hidden browser on this computer and save a picture of the section “${pg.section || "top of the page"}” as ${file}?\n\nIt stops above any pay, bonus or commission text. About 5–10 seconds, about 300 KB.`)) return;
+      if (!pg || !(await ask(`Open ${pg.url} in a hidden browser on this computer and save a picture of the section “${pg.section || "top of the page"}” as ${file}?\n\nIt stops above any pay, bonus or commission text. About 5–10 seconds, about 300 KB.`, { ok: "Capture page" }))) return;
       b.disabled = true; b.textContent = "Capturing…";
       return act(async () => { const r = await post(`/api/page/${s}?file=${encodeURIComponent(file)}`); toast(`${file} saved (${r.kb} KB)`); });
     }
     case "render":
-      if (!confirm("Start rendering? It takes about 3–5 minutes and runs on this computer.")) return;
+      if (!(await ask("Start rendering?\n\nIt takes about 3–5 minutes and runs on this computer.", { ok: "Start render" }))) return;
       return act(() => post(`/api/render/${s}`), "Render started");
     case "approve-video": return act(() => post(`/api/approve-video/${s}`), "Video approved");
     case "short-posts":
@@ -645,16 +713,24 @@ document.addEventListener("click", async (e) => {
   const sugg = () => (plan.suggestions.items || [])[+b.dataset.i];
   switch (b.dataset.pact) {
     case "filter": planFilter = b.dataset.f; pageSig = ""; return refresh(false);
+    case "view": planView = b.dataset.v; localStorage.setItem("cs-plan-view", planView); pageSig = ""; return refresh(false);
+    case "cal-move": calMonth = b.dataset.m; pageSig = ""; return refresh(false);
+    case "cal-add": return openPlanDlg({ date: b.dataset.date, platforms: DEFAULT_PLATFORMS.short.filter(pfOn) }, "Add topic");
+    case "cal-open": {
+      const it = item(); if (!it) return;
+      if (it.link) { location.hash = "#/" + it.link.route; return; }
+      return openPlanDlg(it, "Edit topic");
+    }
     case "add": return openPlanDlg();
     case "edit": return openPlanDlg(item(), "Edit topic");
     case "delete": {
       const it = item(); if (!it) return;
-      if (!confirm(`Remove “${it.topic}” from the plan?${it.link ? "\n\nThe Short or post itself is kept." : ""}`)) return;
+      if (!(await ask(`Remove “${it.topic}” from the plan?${it.link ? "\n\nThe Short or post itself is kept." : ""}`, { ok: "Remove", danger: true }))) return;
       return act(() => post(`/api/plan/${encodeURIComponent(it.id)}/delete`), "Removed from the plan");
     }
     case "start": {
       const it = item(); if (!it) return;
-      if (!confirm(`Start “${it.topic}”?\n\n${AGENT} reads the source and drafts the script. Nothing is rendered, downloaded or posted.`)) return;
+      if (!(await ask(`Start “${it.topic}”?\n\n${AGENT} reads the source and drafts the script. Nothing is rendered, downloaded or posted.`, { ok: "Start" }))) return;
       try {
         const r = await post(`/api/plan/${encodeURIComponent(it.id)}/start`);
         toast(`${AGENT} started writing the draft`); location.hash = "#/" + r.route;
@@ -671,7 +747,7 @@ document.addEventListener("click", async (e) => {
     }
     case "accept-all": {
       const list = (plan.suggestions.items || []).slice();
-      if (!list.length || !confirm(`Add all ${list.length} topics to the plan, with their dates?\n\nNothing is written or posted yet: each one still waits for you to click Start.`)) return;
+      if (!list.length || !(await ask(`Add all ${list.length} topics to the plan, with their dates?\n\nNothing is written or posted yet: each one still waits for you to click Start.`, { ok: `Add ${list.length} topics` }))) return;
       return act(async () => {
         for (const s of list) {
           const type = TYPES[s.type] ? s.type : "short";
@@ -811,11 +887,11 @@ document.addEventListener("click", async (e) => {
     case "new": $("#postForm").reset(); fillAgentPick($("#postForm")); return $("#postDlg").showModal();
     case "pick": {
       const name = b.dataset.name;
-      if (!confirm(`Use the ${name} draft? The other drafts are deleted.`)) return;
+      if (!(await ask(`Use the ${name} draft?\n\nThe other drafts are deleted.`, { ok: "Use this draft" }))) return;
       return act(() => post(`/api/pick/${s}`, { agent: b.dataset.agent }), `${name} draft chosen`);
     }
     case "pick-none":
-      if (!confirm("Delete all these drafts? You can then write the post again.")) return;
+      if (!(await ask("Delete all these drafts?\n\nYou can then write the post again.", { ok: "Delete drafts", danger: true }))) return;
       return act(() => post(`/api/pick/${s}`, { discard: true }), "Drafts deleted");
     case "copy": {
       const ta = $(`[data-pkey="${b.dataset.key}"]`); if (!ta) return;
@@ -830,7 +906,7 @@ document.addEventListener("click", async (e) => {
     case "revise": {
       const fb = (keep["pfb:" + slug] || "").trim();
       if (!fb) return toast("Describe what should change first.", true);
-      if (Object.keys(keep).some((k) => k.startsWith(`post:${slug}:`)) && !confirm(`You have unsaved edits. ${AGENT} revises the saved version and your edits are discarded. Continue?`)) return;
+      if (Object.keys(keep).some((k) => k.startsWith(`post:${slug}:`)) && !(await ask(`You have unsaved edits.\n\n${AGENT} revises the saved version and your edits are discarded.`, { ok: "Discard edits and revise", danger: true }))) return;
       return act(async () => { await post(`/api/post/${s}/revise`, { feedback: fb }); delete keep["pfb:" + slug]; clearDrafts(slug); }, `${AGENT} started revising`);
     }
     case "redraft": return act(() => post(`/api/post/${s}/redraft`), `${AGENT} started writing the draft`);
@@ -913,7 +989,7 @@ document.addEventListener("click", async (e) => {
       await navigator.clipboard.writeText(t.text); return copied(b);
     }
     case "mark":
-      if (!confirm(`Mark “${it.title}” as posted on ${PF_NAME[b.dataset.pf]}?\n\nThis only records it here. Nothing is posted by the dashboard.`)) return;
+      if (!(await ask(`Mark “${it.title}” as posted on ${PF_NAME[b.dataset.pf]}?\n\nThis only records it here. Nothing is posted by the dashboard.`, { ok: "Mark as posted" }))) return;
       justMarked = `${b.dataset.id}|${b.dataset.pf}`;
       setTimeout(() => { justMarked = ""; }, 2500);
       return act(() => post("/api/ready/mark", { kind, slug, platform: b.dataset.pf, posted: true }), `Marked as posted on ${PF_NAME[b.dataset.pf]}`);
@@ -1158,12 +1234,12 @@ document.addEventListener("click", async (e) => {
     renderSetup();
   }
   if (a === "install") {
-    if (!confirm("Install the update now?\n\nOnly the program changes. Your content is not touched.")) return;
+    if (!(await ask("Install the update now?\n\nOnly the program changes. Your content is not touched.", { ok: "Install update" }))) return;
     b.disabled = true; b.textContent = "Installing…";
     try {
       const r = await post("/api/update", {});
       const extra = r.packagesChanged || r.pythonChanged ? "\n\nThis update also needs new packages: run the installer again before restarting." : "";
-      alert(`Update installed (version ${r.commit}).\n\nClose the Client Studio window and start it again to use the new version.${extra}`);
+      await notice(`Update installed (version ${r.commit}).\n\nClose the Client Studio window and start it again to use the new version.${extra}`);
       updateInfo = null; setupData = null; loadSetup();
     } catch (err) { toast(err.message, true); b.disabled = false; b.textContent = "Install update"; }
   }

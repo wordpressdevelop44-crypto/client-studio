@@ -58,6 +58,18 @@
   </main>
 
   <!-- new Short -->
+  <!-- our own confirm / notice pop-up (replaces the browser's confirm() and alert()) -->
+  <dialog id="askDlg" class="dlg ask" aria-labelledby="askTitle">
+    <form method="dialog">
+      <h2 id="askTitle"></h2>
+      <div id="askText"></div>
+      <div class="row end">
+        <button class="btn ghost" value="cancel" id="askCancel">Cancel</button>
+        <button class="btn primary" value="ok" id="askOk">OK</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="newDlg" class="dlg">
     <form method="dialog" id="newForm">
       <h2>New Short</h2>

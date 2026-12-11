@@ -115,7 +115,8 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 | What | Where |
 |---|---|
 | Dashboard code | `server.py`, `static/` |
-| Look & themes | Fonts IBM Plex Sans/Mono (`static/plex-*.woff2`, local). Light/dark toggle in the sidebar (`localStorage cs-theme`, default follows the OS). Dark = `static/theme-dark.css` (tokens + hand fixes) + the generated `DARK-AUTO` block at the end of `style.css`. Motions (copy check, rolling counts, X character ring, sliding menu/tab highlight, stage line fill, job progress bar, loading skeleton, dialog/toast entry): `static/motion.js` + `motion.css`, loaded before `app.js`, off under prefers-reduced-motion. After changing colours in `style.css`, rerun `python tools/make_dark.py static/style.css` or add the dark rule to `theme-dark.css`. |
+| Pop-ups | Never the browser's `confirm()` / `alert()`: use `ask(message, {ok, cancel, danger})` (Promise → true on OK; Esc, Cancel or a click outside → false) and `notice(message)` in `app.js`, dialog `#askDlg` in `index.html`. First paragraph (before a blank line) = title. `danger: true` = red button and Cancel gets the focus |
+| Look & themes | Fonts IBM Plex Sans/Mono (`static/plex-*.woff2`, local). Light/dark toggle in the sidebar (`localStorage cs-theme`, default follows the OS). Dark = `static/theme-dark.css` (tokens + hand fixes) + the generated `DARK-AUTO` block at the end of `style.css`. Motions (copy check, rolling counts, X character ring, sliding menu/tab highlight, stage line fill, job progress bar, loading skeleton, dialog/toast entry): `static/motion.js` + `motion.css`, loaded before `app.js`, off under prefers-reduced-motion. Text contrast must pass WCAG AA (4.5:1, large text 3:1) in both themes (checked 2026-12-11): white text on orange uses `--accent-strong` (#C94F26), not `--accent`/`--orange`; only disabled buttons and locked cards may be dimmer. After changing colours in `style.css`, rerun `python tools/make_dark.py static/style.css` or add the dark rule to `theme-dark.css`. |
 | Content plan / suggestions | `data/_plan.json`, `data/_suggestions.json` |
 | Settings | `data/_settings.json` (missing file = defaults in `DEFAULT_SETTINGS`) |
 | Posted record (manual) | `data/_posted.json` (`"<kind>:<slug>": {platform: date}`) |
@@ -168,8 +169,8 @@ Test switches: `CLIENT_STUDIO_PORT` (server port), `CLIENT_STUDIO_TEST=1` (engin
 
 ## Dashboard menu (agreed with the user 2026-12-10)
 Overview · Content plan · Shorts · X & text posts · Ready to post · Settings. (YouTube long-form was dropped by the user on 2026-12-10: not used.)
-Built: Overview, Content plan (list sorted by date, Claude topic suggestions), Shorts, X & text posts, Ready to post (manual posting + "Mark as posted"), Settings. All menus are built.
-Build order agreed: Overview + Content plan → X & text posts → Ready to post → Settings. Calendar view later.
+Built: Overview, Content plan (list sorted by date, or a month calendar — List/Calendar switch remembered in `localStorage cs-plan-view`; Monday first, coloured dot per type, overdue outlined red, posted struck through, "+" on a day adds a topic with that date, clicking a topic opens its Short/post or the edit form, "No date yet" list underneath — Claude topic suggestions), Shorts, X & text posts, Ready to post (manual posting + "Mark as posted"), Settings. All menus are built.
+Build order agreed: Overview + Content plan → X & text posts → Ready to post → Settings. Calendar view built 2026-12-11.
 Client (Jeff) wants everything fully automatic; automation and the posting method are decided later (posting still needs the user's OK).
 UI routes: `#/overview`, `#/plan`, `#/shorts`, `#/shorts/<slug>`, `#/posts`, `#/posts/<slug>`, `#/ready`, `#/settings`, `#/setup` (old `#<slug>` links redirect).
 
