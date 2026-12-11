@@ -292,6 +292,7 @@ function renderDetail(d) {
     <div class="head"><div><div class="eyebrow">Video</div><h1>${esc(d.title)}</h1><div class="slug">${esc(d.slug)}</div></div>
       <span class="badge ${esc(d.stage)}">${esc(d.stageLabel)}</span></div>
     <div class="steps">${steps}</div>
+    ${autoBox(d)}
     ${jobBox(d.job)}
     ${resultCard(d)}
     ${scriptCard(d)}
@@ -300,6 +301,18 @@ function renderDetail(d) {
     ${shortPostsCard(d)}
     ${hist ? `<section class="card"><h2>History</h2><ul class="history">${hist}</ul></section>` : ""}`;
   const log = $("#joblog"); if (log) log.scrollTop = log.scrollHeight;
+}
+
+/* The Short runs by itself after the script is written; this says where it is, or why it stopped. */
+const AUTO_STEP = { checking: "checking the script against the client rules", pictures: "preparing the backgrounds",
+  render: "making the voice, video and quality check" };
+function autoBox(d) {
+  const a = d.state.auto;
+  if (!a) return "";
+  if (a.error) return `<div class="auto-box stop"><b>Automatic run stopped:</b> ${esc(a.error)}<br><span class="small">Fix it below (or ask ${AGENT} for a revision); the run starts again by itself after a revision.</span></div>`;
+  if (AUTO_STEP[a.step]) return `<div class="auto-box run"><span class="spin"></span><b>Running by itself:</b> ${esc(AUTO_STEP[a.step])}. Nothing for you to do.</div>`;
+  if (a.step === "done" && d.stage === "ready") return `<div class="auto-box ok"><b>✓ Made automatically.</b> All checks passed. Watch it once before you post.</div>`;
+  return "";
 }
 
 function renderWaiting(job) {
@@ -312,7 +325,8 @@ function renderWaiting(job) {
 function needsAction() {
   const what = { script: "Approve the script", photos: "Add photos", render: "Start the render", review: "Check the video" };
   const pwhat = { draft: "Approve the post", failed: "Write it again" };
-  return [...videos.filter((v) => what[v.stage]).map((v) => ({ ...v, todo: what[v.stage], href: "#/shorts/" + v.slug })),
+  const running = (v) => v.auto && !v.auto.error && AUTO_STEP[v.auto.step];
+  return [...videos.filter((v) => what[v.stage] && !running(v)).map((v) => ({ ...v, todo: what[v.stage], href: "#/shorts/" + v.slug })),
           ...posts.filter((v) => pwhat[v.stage]).map((v) => ({ ...v, stage: "p-" + v.stage, todo: pwhat[v.stage], href: "#/posts/" + v.slug }))];
 }
 function platformChips(list) {

@@ -19,7 +19,8 @@ WORK = Path(tempfile.mkdtemp(prefix="cs-test-"))
 DATA = WORK / "data"
 ENV = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(PORT),
        "CLIENT_STUDIO_TEST": "1", "PYTHONIOENCODING": "utf-8", "CLIENT_STUDIO_OFFLINE": "1",
-       "CLIENT_STUDIO_FAKE_AGENT": str(Path(__file__).resolve().parent / "fake_agent.py")}
+       "CLIENT_STUDIO_FAKE_AGENT": str(Path(__file__).resolve().parent / "fake_agent.py"),
+       "CLIENT_STUDIO_FAKE_RENDER": str(Path(__file__).resolve().parent / "fake_render.py")}
 OK, FAIL = [], []
 
 
@@ -249,7 +250,7 @@ def agent_tests():
     s, d, _ = call("/api/agents")
     check("agents: all four listed", s == 200 and [a["id"] for a in d["agents"]] == ["claude", "codex", "gemini", "antigravity"], d)
     check("agents: detected with version", all(a["installed"] and "fake" in (a["version"] or "") for a in d["agents"]), d)
-    check("agents: default is Claude", d["use"] == "claude")
+    check("agents: default is Antigravity", d["use"] == "antigravity", d.get("use"))
     check("settings: unknown agent refused", call("/api/settings", {"agent": "skynet"})[0] == 400)
     try:
         for aid, name in (("codex", "Codex"), ("gemini", "Gemini"), ("antigravity", "Antigravity"), ("claude", "Claude")):
@@ -463,6 +464,93 @@ def page_tests():
         shutil.rmtree(WORK / "public" / "images" / slug, ignore_errors=True)
 
 
+def auto_tests():
+    print("\n== H. Automatic run: script -> pictures -> render -> QC -> ready, no clicks")
+    out = WORK / "out"
+    def run(slug, notes=""):
+        wait_job(120)
+        s, d, _ = call("/api/draft", {"topic": f"ZZ auto {slug}", "slug": slug, "notes": notes})
+        if s != 200:
+            return None, d
+        end = time.time() + 120
+        while time.time() < end:
+            dt = call(f"/api/video/{slug}")[1]
+            a = (dt.get("state") or {}).get("auto") or {}
+            job = call("/api/videos")[1].get("job") or {}
+            if a.get("error") or a.get("step") == "done" or (job.get("slug") == slug and job.get("kind") == "render"
+                                                              and not job.get("running")):
+                time.sleep(0.6)
+                return call(f"/api/video/{slug}")[1], None
+            time.sleep(0.3)
+        return call(f"/api/video/{slug}")[1], "timeout"
+    dt, err = run("zz-auto-short")
+    st = (dt or {}).get("state") or {}
+    check("auto: script with problems stops before render", (st.get("auto") or {}).get("error") and not st.get("scriptApproved")
+          and (dt or {}).get("stage") == "script", err or st.get("auto"))
+    dt, err = run("zz-auto-ok", "[full]")
+    st = (dt or {}).get("state") or {}
+    hist = [h["text"] for h in st.get("history", [])]
+    check("auto: script approved without a click", st.get("scriptApproved") and any("Script approved automatically" in h for h in hist), err or hist)
+    check("auto: photo scenes got the design background", dt and dt.get("brief") and all("photo" not in s["bg"] for s in dt["brief"]["scenes"]),
+          dt and dt.get("brief") and [s["bg"] for s in dt["brief"]["scenes"]])
+    check("auto: video made and approved -> ready to post", dt and dt.get("stage") == "ready" and st.get("videoApproved")
+          and (st.get("auto") or {}).get("step") == "done", err or (dt or {}).get("stage"))
+    dt, err = run("zz-auto-qcfail", "[full] QCFAIL")
+    st = (dt or {}).get("state") or {}
+    check("auto: failed QC is NOT approved, waits for a person", dt and dt.get("stage") == "review" and not st.get("videoApproved"),
+          err or (dt or {}).get("stage"))
+    wait_job(60)
+    for sl in ("zz-auto-short", "zz-auto-ok", "zz-auto-qcfail"):
+        for f in (WORK / "briefs" / f"{sl}.json", DATA / f"{sl}.json", DATA / f"{sl}.photos.json", out / f"{sl}.mp4"):
+            f.unlink(missing_ok=True)
+
+
+def pay_word_tests():
+    print("\n== I. Pay words are blocked outright (no person reads the script before the video is made)")
+    import re as _re
+    src_server = (STUDIO / "server.py").read_text(encoding="utf-8")
+    src_engine = (STUDIO / "engine" / "scripts" / "make_video.py").read_text(encoding="utf-8")
+    pat = lambda s: _re.search(r'EARN_BLOCK_RE = re\.compile\((.*?), re\.I\)', s, _re.S).group(1)
+    check("pay words: server and engine use the same list", pat(src_server) == pat(src_engine))
+    rx = _re.compile("".join(eval(x) for x in _re.findall(r'r"[^"]*"', pat(src_server))), _re.I)   # the raw-string pieces
+    for w in ("Ask about the commission", "a bonus each month", "USD 1,000 advance", "salary details", "your earnings",
+              "income from day one", "uncapped", "on-target"):
+        check(f"pay words: blocked: {w}", rx.search(w))
+    for w in ("Two sales roles in Hoi An", "Applying is free", "airport pickup and housing"):
+        check(f"pay words: allowed: {w}", not rx.search(w))
+    slug = "zz-pay-check"
+    b = json.loads((WORK / "briefs" / "fixture-draft-video.json").read_text(encoding="utf-8-sig"))
+    b["slug"] = slug
+    b["scenes"][-1]["voiceover"] += " Ask how the commission works."
+    (WORK / "briefs" / f"{slug}.json").write_text(json.dumps(b), encoding="utf-8")
+    run = lambda: subprocess.run([sys.executable, str(STUDIO / "engine" / "scripts" / "make_video.py"), slug, "--check"],
+                                 capture_output=True, text=True, encoding="utf-8",
+                                 env={**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_TEST": "1"}).stdout
+    out = run()
+    check("brief check: commission in the voiceover is a PROBLEM", "PROBLEM" in out and "commission" in out, out[-400:])
+    b["scenes"][-1]["voiceover"] = b["scenes"][-1]["voiceover"].replace(" Ask how the commission works.", " Zzforbidden here.")
+    (WORK / "briefs" / f"{slug}.json").write_text(json.dumps(b), encoding="utf-8")
+    call("/api/settings", {"blockedWords": ["zzforbidden"]})
+    out = run()
+    check("brief check: word blocked in Settings is a PROBLEM", "PROBLEM" in out and "zzforbidden" in out.lower(), out[-400:])
+    call("/api/settings", {"blockedWords": []})
+    (WORK / "briefs" / f"{slug}.json").unlink(missing_ok=True)
+    # automatic run stops before render
+    wait_job(120)
+    s, d, _ = call("/api/draft", {"topic": "ZZ pay", "slug": "zz-auto-pay", "notes": "[full] [pay]"})
+    end, st = time.time() + 120, {}
+    while time.time() < end:
+        st = call("/api/video/zz-auto-pay")[1].get("state") or {}
+        if (st.get("auto") or {}).get("error"):
+            break
+        time.sleep(0.3)
+    check("auto: script about commission stops, no video", "commission" in ((st.get("auto") or {}).get("error") or "")
+          and not st.get("scriptApproved") and not (WORK / "out" / "zz-auto-pay.mp4").exists(), st.get("auto"))
+    wait_job(60)
+    for f in (WORK / "briefs" / "zz-auto-pay.json", DATA / "zz-auto-pay.json", DATA / "zz-auto-pay.photos.json"):
+        f.unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
     proc = start_server()
     try:
@@ -470,6 +558,8 @@ if __name__ == "__main__":
         agent_tests()
         setup_tests()
         page_tests()
+        auto_tests()
+        pay_word_tests()
     finally:
         proc.terminate()
         try:

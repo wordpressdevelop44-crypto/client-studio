@@ -28,6 +28,42 @@ PUBLIC = WORK / "public"
 TESTING = os.environ.get("CLIENT_STUDIO_TEST") == "1"
 FPS, TRANSITION, BUFFER, LAST_HOLD = 30, 16, 22, 18
 SCENE_TYPES = {"title", "steps", "chips", "checklist"}
+
+# Client rule: never talk about pay. Any of these words anywhere in the brief (script, on-screen text, captions, facts)
+# stops the run, figure or not, because no person reads the script before the video is made.
+# Keep in step with EARN_BLOCK_RE in server.py (tests compare the two).
+EARN_BLOCK_RE = re.compile(r"\bOTE\b|on[- ]target|commission|\bbonus(?:es)?\b|\badvance[sd]?\b|\bincentives?\b|\buncapped\b"
+                           r"|\bsalar(?:y|ies)\b|\bearnings?\b|\bincome\b|\b(?:36|42)\s?k\b|(?:USD|US\$|\$)\s?1,?000\b", re.I)
+SKIP_KEYS = {"url", "slug", "vaultNote", "page", "photo", "audioFile"}
+
+
+def texts_of(obj, key=""):
+    """Every piece of text in the brief that a viewer could see or hear (not links or file names)."""
+    if key in SKIP_KEYS:
+        return
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            yield from texts_of(v, k)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from texts_of(v, key)
+
+
+def blocked_words(brief):
+    """Pay words from the client rule plus the extra blocked words the person set in Settings."""
+    extra = []
+    try:
+        extra = [w for w in json.loads((WORK / "data" / "_settings.json").read_text(encoding="utf-8-sig")).get("blockedWords", [])
+                 if str(w).strip()]
+    except (OSError, ValueError, AttributeError):
+        pass
+    hits = set()
+    for text in texts_of(brief):
+        hits |= {m.group(0) for m in EARN_BLOCK_RE.finditer(text)}
+        hits |= {w for w in extra if re.search(r"\b" + re.escape(str(w)) + r"\b", text, re.I)}
+    return sorted({h.lower(): h for h in hits}.values(), key=str.lower)    # one entry per word, any case
 DEFAULT_VOICE, DEFAULT_RATE = "en-US-AndrewMultilingualNeural", "+0%"  # 1.1x was tried 2026-12-11; user kept normal
 
 
@@ -98,6 +134,9 @@ def validate(brief):
         problems.append("scene 1 (the hook) cannot be a website scene: use a photo")
     if words and not 45 <= words <= 110:
         problems.append(f"voiceover is {words} words; aim for ~60-85 (25-35 s)")
+    for w in blocked_words(brief):
+        problems.append(f"mentions “{w}”: never talk about pay (commission, bonus, advance, salary, earnings, income, OTE) "
+                        "or use a word blocked in Settings. Rewrite that part without it")
     return problems, words
 
 

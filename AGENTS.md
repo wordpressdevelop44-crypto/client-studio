@@ -22,7 +22,9 @@ It replaces doing the workflow in AgentOS (AgentOS updates overwrite custom code
 
 ## Content rules (client)
 - Facts only from the source (mainly dreamsalesjobs.com `recruitment-facts` and `blog/`), with their confirmation dates. Every on-screen fact has a source line.
-- **Never** use earnings figures: OTE (USD 36k / 42k), commission, bonuses, the USD 1,000 advance. No income promises.
+- **Never** talk about pay: OTE (USD 36k / 42k), commission, bonuses, the USD 1,000 advance, salary, earnings, income. No income promises.
+  Since the run is automatic, these words are blocked outright (figure or not) by `EARN_BLOCK_RE` in server.py (posts, topic
+  suggestions, page captures) and the same regex in make_video.py `validate()` (whole brief + Settings blocked words); tests keep the two equal.
 - No invented stats, quotes, testimonials or stories. Prices: "about / advertised / listed".
 - Instagram max 5 hashtags. X: 3 posts ≤ 280 chars (X weighting: arrows/bullets count 2 → use "-"), link only in the first reply.
 - Turn on the AI/synthetic-content label on every platform when posting.
@@ -77,11 +79,20 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   "Use this draft" → `POST /api/pick/<slug> {agent}` copies those files into place and deletes the candidates
   (`{discard: true}` deletes all). A Short waiting to be chosen is listed with `choose: true` / "Choose a draft"; posts get stage
   `choose`. One ticked agent = a normal run by that agent. Revisions still use the agent chosen in Settings.
-  Output → readable lines by `agents.Parser`. Settings `agent` (default claude); `GET /api/agents` detects installs (`--version`),
+  Output → readable lines by `agents.Parser`. Settings `agent` (default antigravity: user decision 2026-12-11, the dashboard workflow uses Antigravity; Claude is only for development and chat with Agus); `GET /api/agents` detects installs (`--version`),
   `POST /api/agents/test` runs a tiny job (writes `data/_agent-test.json`). Gemini CLI: free/Google One users were moved to
   Antigravity CLI (June 2026). Codex/Gemini event field names are from docs, not yet tried with the real CLIs.
 - Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).
-- The agent **never** renders, downloads, posts, installs or deletes. Those happen only from button clicks.
+- The agent **never** renders, downloads, posts, installs or deletes. Those are done by the server (automatic run) or from button clicks.
+- **Automatic run (always on, user decision 2026-12-11: no human step until the video is made)**: after a script is written
+  (draft, revision, or a compare draft picked) `auto_short()` → `make_video.py --check` (any PROBLEM other than photos/captures
+  stops the run: `state.auto.error`) → script approved → `auto_pictures()` (captures website scenes; scenes still without a
+  picture get `{"color": "navy"}` = the moving design background `DesignBg` in OrangeShort.tsx, nothing downloaded) →
+  `render(auto=True)` → if render + all QC checks pass, `videoApproved` (stage *ready*); a QC failure stays in *review* for a person.
+  Post drafts with 0 rule problems are approved automatically (`auto_approve_post`). Posting itself stays manual. The approve
+  buttons remain as the fallback when a run stops. `state.auto = {step: checking|pictures|render|done|stopped, error}` shows on the
+  Short page (`autoBox` in app.js). Tests use `tests/fake_render.py` (`CLIENT_STUDIO_FAKE_RENDER`). State writes from threads
+  go through `STATE_LOCK`; `read_json`/`write_json` retry on Windows sharing errors.
 
 ### Stages (per slug, `stage_of`)
 `script` (script awaiting approval) → `photos` (photos missing) → `render` (ready to render) → `review` (video made, not approved yet) → `ready` (ready to post).
@@ -150,7 +161,7 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 179 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 199 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_update.py      # update mechanism on throw-away git repos
 python tests\render_smoke.py     # full voice -> render -> QC -> pack of a sample Short (~4 min, needs internet for the voice)
 ```

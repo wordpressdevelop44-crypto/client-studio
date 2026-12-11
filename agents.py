@@ -37,7 +37,7 @@ IMPORTANT for this run: you are in read-only mode. Do not create or edit files a
 Instead, put every file you were asked to write into your structured answer: "files" is a list of
 {"path": "<the path exactly as named above, e.g. briefs/<slug>.json>", "content": "<the complete file content as text>"},
 and "summary" is your short summary. The dashboard checks the files and saves them."""
-DEFAULT_AGENT = "claude"
+DEFAULT_AGENT = "antigravity"     # user decision 2026-12-11: the dashboard uses Antigravity; Claude is for development only
 
 
 # ------------------------------------------------------------- finding ----

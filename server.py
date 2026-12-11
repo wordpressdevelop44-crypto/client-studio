@@ -37,16 +37,26 @@ ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "CLIENT_STU
 
 # ---------------------------------------------------------------- state ----
 def read_json(path, default=None):
-    try:
-        return json.loads(Path(path).read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return default
+    for i in range(20):    # Windows: a file being replaced by another thread can refuse a read for a moment
+        try:
+            return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        except PermissionError:
+            time.sleep(0.02 * (i + 1))
+        except (OSError, ValueError):
+            return default
+    return default
 
 
 def write_json(path, data):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(str(path) + ".tmp")
+    tmp = Path(f"{path}.{os.getpid()}-{threading.get_ident()}.tmp")    # own temp file per thread
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    for i in range(20):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:          # Windows: the target is being read right now
+            time.sleep(0.02 * (i + 1))
     os.replace(tmp, path)
 
 
@@ -68,10 +78,14 @@ def save_state(slug, st):
     write_json(state_path(slug), st)
 
 
+STATE_LOCK = threading.RLock()     # read-modify-write of a Short's state from job / automatic-run threads
+
+
 def log_event(slug, text):
-    st = get_state(slug)
-    st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": text})
-    save_state(slug, st)
+    with STATE_LOCK:
+        st = get_state(slug)
+        st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": text})
+        save_state(slug, st)
 
 
 def photo_names(brief):
@@ -128,7 +142,7 @@ def summary(slug):
         mtime = (cand_dir(slug) / "_compare.json").stat().st_mtime
     return {"slug": slug, "title": brief.get("title") or (st.get("request") or {}).get("topic") or slug, "stage": stage,
             "stageLabel": "Choose a draft" if choose else STAGE_LABEL[stage], "missingPhotos": missing,
-            "choose": choose, "updated": mtime, "job": job_info(slug)}
+            "choose": choose, "updated": mtime, "job": job_info(slug), "auto": st.get("auto")}
 
 
 def list_slugs():
@@ -491,6 +505,8 @@ def check_suggestions(obj, week=None):
             url = ""
         item = {"topic": str(it["topic"]).strip()[:200], "type": it["type"], "url": url[:300],
                 "why": str(it.get("why") or "").strip()[:400]}
+        if EARN_BLOCK_RE.search(item["topic"] + " " + item["why"]):    # pay topics are never made
+            continue
         if week:
             if str(it.get("date") or "") not in days:
                 continue
@@ -604,12 +620,15 @@ def after_agent(slug, name=None):
     def done(ok):
         who = name or agent_name()
         search = read_json(DATA / f"{slug}.photos.json", None)
-        st = get_state(slug)
-        if isinstance(search, dict):
-            st["photoSearch"] = {k: str(v) for k, v in search.items()}
-        st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
-                                             "text": f"{who} finished the script" if ok else f"{who} failed or was stopped"})
-        save_state(slug, st)
+        with STATE_LOCK:
+            st = get_state(slug)
+            if isinstance(search, dict):
+                st["photoSearch"] = {k: str(v) for k, v in search.items()}
+            st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
+                                                 "text": f"{who} finished the script" if ok else f"{who} failed or was stopped"})
+            save_state(slug, st)
+        if ok:
+            auto_short(slug)
     return done
 
 
@@ -710,7 +729,7 @@ def capture_page(slug, name):
 
 
 # ---------------------------------------------------------------- render ----
-def render(slug):
+def render(slug, auto=False):
     brief_path = BRIEFS / f"{slug}.json"
     brief = read_json(brief_path)
     st = get_state(slug)
@@ -735,9 +754,115 @@ def render(slug):
         write_json(brief_path, brief)
     st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Render started"})
     save_state(slug, st)
-    cmd = [sys.executable, str(ENGINE / "scripts" / "make_video.py"), slug]
-    return start_job(slug, "render", "Render video", cmd, str(ENGINE),
-                     on_done=lambda ok: log_event(slug, "Render finished" if ok else "Render failed or was stopped"))
+    fake = os.environ.get("CLIENT_STUDIO_FAKE_RENDER")      # tests only: no voice / Remotion
+    cmd = [sys.executable, fake or str(ENGINE / "scripts" / "make_video.py"), slug]
+    def done(ok):
+        if not ok:
+            log_event(slug, "Render failed, stopped or QC found problems: check the video and its QC report")
+            return
+        if not auto:
+            log_event(slug, "Render finished")
+            return
+        with STATE_LOCK:
+            st = get_state(slug)
+            st["videoApproved"] = True
+            st["auto"] = {"step": "done", "error": None}
+            st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
+                                                 "text": "Video approved automatically (render and all QC checks passed)"})
+            save_state(slug, st)
+    return start_job(slug, "render", "Making the video automatically" if auto else "Render video", cmd, str(ENGINE),
+                     on_done=done)
+
+
+# ------------------------------------------------------------ automatic run ----
+# Everything after the AI writes a script runs by itself: rule check -> script approved -> pictures (scenes without a
+# photo get the moving design background, website scenes are captured) -> voice, render, QC -> video approved.
+# Any failed check stops the run and leaves the Short for a person (st["auto"]["error"] says why). Posting stays manual.
+def wait_free(limit=3600):
+    t0 = time.time()
+    while busy():
+        if time.time() - t0 > limit:
+            return False
+        time.sleep(0.5)
+    return True
+
+
+def auto_set(slug, step, error=None, note=None):
+    with STATE_LOCK:
+        st = get_state(slug)
+        st["auto"] = {"step": step, "error": error}
+        if note or error:
+            st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
+                                                 "text": note or f"Automatic run stopped: {error}"})
+        save_state(slug, st)
+
+
+def brief_problems(slug):
+    check = subprocess.run([sys.executable, str(ENGINE / "scripts" / "make_video.py"), slug, "--check"],
+                           cwd=str(ENGINE), env=ENV, capture_output=True, text=True, encoding="utf-8")
+    return [l.strip() for l in check.stdout.splitlines() if "PROBLEM" in l and "photo" not in l.lower()
+            and "capture not found" not in l]
+
+
+def auto_pictures(slug):
+    """Capture website scenes; any scene still without its picture gets the moving design background."""
+    brief = read_json(BRIEFS / f"{slug}.json")
+    for pg in page_scenes(brief):
+        if not (IMAGES / slug / pg["file"]).exists():
+            try:
+                capture_page(slug, pg["file"])
+            except ValueError as e:
+                log_event(slug, f"Website capture {pg['file']} skipped ({e}); a design background is used instead")
+    changed = 0
+    for sc in brief.get("scenes", []):
+        bg = sc.get("bg") or {}
+        name = bg.get("photo") or bg.get("page")
+        if name and not (IMAGES / slug / str(name)).exists():
+            sc["bg"] = {"color": "navy"}
+            changed += 1
+    if changed:
+        write_json(BRIEFS / f"{slug}.json", brief)
+        log_event(slug, f"{changed} scene(s) without a photo use the moving design background")
+
+
+def run_auto_short(slug):
+    try:
+        if not wait_free():
+            return auto_set(slug, "stopped", "another job took too long")
+        auto_set(slug, "checking")
+        problems = brief_problems(slug)
+        if problems:
+            return auto_set(slug, "stopped", "the script has problems: " + "; ".join(problems)[:600])
+        with STATE_LOCK:
+            st = get_state(slug)
+            st["scriptApproved"] = True
+            save_state(slug, st)
+        auto_set(slug, "pictures", note="Script approved automatically (all rule checks passed)")
+        auto_pictures(slug)
+        if not wait_free():
+            return auto_set(slug, "stopped", "another job took too long")
+        auto_set(slug, "render")
+        ok, msg = render(slug, auto=True)
+        if not ok:
+            auto_set(slug, "stopped", msg)
+    except Exception as e:  # noqa: BLE001
+        auto_set(slug, "stopped", str(e)[:300])
+
+
+def auto_short(slug):
+    threading.Thread(target=run_auto_short, args=(slug,), daemon=True).start()
+
+
+def auto_approve_post(slug):
+    meta = post_meta(slug)
+    content = read_json(post_content_path(slug), None)
+    if not meta or content is None:
+        return
+    problems, _, _ = check_post(meta["type"], content)
+    if problems:
+        post_log(slug, "Not approved automatically: " + "; ".join(problems)[:500])
+    else:
+        post_set_status(slug, "approved", "Post approved automatically (all client-rule checks passed)")
 
 
 # ---------------------------------------------------------------- draft ----
@@ -939,7 +1064,7 @@ DEFAULT_SETTINGS = {
     },
     "sources": ["https://dreamsalesjobs.com/recruitment-facts", "https://dreamsalesjobs.com/blog/"],
     "blockedWords": [],
-    "agent": agents.DEFAULT_AGENT,        # which AI agent CLI writes: claude | codex | gemini
+    "agent": agents.DEFAULT_AGENT,        # which AI agent CLI writes: antigravity (default) | claude | codex | gemini
     "platforms": {k: {"on": True, "account": ""} for k in ("youtube", "tiktok", "instagram", "facebook", "x", "linkedin")},
 }
 
@@ -1040,7 +1165,9 @@ POST_STAGE = {"writing": "Being written", "choose": "Choose a draft", "draft": "
               "failed": "Draft failed"}
 X_LIMIT, LINKEDIN_LIMIT, FACEBOOK_LIMIT = 280, 3000, 5000
 URL_RE = re.compile(r"https?://\S+|\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|co|au|uk|nz|vn|gov)(?:/\S*)?", re.I)
-EARN_BLOCK_RE = re.compile(r"\bOTE\b|commission|\bbonus(?:es)?\b|\badvance\b|\b(?:36|42)\s?k\b|(?:USD|US\$|\$)\s?1,?000\b", re.I)
+# Never talk about pay: any of these words blocks a post / a Short (figure or not). Same list as make_video.py.
+EARN_BLOCK_RE = re.compile(r"\bOTE\b|on[- ]target|commission|\bbonus(?:es)?\b|\badvance[sd]?\b|\bincentives?\b|\buncapped\b"
+                           r"|\bsalar(?:y|ies)\b|\bearnings?\b|\bincome\b|\b(?:36|42)\s?k\b|(?:USD|US\$|\$)\s?1,?000\b", re.I)
 EARN_WARN_RE = re.compile(r"\bsalar(?:y|ies)\b|\bearn(?:s|ing|ings)?\b|\bincome\b|\bper (?:month|year)\b.*\b(?:USD|AUD|GBP|NZD|\$)", re.I)
 MONEY_RE = re.compile(r"(?:\$|USD|AUD|GBP|NZD|VND|£|€)\s?\d|\d[\d,.]*\s?(?:USD|AUD|GBP|NZD|VND|dong)\b", re.I)
 HEDGE_RE = re.compile(r"\b(?:about|around|roughly|approx\w*|advertised|listed|from|up to)\b", re.I)
@@ -1095,7 +1222,7 @@ def check_post(kind, content):
         for w in blocked_word_hits(t):
             problems.append(f"{label} uses “{w}”, which is blocked in Settings.")
         for m in EARN_BLOCK_RE.finditer(t):
-            problems.append(f"{label} mentions “{m.group(0)}”. No earnings, commission, bonus or advance figures.")
+            problems.append(f"{label} mentions “{m.group(0)}”. Never talk about pay (commission, bonus, advance, salary, earnings, income).")
         for m in EARN_WARN_RE.finditer(t):
             warnings.append(f"{label} mentions “{m.group(0)}”. Make sure there is no income promise.")
         for line in t.splitlines():
@@ -1320,6 +1447,8 @@ def after_post(slug):
         meta.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
                                                "text": f"{agent_name()} finished the draft" if ok else f"{agent_name()} failed or was stopped"})
         write_json(post_meta_path(slug), meta)
+        if ok:
+            auto_approve_post(slug)
     return done
 
 
@@ -1674,13 +1803,17 @@ class Handler(BaseHTTPRequestHandler):
                     meta["status"] = "draft"
                     write_json(post_meta_path(slug), meta)
                 post_log(slug, note or "All compared drafts were discarded")
+                if note:
+                    auto_approve_post(slug)
             elif note:
                 search = read_json(DATA / f"{slug}.photos.json", None)
-                st = get_state(slug)
-                if isinstance(search, dict):
-                    st["photoSearch"] = {k: str(v) for k, v in search.items()}
-                st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": note})
-                save_state(slug, st)
+                with STATE_LOCK:
+                    st = get_state(slug)
+                    if isinstance(search, dict):
+                        st["photoSearch"] = {k: str(v) for k, v in search.items()}
+                    st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": note})
+                    save_state(slug, st)
+                auto_short(slug)
             return self.send_json({"ok": True})
         if parts == ["api", "draft"]:
             b = self.json_body()

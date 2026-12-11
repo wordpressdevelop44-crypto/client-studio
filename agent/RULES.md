@@ -29,7 +29,9 @@ Brief format: `README.md` next to the template the request names (scene types, f
      money amounts (the capture stops above such text and is refused if too little is left). Best for scenes that say
      "here's what the page says". The picture is captured later, when the person clicks; never fetch it yourself.
    - Run the check command from the request and fix every PROBLEM except missing photos and missing website captures.
-3. The person approves the script, chooses photos and starts the render in the dashboard. Not your job.
+3. After you finish, the dashboard checks the script and makes the video by itself, with no person in between: scenes
+   without a photo get a moving design background, so every scene must read well on a navy or cream card. Your check
+   command must therefore pass with no PROBLEM (other than missing photos/captures), or the video is not made. Rendering is not your job.
 
 ## Hooks (Shorts and posts)
 The first line decides if people keep watching or reading.
@@ -46,7 +48,9 @@ The first line decides if people keep watching or reading.
 
 ## Content rules (always)
 - Facts only from the source, with dates. Every on-screen fact has a source line.
-- Never use earnings figures: OTE (USD 36k / 42k), commission, bonuses, the USD 1,000 advance. No income promises.
+- Never talk about pay at all: no OTE (USD 36k / 42k), commission, bonuses, the USD 1,000 advance, salary, earnings, income,
+  incentives, "uncapped" or "on-target", with or without figures. These words anywhere in the brief or post stop the automatic
+  run (the check command reports them). No income promises. Also avoid "advance" in other senses (say "beforehand").
 - Never invent stats, quotes, testimonials or stories.
 - Prices: "about / advertised / listed", and say they vary.
 

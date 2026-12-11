@@ -67,7 +67,14 @@ if "[silent]" not in prompt:
         if rel.startswith("briefs/"):
             slug = Path(rel).stem
             b = json.loads((job / "reference" / "brief-template.json").read_text(encoding="utf-8"))
-            b.update({"slug": slug, "status": "approved", "title": "Fake agent brief"})   # status must be reset to draft
+            b.update({"slug": slug, "status": "approved",                                 # status must be reset to draft
+                      "title": "Fake agent brief" + (" QCFAIL" if "QCFAIL" in prompt else "")})
+            if "[pay]" in prompt:       # a script that talks about pay must stop the automatic run
+                b["scenes"][-1]["voiceover"] += " Ask how the commission works."
+            if "[full]" in prompt:      # long enough to pass the length check (automatic-run tests)
+                for i, sc in enumerate(b["scenes"]):
+                    sc["voiceover"] = (sc["voiceover"].rstrip(".") + ". " +
+                                       "Every fact here comes from the recruitment facts page on the official website today.")
             write(rel, b)
         elif rel.endswith(".photos.json"):
             write(rel, {"bg-1.jpg": "hoi an lantern night", "bg-2.jpg": "beach", "../evil.jpg": "x"})

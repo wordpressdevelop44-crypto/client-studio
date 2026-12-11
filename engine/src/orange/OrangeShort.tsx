@@ -130,12 +130,56 @@ const PageScroll: React.FC<{ bg: Extract<Bg, { page: string }>; slug: string }> 
   );
 };
 
-const Background: React.FC<{ bg: Bg; slug: string; punchIn: boolean }> = ({ bg, slug, punchIn }) => {
+/* Scenes without a photo: a moving design background in the house colours (made here, nothing downloaded).
+   Two soft glows drift slowly and a faint diagonal line pattern slides, so the picture is never static. */
+const hashSeed = (s: string) => {
+  let h = 7;
+  for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) % 9973;
+  return h;
+};
+
+const DesignBg: React.FC<{ color: "navy" | "cream"; seed: string; punchIn: boolean }> = ({ color, seed, punchIn }) => {
+  const frame = useCurrentFrame();
+  const light = color === "cream";
+  const s = hashSeed(seed);
+  const a = (s % 360) * (Math.PI / 180);
+  const t = frame / 90; // one slow cycle every ~19 s
+  const g1 = { x: 30 + 22 * Math.cos(a + t * 0.9), y: 28 + 14 * Math.sin(a + t * 0.7) };
+  const g2 = { x: 72 + 20 * Math.cos(a * 1.7 - t * 0.8), y: 74 + 12 * Math.sin(a * 1.3 - t * 0.6) };
+  const shift = (frame * 0.6 + (s % 40)) % 48;
+  const punch = punchIn ? interpolate(frame, [0, ORANGE_TRANSITION], [1.08, 1], { extrapolateRight: "clamp" }) : 1;
+  return (
+    <AbsoluteFill style={{ backgroundColor: light ? ORANGE.cream : ORANGE.navy, overflow: "hidden" }}>
+      <AbsoluteFill
+        style={{
+          scale: `${punch}`,
+          background: [
+            `radial-gradient(circle at ${g1.x}% ${g1.y}%, ${light ? "rgba(232,102,58,0.20)" : "rgba(232,102,58,0.34)"} 0%, rgba(232,102,58,0) 42%)`,
+            `radial-gradient(circle at ${g2.x}% ${g2.y}%, ${light ? "rgba(244,169,127,0.34)" : "rgba(244,169,127,0.20)"} 0%, rgba(244,169,127,0) 38%)`,
+          ].join(", "),
+        }}
+      />
+      <AbsoluteFill
+        style={{
+          backgroundImage: `repeating-linear-gradient(135deg, ${light ? "rgba(27,38,48,0.05)" : "rgba(255,255,255,0.045)"} 0 2px, transparent 2px 48px)`,
+          backgroundPosition: `${shift}px 0px`,
+        }}
+      />
+      <AbsoluteFill
+        style={{
+          background: light
+            ? "linear-gradient(180deg, rgba(239,230,218,0) 55%, rgba(239,230,218,0.6) 100%)"
+            : "linear-gradient(180deg, rgba(10,18,24,0.10) 0%, rgba(10,18,24,0) 40%, rgba(10,18,24,0.55) 100%)",
+        }}
+      />
+    </AbsoluteFill>
+  );
+};
+
+const Background: React.FC<{ bg: Bg; slug: string; punchIn: boolean; seed: string }> = ({ bg, slug, punchIn, seed }) => {
   const frame = useCurrentFrame();
   const { durationInFrames } = useVideoConfig();
-  if ("color" in bg) {
-    return <AbsoluteFill style={{ backgroundColor: bg.color === "cream" ? ORANGE.cream : ORANGE.navy }} />;
-  }
+  if ("color" in bg) return <DesignBg color={bg.color === "cream" ? "cream" : "navy"} seed={seed} punchIn={punchIn} />;
   if ("page" in bg) return <PageScroll bg={bg} slug={slug} />;
   const t = frame / durationInFrames;
   // Hook only: quick punch-in as the photo arrives (1.08 -> 1), on top of the slow Ken Burns zoom.
@@ -582,7 +626,7 @@ const Scene: React.FC<{ scene: ResolvedScene; slug: string; sourceLine: string; 
 
   return (
     <AbsoluteFill>
-      <Background bg={scene.bg} slug={slug} punchIn={hook} />
+      <Background bg={scene.bg} slug={slug} punchIn={hook} seed={`${slug}:${scene.pill}`} />
       <Pill>{scene.pill}</Pill>
       {body}
       <Audio src={staticFile(scene.audioFile)} />
