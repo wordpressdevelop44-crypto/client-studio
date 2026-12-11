@@ -44,14 +44,14 @@ Code and content are kept apart: updating the code never touches the content.
 | Photos / voice | `ClientStudio/public/images/<slug>/`, `ClientStudio/public/audio/<slug>/` |
 | Dashboard state, plan, posts, logs | `ClientStudio/data/` |
 
-## The AI that writes (Claude, Antigravity, Codex or Gemini)
+## The AI that writes (Antigravity, Claude or Codex)
 Choose it in **Settings → AI agent**. The dashboard uses the account already signed in on this computer (no API key is stored).
 The **Test** button checks that the agent works.
 
 - **Claude** (Anthropic): paid Claude plan.
 - **Antigravity** (Google, command `agy`): personal Google account with a free weekly quota. It runs read-only: it sends its
   text back to the dashboard, which checks and saves it.
-- **Codex** (OpenAI) and **Gemini CLI** (Google): supported, not tested with real accounts yet.
+- **Codex** (OpenAI): supported, not tested with a real account yet. (Gemini CLI was removed: Gemini models come with Antigravity.)
 
 **Compare mode:** in the New Short / New post dialog, tick two or more agents under **Written by**. Each writes its own draft from
 the same sources at the same time. The drafts appear side by side; **Use this draft** keeps one and deletes the others

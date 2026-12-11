@@ -1035,7 +1035,7 @@ async function loadSettings() {
 function renderSettings() {
   if (!settings) { $("#main").innerHTML = skeletonHtml(); return; }
   if (!agentsInfo) loadAgents();
-  if (!modelsInfo) loadModels();
+  loadModels();
   const st = settings;
   $("#main").innerHTML = `
     <div class="head"><div><div class="eyebrow">Settings</div><h1>Client &amp; rules</h1>
@@ -1114,40 +1114,55 @@ document.addEventListener("click", (e) => {
 
 // ---- AI agent choice (Settings)
 let agentsInfo = null, modelsInfo = null;
-// Antigravity model: the list comes from `agy models` (what the signed-in account may use); "" = the CLI's default.
+// Model of the chosen agent: Antigravity lists what the signed-in account may use (`agy models`), Claude Code has fixed
+// aliases, Codex has no list (uses its own default). The list follows the agent picked above, before saving.
+const modelsCache = {};
+const AGENT_NAME = { antigravity: "Antigravity", claude: "Claude", codex: "Codex" };
+const pickedAgent = () => $("#setForm input[name=agent]:checked")?.value || settings.agent || agentsInfo?.use || "antigravity";
 function modelRow() {
-  if (!modelsInfo) return `<div class="model-row"><b>Antigravity model</b> <span class="muted small">Loading the models of your account…</span></div>`;
-  const cur = settings.agentModel || "";
+  const aid = pickedAgent(), info = modelsInfo && modelsInfo.agent === aid ? modelsInfo : null;
+  const name = AGENT_NAME[aid] || aid;
+  if (!info) return `<div class="model-row"><b>${esc(name)} model</b> <span class="muted small">Loading the models…</span></div>`;
+  if (!info.choice) return `<div class="model-row"><b>${esc(name)} model</b> <span class="muted small">${esc(name)} uses its own default model.</span></div>`;
+  const cur = (settings.agentModels || {})[aid] || "";
   const groups = {};
-  for (const m of modelsInfo.models) {
-    const g = m.id.startsWith("claude") ? "Claude (Antigravity quota)" : m.id.startsWith("gpt") ? "GPT (Antigravity quota)" : "Gemini";
+  for (const m of info.models) {
+    const g = aid === "antigravity" ? "Gemini" : name;
     (groups[g] ||= []).push(m);
   }
-  const known = modelsInfo.models.some((m) => m.id === cur);
-  return `<label class="model-row"><b>Antigravity model</b>
-      <select name="agentModel">
-        <option value="" ${cur ? "" : "selected"}>Default (Antigravity chooses)</option>
+  const known = info.models.some((m) => m.id === cur);
+  const note = aid === "antigravity"
+    ? `${info.models.length ? `${info.models.length} models available on your account.` : "Could not read the model list (is Antigravity signed in?)."}
+       Uses the Gemini weekly quota (see <code>agy usage</code>).`
+    : aid === "claude" ? "Each name is the latest model of that family on your Claude plan." : "";
+  return `<label class="model-row"><b>${esc(name)} model</b>
+      <select name="agentModel" data-agent="${esc(aid)}">
+        <option value="" ${cur ? "" : "selected"}>Default (${esc(name)} chooses)</option>
         ${cur && !known ? `<option value="${esc(cur)}" selected>${esc(cur)} (not listed now)</option>` : ""}
         ${Object.entries(groups).map(([g, ms]) => `<optgroup label="${esc(g)}">${ms.map((m) =>
           `<option value="${esc(m.id)}" ${m.id === cur ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</optgroup>`).join("")}
       </select>
-      <span class="muted small">Used for every script, revision, post and topic idea Antigravity writes.
-        ${modelsInfo.models.length ? `${modelsInfo.models.length} models available on your account.` : "Could not read the model list (is Antigravity signed in?)."}
-        Gemini and Claude/GPT models use separate weekly quotas (see <code>agy usage</code>).</span></label>`;
+      <span class="muted small">Used for every script, revision, post and topic idea ${esc(name)} writes. ${note}</span></label>`;
 }
 async function loadModels(fresh = false) {
-  try { modelsInfo = await api("/api/agents/models" + (fresh ? "?fresh=1" : "")); } catch (e) { modelsInfo = { models: [] }; }
+  const aid = pickedAgent();
+  if (fresh || !modelsCache[aid]) {
+    try { modelsCache[aid] = await api(`/api/agents/models?agent=${encodeURIComponent(aid)}` + (fresh ? "&fresh=1" : "")); }
+    catch (e) { modelsCache[aid] = { agent: aid, choice: false, models: [] }; }
+  }
+  if (aid !== pickedAgent()) return;          // the person picked another agent meanwhile
+  modelsInfo = modelsCache[aid];
   const box = $("#modelBox");
   if (box && route.page === "settings") {
-    const picked = $("#setForm select[name=agentModel]")?.value;
+    const sel = box.querySelector("select"), keep = sel && sel.dataset.agent === aid && renderSettings.dirty ? sel.value : null;
     box.innerHTML = modelRow();
-    if (renderSettings.dirty && picked !== undefined) { const s = box.querySelector("select"); if (s) s.value = picked; }
+    if (keep !== null) { const s = box.querySelector("select"); if (s) s.value = keep; }
   }
 }
+document.addEventListener("change", (e) => { if (e.target.matches?.("#setForm input[name=agent]")) loadModels(); });
 const AGENT_NOTE = {
   claude: "Claude Code CLI · paid Claude plan or API account",
   codex: "OpenAI Codex CLI · ChatGPT plan or OpenAI API account",
-  gemini: "Google Gemini CLI · Google account (free tier was moved to Antigravity CLI in 2026)",
   antigravity: "Google Antigravity CLI (agy) · Google account (free or Pro plan), weekly quota",
 };
 function agentRows() {
@@ -1207,7 +1222,7 @@ document.addEventListener("submit", async (e) => {
   };
   const chosen = f.querySelector("input[name=agent]:checked");
   if (chosen) body.agent = chosen.value;
-  if (f.agentModel) body.agentModel = f.agentModel.value;
+  if (f.agentModel) body.agentModels = { [f.agentModel.dataset.agent]: f.agentModel.value };
   try {
     const r = await post("/api/settings", body);
     settings = r.settings; renderSettings.dirty = false; renderSettings(); toast("Settings saved");

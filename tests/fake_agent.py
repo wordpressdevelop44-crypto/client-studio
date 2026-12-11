@@ -1,6 +1,6 @@
 """Stand-in for an AI agent CLI in automated tests (no account, no cost, no network).
 
-Called as: python fake_agent.py <claude|codex|gemini> [agent flags...], prompt on stdin, in the job folder.
+Called as: python fake_agent.py <claude|codex|antigravity> [agent flags...], prompt on stdin, in the job folder.
 Prints output in that agent's JSON-lines format and writes the files the prompt asks for.
 It also misbehaves on purpose (writes files it should not, marks the brief approved) so the tests can
 check that the dashboard keeps only the allowed, checked files.

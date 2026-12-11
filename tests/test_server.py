@@ -248,12 +248,12 @@ def agent_tests():
     tmp = Path(tempfile.gettempdir())
     jobs_before = set(tmp.glob("cs-agent-*"))
     s, d, _ = call("/api/agents")
-    check("agents: all four listed", s == 200 and [a["id"] for a in d["agents"]] == ["claude", "codex", "gemini", "antigravity"], d)
+    check("agents: all three listed (no Gemini CLI)", s == 200 and [a["id"] for a in d["agents"]] == ["claude", "codex", "antigravity"], d)
     check("agents: detected with version", all(a["installed"] and "fake" in (a["version"] or "") for a in d["agents"]), d)
     check("agents: default is Antigravity", d["use"] == "antigravity", d.get("use"))
     check("settings: unknown agent refused", call("/api/settings", {"agent": "skynet"})[0] == 400)
     try:
-        for aid, name in (("codex", "Codex"), ("gemini", "Gemini"), ("antigravity", "Antigravity"), ("claude", "Claude")):
+        for aid, name in (("codex", "Codex"), ("antigravity", "Antigravity"), ("claude", "Claude")):
             check(f"settings: choose {name}", call("/api/settings", {"agent": aid})[0] == 200)
             slug = f"zz-agent-{aid}"
             s, d, _ = call("/api/draft", {"topic": f"ZZ agent test {aid}", "slug": slug})
@@ -271,16 +271,16 @@ def agent_tests():
             for f in (WORK / "briefs" / f"{slug}.json", DATA / f"{slug}.json", DATA / f"{slug}.photos.json"):
                 f.unlink(missing_ok=True)
 
-        call("/api/settings", {"agent": "gemini"})
+        call("/api/settings", {"agent": "antigravity"})
         s, d, _ = call("/api/posts/draft", {"topic": "ZZ agent post", "type": "x"})
-        check("Gemini: post draft started", s == 200, d)
+        check("Antigravity: post draft started", s == 200, d)
         pslug = d.get("slug")
         job = wait_job()
-        check("Gemini: post job OK", job["ok"] is True, job["log"][-5:])
+        check("Antigravity: post job OK", job["ok"] is True, job["log"][-5:])
         pd = call(f"/api/post/{pslug}")[1]
-        check("Gemini: post saved, unknown block dropped", [b["key"] for b in pd["content"]["blocks"]] == ["x1", "x2", "x3", "reply"],
+        check("Antigravity: post saved, unknown block dropped", [b["key"] for b in pd["content"]["blocks"]] == ["x1", "x2", "x3", "reply"],
               pd.get("content"))
-        check("Gemini: saved post passes the rules", pd["problems"] == [], pd["problems"])
+        check("Antigravity: saved post passes the rules", pd["problems"] == [], pd["problems"])
         for f in (DATA / "posts" / f"{pslug}.json", DATA / "posts" / f"{pslug}.content.json"):
             f.unlink(missing_ok=True)
 
@@ -335,9 +335,10 @@ def agent_tests():
         check("broken agent output: nothing saved", not (WORK / "briefs" / "zz-agent-broken.json").exists())
         (DATA / "zz-agent-broken.json").unlink(missing_ok=True)
 
-        s, d, _ = call("/api/agents/test", {"agent": "gemini"})
+        s, d, _ = call("/api/agents/test", {"agent": "codex"})
         job = wait_job()
-        check("agent test button works", s == 200 and job["ok"] and call("/api/agents")[1]["lastTest"]["agent"] == "gemini", job["log"][-4:])
+        check("agent test button works", s == 200 and job["ok"] and call("/api/agents")[1]["lastTest"]["agent"] == "codex", job["log"][-4:])
+        check("Gemini CLI removed: refused as an agent", call("/api/settings", {"agent": "gemini"})[0] == 400)
         check("agent test: unknown agent refused", call("/api/agents/test", {"agent": "x"})[0] == 400)
         check("agent test: foreign Origin refused", call("/api/agents/test", {"agent": "claude"}, origin="http://evil.example")[0] == 403)
 
@@ -368,13 +369,13 @@ def agent_tests():
         for f in (WORK / "briefs" / f"{slug}.json", DATA / f"{slug}.json", DATA / f"{slug}.photos.json"):
             f.unlink(missing_ok=True)
 
-        s, d, _ = call("/api/posts/draft", {"topic": "ZZ compare post", "type": "x", "agents": ["codex", "gemini"]})
+        s, d, _ = call("/api/posts/draft", {"topic": "ZZ compare post", "type": "x", "agents": ["codex", "antigravity"]})
         pslug = d.get("slug")
         job = wait_job()
         ps = next((x for x in call("/api/posts")[1]["posts"] if x["slug"] == pslug), {})
         pd = call(f"/api/post/{pslug}")[1]
         check("compare: post drafts wait to be chosen", job["ok"] and ps.get("stage") == "choose" and pd["content"] is None
-              and [a["id"] for a in pd["compare"]["agents"]] == ["codex", "gemini"], (ps, job["log"][-4:]))
+              and [a["id"] for a in pd["compare"]["agents"]] == ["codex", "antigravity"], (ps, job["log"][-4:]))
         check("compare: each post draft checked against the rules", all(a["problems"] == [] and a["counts"] for a in pd["compare"]["agents"]),
               [a.get("problems") for a in pd["compare"]["agents"]])
         s, d, _ = call(f"/api/pick/{pslug}", {"discard": True})
@@ -552,23 +553,29 @@ def pay_word_tests():
 
 
 def model_tests():
-    print("\n== J. Antigravity model chosen in Settings")
-    s, d, _ = call("/api/agents/models?fresh=1")
-    check("models: listed from `agy models`", s == 200 and [m["id"] for m in d["models"]] == ["gemini-test-high", "claude-test-medium"]
+    print("\n== J. Model per agent, chosen in Settings")
+    s, d, _ = call("/api/agents/models?agent=antigravity&fresh=1")
+    check("models: Antigravity shows only its own (Gemini) models", s == 200 and d["choice"] and [m["id"] for m in d["models"]] == ["gemini-test-high"]
           and d["models"][0]["name"] == "Gemini Test (High)", d)
     check("models: default is the CLI's own", d.get("current") == "", d.get("current"))
-    check("models: unknown model refused", call("/api/settings", {"agentModel": "gpt-unknown"})[0] == 400)
-    check("models: bad name refused", call("/api/settings", {"agentModel": "x; rm -rf /"})[0] == 400)
-    s, d, _ = call("/api/settings", {"agent": "antigravity", "agentModel": "claude-test-medium"})
-    check("models: choice saved", s == 200 and d["settings"]["agentModel"] == "claude-test-medium", d)
+    s, d, _ = call("/api/agents/models?agent=claude")
+    check("models: Claude shows only Claude models", s == 200 and [m["id"] for m in d["models"]] == ["opus", "sonnet", "haiku", "fable"], d)
+    s, d, _ = call("/api/agents/models?agent=codex")
+    check("models: Codex has no list (own default)", s == 200 and not d["choice"] and d["models"] == [], d)
+    check("models: unknown agent refused", call("/api/agents/models?agent=gemini")[0] == 400)
+    check("models: model of another agent refused", call("/api/settings", {"agentModels": {"antigravity": "opus"}})[0] == 400)
+    check("models: Claude model refused for Antigravity", call("/api/settings", {"agentModels": {"antigravity": "claude-test-medium"}})[0] == 400)
+    check("models: bad name refused", call("/api/settings", {"agentModels": {"antigravity": "x; rm -rf /"}})[0] == 400)
+    s, d, _ = call("/api/settings", {"agent": "antigravity", "agentModels": {"antigravity": "gemini-test-high", "claude": "sonnet"}})
+    check("models: one choice per agent saved", s == 200 and d["settings"]["agentModels"] == {"antigravity": "gemini-test-high", "claude": "sonnet"}, d)
     wait_job(120)
     call("/api/agents/test", {"agent": "antigravity"})
     job = wait_job(60) or {}
     log = job.get("log", [])
-    check("models: the run uses the chosen model", any("model: claude-test-medium" in l for l in log)
-          and any("CLI got --model claude-test-medium" in l for l in log), log[-8:])
-    s, d, _ = call("/api/settings", {"agentModel": ""})
-    check("models: back to default", s == 200 and d["settings"]["agentModel"] == "", d)
+    check("models: the run uses the chosen model", any("model: gemini-test-high" in l for l in log)
+          and any("CLI got --model gemini-test-high" in l for l in log), log[-8:])
+    s, d, _ = call("/api/settings", {"agentModels": {"antigravity": "", "claude": ""}})
+    check("models: back to default", s == 200 and d["settings"]["agentModels"] == {}, d)
 
 
 if __name__ == "__main__":

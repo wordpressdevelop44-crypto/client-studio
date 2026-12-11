@@ -33,7 +33,7 @@ It replaces doing the workflow in AgentOS (AgentOS updates overwrite custom code
 ```
 Browser  ──►  server.py (Python stdlib + Pillow, 127.0.0.1:3838)
                 ├─ static/index.html, app.js, style.css   (UI, polls /api/videos every 2 s)
-                ├─ AI agent (agents.py: Claude / Codex / Gemini, chosen in Settings) in a throw-away job folder → drafts / revisions / ideas
+                ├─ AI agent (agents.py: Antigravity (default) / Claude / Codex, chosen in Settings) in a throw-away job folder → drafts / revisions / ideas
                 └─ python <ENGINE>/scripts/make_video.py <slug>   → voice → render → QC → posting pack
 ENGINE = ./engine   (clean Remotion 4.0.549 project, only OrangeShort; env CLIENT_STUDIO_ENGINE overrides)
 WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides; passed to make_video.py)
@@ -62,7 +62,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   so the check commands (`make_video.py --check`, `server.py --check-post`) run against the job folder.
   Commands: Claude `-p --output-format stream-json --allowedTools` (Read/Edit job folder, Read engine, the 2 check commands,
   WebSearch, WebFetch dreamsalesjobs.com + link host); Codex `exec --json --sandbox workspace-write --skip-git-repo-check -C <job> -`;
-  Gemini `-p … --output-format stream-json --approval-mode auto_edit` (shell/web fetch refused headless). Prompt on stdin.
+  (Gemini CLI was removed 2026-12-11 at the user's request: Gemini models come with Antigravity.) Prompt on stdin.
   Antigravity (`agy`, tested with 1.5.28 on Windows): runs READ-ONLY: `agy -p <prompt> --output-format stream-json --mode plan
   --json-schema <job>/.answer-schema.json`; files come back in `result.structured_output.files[{path, content}]` and
   `agents.write_structured` puts only the task's output paths into the job folder. Why: in `accept-edits` it wrote outside its
@@ -72,8 +72,11 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   Stream: `{"event": "step_update", "step_update": {step_type tool|agent_response, state ACTIVE|DONE|ERROR, tool_name,
   tool_info.parameters, text_delta}}`, final `{"event": "result", "result": {status, structured_output, denied_actions, usage}}`.
   Account must pass Google's Antigravity eligibility check (`agy usage` shows quota when signed in).
-  Model: Settings `agentModel` ("" = CLI default) → `--model <id>`; the list is `agy models` (`agents.list_models`, cached 10 min,
-  `GET /api/agents/models`), only ids from that list are accepted. Gemini and Claude/GPT models have separate weekly quotas.
+  Model per agent: Settings `agentModels` {agent: id} (missing = CLI default) → `--model <id>`; Settings shows only the models
+  of the agent picked above it. Antigravity: only its Gemini models from `agy models` (`agents.list_models`, cached 10 min; the Claude/GPT models agy also
+  offers are hidden on purpose, user decision 2026-12-11); Claude: fixed aliases
+  opus/sonnet/haiku/fable (`CLAUDE_MODELS`); Codex: no choice (own default). Old `agentModel` is read as the Antigravity one.
+  `GET /api/agents/models?agent=<id>`; only ids from that agent's list are accepted.
 - Compare mode (multi-agent): the New Short / New post dialogs list installed agents ("Written by"); ticking 2+ sends
   `agents: [...]` to `/api/draft` or `/api/posts/draft`. `start_agent(compare=...)` runs each agent in its own job folder at the
   same time (one JOB, several processes in `JOB["procs"]`, log lines prefixed with the agent name). Checked files go to
@@ -82,8 +85,8 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   (`{discard: true}` deletes all). A Short waiting to be chosen is listed with `choose: true` / "Choose a draft"; posts get stage
   `choose`. One ticked agent = a normal run by that agent. Revisions still use the agent chosen in Settings.
   Output → readable lines by `agents.Parser`. Settings `agent` (default antigravity: user decision 2026-12-11, the dashboard workflow uses Antigravity; Claude is only for development and chat with Agus); `GET /api/agents` detects installs (`--version`),
-  `POST /api/agents/test` runs a tiny job (writes `data/_agent-test.json`). Gemini CLI: free/Google One users were moved to
-  Antigravity CLI (June 2026). Codex/Gemini event field names are from docs, not yet tried with the real CLIs.
+  `POST /api/agents/test` runs a tiny job (writes `data/_agent-test.json`).
+  Codex event field names are from docs, not yet tried with the real CLI.
 - Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).
 - The agent **never** renders, downloads, posts, installs or deletes. Those are done by the server (automatic run) or from button clicks.
 - **Automatic run (always on, user decision 2026-12-11: no human step until the video is made)**: after a script is written
@@ -163,7 +166,7 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 206 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 204 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_update.py      # update mechanism on throw-away git repos
 python tests\render_smoke.py     # full voice -> render -> QC -> pack of a sample Short (~4 min, needs internet for the voice)
 ```

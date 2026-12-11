@@ -6,7 +6,7 @@ Runs only on this computer (127.0.0.1). Python standard library + Pillow. Window
 Code lives here; the video engine is ./engine (Remotion, scripts/make_video.py).
 Client content (plan, posts, briefs, photos, audio, videos) lives in the work folder
 ~/ClientStudio (override with CLIENT_STUDIO_HOME), so updating the code never touches it.
-It uses an AI agent CLI (Claude Code, Codex or Gemini; see agents.py) for writing. It never posts anywhere.
+It uses an AI agent CLI (Antigravity by default, or Claude Code / Codex; see agents.py) for writing. It never posts anywhere.
 """
 import io, json, os, re, shutil, signal, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -356,7 +356,7 @@ def start_agent(slug, kind, label, prompt, outputs, inputs=None, urls=(), follow
             if RUN.read_only:
                 text += "\nOnly open files inside your working folder (RULES.md, reference/, sources/, and the files named above)."
             by_arg = aid in agents.PROMPT_AS_ARGUMENT
-            model = get_settings()["agentModel"] if aid in agents.MODEL_CHOICE else ""
+            model = get_settings()["agentModels"].get(aid, "") if aid in agents.MODEL_CHOICE else ""
             if aid in agents.MODEL_CHOICE:
                 log(f"[{name}] model: {model or 'default of the CLI'}")
             ok = run_process({"cmd": agents.command(aid, job, ENGINE, commands, domains, prompt=text if by_arg else "", model=model),
@@ -1067,8 +1067,8 @@ DEFAULT_SETTINGS = {
     },
     "sources": ["https://dreamsalesjobs.com/recruitment-facts", "https://dreamsalesjobs.com/blog/"],
     "blockedWords": [],
-    "agent": agents.DEFAULT_AGENT,        # which AI agent CLI writes: antigravity (default) | claude | codex | gemini
-    "agentModel": "",                     # Antigravity model id from `agy models` ("" = the CLI's own default)
+    "agent": agents.DEFAULT_AGENT,        # which AI agent CLI writes: antigravity (default) | claude | codex
+    "agentModels": {},                    # {agent id: model id} chosen in Settings; missing = that CLI's own default
     "platforms": {k: {"on": True, "account": ""} for k in ("youtube", "tiktok", "instagram", "facebook", "x", "linkedin")},
 }
 
@@ -1082,8 +1082,11 @@ def get_settings():
             out[key] = st[key]
     if st.get("agent") in agents.AGENTS:
         out["agent"] = st["agent"]
-    if isinstance(st.get("agentModel"), str) and (not st["agentModel"] or agents.MODEL_RE.fullmatch(st["agentModel"])):
-        out["agentModel"] = st["agentModel"]
+    models = st.get("agentModels") if isinstance(st.get("agentModels"), dict) else {}
+    if isinstance(st.get("agentModel"), str) and "antigravity" not in models:     # older settings: one Antigravity model
+        models = {**models, "antigravity": st["agentModel"]}
+    out["agentModels"] = {a: m for a, m in models.items()
+                          if a in agents.MODEL_CHOICE and isinstance(m, str) and m and agents.MODEL_RE.fullmatch(m)}
     for k, v in (st.get("platforms") or {}).items():
         if k in out["platforms"] and isinstance(v, dict):
             out["platforms"][k].update({"on": bool(v.get("on", True)), "account": str(v.get("account", ""))})
@@ -1124,13 +1127,18 @@ def clean_settings(b):
         if b["agent"] not in agents.AGENTS:
             raise ValueError("Unknown AI agent.")
         cur["agent"] = b["agent"]
-    if "agentModel" in b:
-        m = str(b["agentModel"] or "").strip()
-        if m:
-            known = [x["id"] for x in agents.list_models("antigravity")]
+    if isinstance(b.get("agentModels"), dict):
+        for aid, m in b["agentModels"].items():
+            if aid not in agents.MODEL_CHOICE:
+                continue
+            m = str(m or "").strip()
+            if not m:
+                cur["agentModels"].pop(aid, None)
+                continue
+            known = [x["id"] for x in agents.list_models(aid)]
             if not agents.MODEL_RE.fullmatch(m) or (known and m not in known):
-                raise ValueError("That model is not available for your Antigravity account.")
-        cur["agentModel"] = m
+                raise ValueError(f"That model is not available for {agents.AGENTS[aid]['name']}.")
+            cur["agentModels"][aid] = m
     if "platforms" in b:
         for k, v in (b.get("platforms") or {}).items():
             if k in cur["platforms"] and isinstance(v, dict):
@@ -1713,8 +1721,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parts == ["api", "agents", "models"]:
             fresh = "fresh=1" in (urllib.parse.urlparse(self.path).query or "")
-            return self.send_json({"agent": "antigravity", "models": agents.list_models("antigravity", fresh),
-                                   "current": get_settings()["agentModel"]})
+            aid = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(self.path).query)).get("agent") or agent_id()
+            if aid not in agents.AGENTS:
+                return self.fail("Unknown AI agent.")
+            return self.send_json({"agent": aid, "choice": aid in agents.MODEL_CHOICE,
+                                   "models": agents.list_models(aid, fresh),
+                                   "current": get_settings()["agentModels"].get(aid, "")})
         if parts == ["api", "agents"]:
             fresh = "fresh=1" in (urllib.parse.urlparse(self.path).query or "")
             found = {}

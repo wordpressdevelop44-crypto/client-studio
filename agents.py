@@ -1,4 +1,5 @@
-"""AI agent adapters for Client Studio: Claude Code, OpenAI Codex CLI and Google Gemini CLI.
+"""AI agent adapters for Client Studio: Google Antigravity CLI (default), Claude Code and OpenAI Codex CLI.
+(Gemini CLI was removed 2026-12-11: Gemini models come with Antigravity.)
 
 Security does not depend on the agent's own permission system. Every agent run happens in a fresh,
 throw-away job folder (outside the work folder) that holds only:
@@ -19,7 +20,6 @@ TESTING = os.environ.get("CLIENT_STUDIO_TEST") == "1"
 AGENTS = {
     "claude": {"name": "Claude", "maker": "Anthropic", "exe": "claude", "install": "https://claude.com/claude-code"},
     "codex": {"name": "Codex", "maker": "OpenAI", "exe": "codex", "install": "https://developers.openai.com/codex/cli"},
-    "gemini": {"name": "Gemini", "maker": "Google", "exe": "gemini", "install": "https://geminicli.com"},
     "antigravity": {"name": "Antigravity", "maker": "Google", "exe": "agy", "install": "https://antigravity.google/docs/install/"},
 }
 PROMPT_AS_ARGUMENT = {"antigravity"}     # these take the task as the -p value instead of on stdin
@@ -73,14 +73,20 @@ def base_cmd(agent_id):
 
 _DETECT = {}
 _MODELS = {}
-MODEL_CHOICE = {"antigravity"}      # agents whose model can be picked in Settings (their CLI lists models)
+MODEL_CHOICE = {"antigravity", "claude"}      # agents whose model can be picked in Settings
+# Claude Code has no "list models" command; these are the aliases its --help names (always the latest of each family).
+CLAUDE_MODELS = [{"id": "opus", "name": "Opus (latest)"}, {"id": "sonnet", "name": "Sonnet (latest)"},
+                 {"id": "haiku", "name": "Haiku (latest)"}, {"id": "fable", "name": "Fable (latest)"}]
 MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,79}")
 
 
 def list_models(agent_id, fresh=False):
-    """[{id, name}] the signed-in account can use (`agy models`); cached for 10 min. [] if unknown."""
+    """[{id, name}] the agent can use: Antigravity asks the signed-in account (`agy models`, cached 10 min);
+    Claude Code has fixed aliases; others: [] (they use their own default)."""
     if agent_id not in MODEL_CHOICE:
         return []
+    if agent_id == "claude":
+        return list(CLAUDE_MODELS)
     hit = _MODELS.get(agent_id)
     if hit and not fresh and time.time() - hit[0] < 600:
         return hit[1]
@@ -92,7 +98,9 @@ def list_models(agent_id, fresh=False):
                                timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             for line in r.stdout.splitlines():
                 mid, _, name = line.strip().partition("\t")
-                if MODEL_RE.fullmatch(mid):
+                # Antigravity's own models only (Gemini); the Claude/GPT models it also offers are left out on purpose:
+                # Claude models are chosen with the Claude agent (user decision 2026-12-11).
+                if MODEL_RE.fullmatch(mid) and mid.startswith("gemini"):
                     out.append({"id": mid, "name": (name.strip() or mid)[:80]})
         except (OSError, subprocess.TimeoutExpired):
             out = []
@@ -284,14 +292,11 @@ def command(agent_id, job, engine, commands=(), domains=(), prompt="", model="")
         hosts = sorted({"dreamsalesjobs.com", "www.dreamsalesjobs.com", *[d for d in domains if d]})
         allowed = [f"Read({path_rule(job)}/**)", f"Edit({path_rule(job)}/**)", f"Read({path_rule(engine)}/**)",
                    *[f"{sh}({c} *)" for c in commands for sh in shells], "WebSearch", *[f"WebFetch(domain:{d})" for d in hosts]]
-        return cmd + ["-p", "--output-format", "stream-json", "--verbose", "--add-dir", str(engine), "--allowedTools", *allowed]
+        extra = ["--model", model] if model and MODEL_RE.fullmatch(model) else []
+        return cmd + ["-p", "--output-format", "stream-json", "--verbose", "--add-dir", str(engine), *extra, "--allowedTools", *allowed]
     if agent_id == "codex":
         # workspace-write: may only write inside the job folder; no network from commands.
         return cmd + ["exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check", "-C", str(job), "-"]
-    if agent_id == "gemini":
-        # auto_edit: file edits are approved, every other tool that needs approval (shell, web fetch) is refused
-        # in headless mode. File tools only reach the working folder.
-        return cmd + ["-p", "Do the task described in the input.", "--output-format", "stream-json", "--approval-mode", "auto_edit"]
     if agent_id == "antigravity":
         # plan = read-only: no file writes, no commands (tested). Files come back in the structured answer.
         # Never --dangerously-skip-permissions. (--disable-slash-commands would switch plan mode off.)
@@ -419,32 +424,6 @@ class Parser:
             out.append(f"[done{' · ' + str(round(secs)) + ' s' if secs else ''}{' · ' + format(tok, ',') + ' tokens' if tok else ''}]")
             return out
         return []
-
-    def _gemini(self, ev):
-        t = ev.get("type")
-        if t == "message":
-            if ev.get("role") == "assistant":
-                text = ev.get("content") or ""
-                if ev.get("delta"):
-                    self.buf += text
-                    return []
-                return self.flush() + ([text.strip()] if str(text).strip() else [])
-            return []
-        out = self.flush()
-        if t == "tool_use":
-            name = ev.get("tool_name") or ev.get("name")
-            out.append(f"› Gemini {TOOL_LABEL.get(name, name)} {_what(ev.get('parameters') or ev.get('args'))}")
-        elif t == "tool_result" and ev.get("status") == "error":
-            err = ev.get("error")
-            out.append(f"  (tool refused or failed: {str(err.get('message') if isinstance(err, dict) else err)[:200]})")
-        elif t == "error":
-            out.append(f"[warning] {str(ev.get('message') or ev)[:300]}")
-        elif t == "result":
-            st = ev.get("stats") or {}
-            secs = round((st.get("duration_ms") or 0) / 1000)
-            tok = st.get("total_tokens")
-            out.append(f"[done{' · ' + str(secs) + ' s' if secs else ''}{' · ' + format(tok, ',') + ' tokens' if tok else ''}]")
-        return out
 
 
 def write_structured(job, answer, allowed):
