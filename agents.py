@@ -72,6 +72,34 @@ def base_cmd(agent_id):
 
 
 _DETECT = {}
+_MODELS = {}
+MODEL_CHOICE = {"antigravity"}      # agents whose model can be picked in Settings (their CLI lists models)
+MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,79}")
+
+
+def list_models(agent_id, fresh=False):
+    """[{id, name}] the signed-in account can use (`agy models`); cached for 10 min. [] if unknown."""
+    if agent_id not in MODEL_CHOICE:
+        return []
+    hit = _MODELS.get(agent_id)
+    if hit and not fresh and time.time() - hit[0] < 600:
+        return hit[1]
+    cmd = base_cmd(agent_id)
+    out = []
+    if cmd:
+        try:
+            r = subprocess.run(cmd + ["models"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            for line in r.stdout.splitlines():
+                mid, _, name = line.strip().partition("\t")
+                if MODEL_RE.fullmatch(mid):
+                    out.append({"id": mid, "name": (name.strip() or mid)[:80]})
+        except (OSError, subprocess.TimeoutExpired):
+            out = []
+    if out:
+        _MODELS[agent_id] = (time.time(), out)
+    return out
+
 
 
 def detect(agent_id, fresh=False):
@@ -244,7 +272,7 @@ def path_rule(p):
     return "//" + s[0].lower() + s[2:] if re.match(r"^[A-Za-z]:/", s) else "/" + s
 
 
-def command(agent_id, job, engine, commands=(), domains=(), prompt=""):
+def command(agent_id, job, engine, commands=(), domains=(), prompt="", model=""):
     """Command line for one non-interactive run in the job folder. The prompt goes in on stdin,
     except for agents in PROMPT_AS_ARGUMENT, which get it here.
     commands: exact command prefixes the agent may run (the check commands). domains: extra web hosts Claude may open."""
@@ -269,7 +297,9 @@ def command(agent_id, job, engine, commands=(), domains=(), prompt=""):
         # Never --dangerously-skip-permissions. (--disable-slash-commands would switch plan mode off.)
         schema = job / ".answer-schema.json"
         schema.write_text(json.dumps(STRUCTURED_SCHEMA), encoding="utf-8")
-        return cmd + ["-p", prompt + STRUCTURED_NOTE, "--output-format", "stream-json", "--mode", "plan", "--json-schema", str(schema)]
+        extra = ["--model", model] if model and MODEL_RE.fullmatch(model) else []     # chosen in Settings; else the CLI default
+        return cmd + ["-p", prompt + STRUCTURED_NOTE, "--output-format", "stream-json", "--mode", "plan", "--json-schema", str(schema),
+                      *extra]
     raise KeyError(agent_id)
 
 

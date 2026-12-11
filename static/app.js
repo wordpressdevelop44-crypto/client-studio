@@ -1035,6 +1035,7 @@ async function loadSettings() {
 function renderSettings() {
   if (!settings) { $("#main").innerHTML = skeletonHtml(); return; }
   if (!agentsInfo) loadAgents();
+  if (!modelsInfo) loadModels();
   const st = settings;
   $("#main").innerHTML = `
     <div class="head"><div><div class="eyebrow">Settings</div><h1>Client &amp; rules</h1>
@@ -1074,6 +1075,7 @@ function renderSettings() {
       <p class="muted" style="margin-top:0">Which AI writes scripts, posts and topic ideas. It uses the account you are already signed in with on this computer
         (no keys are stored here). Every agent works in a separate folder; the dashboard keeps only the files it asked for, after checking them.</p>
       <div id="agentList">${agentRows()}</div>
+      <div id="modelBox">${modelRow()}</div>
       <div id="agentJob"></div>
     </section>
 
@@ -1106,17 +1108,47 @@ document.addEventListener("click", (e) => {
   if (b.dataset.sact === "add-src") { $("#srcList").insertAdjacentHTML("beforeend", srcRow()); settingsDirty(); }
   if (b.dataset.sact === "del-src") { b.closest(".src-row").remove(); settingsDirty(); }
   if (b.dataset.sact === "discard") { renderSettings.dirty = false; renderSettings(); }
-  if (b.dataset.sact === "agent-recheck") loadAgents(true);
+  if (b.dataset.sact === "agent-recheck") { loadAgents(true); loadModels(true); }
   if (b.dataset.sact === "agent-test") testAgent(b.dataset.agent, b);
 });
 
 // ---- AI agent choice (Settings)
-let agentsInfo = null;
+let agentsInfo = null, modelsInfo = null;
+// Antigravity model: the list comes from `agy models` (what the signed-in account may use); "" = the CLI's default.
+function modelRow() {
+  if (!modelsInfo) return `<div class="model-row"><b>Antigravity model</b> <span class="muted small">Loading the models of your account…</span></div>`;
+  const cur = settings.agentModel || "";
+  const groups = {};
+  for (const m of modelsInfo.models) {
+    const g = m.id.startsWith("claude") ? "Claude (Antigravity quota)" : m.id.startsWith("gpt") ? "GPT (Antigravity quota)" : "Gemini";
+    (groups[g] ||= []).push(m);
+  }
+  const known = modelsInfo.models.some((m) => m.id === cur);
+  return `<label class="model-row"><b>Antigravity model</b>
+      <select name="agentModel">
+        <option value="" ${cur ? "" : "selected"}>Default (Antigravity chooses)</option>
+        ${cur && !known ? `<option value="${esc(cur)}" selected>${esc(cur)} (not listed now)</option>` : ""}
+        ${Object.entries(groups).map(([g, ms]) => `<optgroup label="${esc(g)}">${ms.map((m) =>
+          `<option value="${esc(m.id)}" ${m.id === cur ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</optgroup>`).join("")}
+      </select>
+      <span class="muted small">Used for every script, revision, post and topic idea Antigravity writes.
+        ${modelsInfo.models.length ? `${modelsInfo.models.length} models available on your account.` : "Could not read the model list (is Antigravity signed in?)."}
+        Gemini and Claude/GPT models use separate weekly quotas (see <code>agy usage</code>).</span></label>`;
+}
+async function loadModels(fresh = false) {
+  try { modelsInfo = await api("/api/agents/models" + (fresh ? "?fresh=1" : "")); } catch (e) { modelsInfo = { models: [] }; }
+  const box = $("#modelBox");
+  if (box && route.page === "settings") {
+    const picked = $("#setForm select[name=agentModel]")?.value;
+    box.innerHTML = modelRow();
+    if (renderSettings.dirty && picked !== undefined) { const s = box.querySelector("select"); if (s) s.value = picked; }
+  }
+}
 const AGENT_NOTE = {
   claude: "Claude Code CLI · paid Claude plan or API account",
   codex: "OpenAI Codex CLI · ChatGPT plan or OpenAI API account",
   gemini: "Google Gemini CLI · Google account (free tier was moved to Antigravity CLI in 2026)",
-  antigravity: "Google Antigravity CLI (agy) · personal Google account, free weekly quota",
+  antigravity: "Google Antigravity CLI (agy) · Google account (free or Pro plan), weekly quota",
 };
 function agentRows() {
   if (!agentsInfo) return `<div class="skel"><div class="sk" style="height:46px"></div><div class="sk" style="height:46px"></div></div>`;
@@ -1175,6 +1207,7 @@ document.addEventListener("submit", async (e) => {
   };
   const chosen = f.querySelector("input[name=agent]:checked");
   if (chosen) body.agent = chosen.value;
+  if (f.agentModel) body.agentModel = f.agentModel.value;
   try {
     const r = await post("/api/settings", body);
     settings = r.settings; renderSettings.dirty = false; renderSettings(); toast("Settings saved");

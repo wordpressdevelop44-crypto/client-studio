@@ -356,7 +356,10 @@ def start_agent(slug, kind, label, prompt, outputs, inputs=None, urls=(), follow
             if RUN.read_only:
                 text += "\nOnly open files inside your working folder (RULES.md, reference/, sources/, and the files named above)."
             by_arg = aid in agents.PROMPT_AS_ARGUMENT
-            ok = run_process({"cmd": agents.command(aid, job, ENGINE, commands, domains, prompt=text if by_arg else ""),
+            model = get_settings()["agentModel"] if aid in agents.MODEL_CHOICE else ""
+            if aid in agents.MODEL_CHOICE:
+                log(f"[{name}] model: {model or 'default of the CLI'}")
+            ok = run_process({"cmd": agents.command(aid, job, ENGINE, commands, domains, prompt=text if by_arg else "", model=model),
                               "cwd": str(job), "stdin": None if by_arg else text,
                               "env": {**ENV, "CLIENT_STUDIO_HOME": str(job)}, "parser": parser}, log)
             if JOB.get("stopped"):
@@ -1065,6 +1068,7 @@ DEFAULT_SETTINGS = {
     "sources": ["https://dreamsalesjobs.com/recruitment-facts", "https://dreamsalesjobs.com/blog/"],
     "blockedWords": [],
     "agent": agents.DEFAULT_AGENT,        # which AI agent CLI writes: antigravity (default) | claude | codex | gemini
+    "agentModel": "",                     # Antigravity model id from `agy models` ("" = the CLI's own default)
     "platforms": {k: {"on": True, "account": ""} for k in ("youtube", "tiktok", "instagram", "facebook", "x", "linkedin")},
 }
 
@@ -1078,6 +1082,8 @@ def get_settings():
             out[key] = st[key]
     if st.get("agent") in agents.AGENTS:
         out["agent"] = st["agent"]
+    if isinstance(st.get("agentModel"), str) and (not st["agentModel"] or agents.MODEL_RE.fullmatch(st["agentModel"])):
+        out["agentModel"] = st["agentModel"]
     for k, v in (st.get("platforms") or {}).items():
         if k in out["platforms"] and isinstance(v, dict):
             out["platforms"][k].update({"on": bool(v.get("on", True)), "account": str(v.get("account", ""))})
@@ -1118,6 +1124,13 @@ def clean_settings(b):
         if b["agent"] not in agents.AGENTS:
             raise ValueError("Unknown AI agent.")
         cur["agent"] = b["agent"]
+    if "agentModel" in b:
+        m = str(b["agentModel"] or "").strip()
+        if m:
+            known = [x["id"] for x in agents.list_models("antigravity")]
+            if not agents.MODEL_RE.fullmatch(m) or (known and m not in known):
+                raise ValueError("That model is not available for your Antigravity account.")
+        cur["agentModel"] = m
     if "platforms" in b:
         for k, v in (b.get("platforms") or {}).items():
             if k in cur["platforms"] and isinstance(v, dict):
@@ -1698,6 +1711,10 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if parts == ["api", "agents", "models"]:
+            fresh = "fresh=1" in (urllib.parse.urlparse(self.path).query or "")
+            return self.send_json({"agent": "antigravity", "models": agents.list_models("antigravity", fresh),
+                                   "current": get_settings()["agentModel"]})
         if parts == ["api", "agents"]:
             fresh = "fresh=1" in (urllib.parse.urlparse(self.path).query or "")
             found = {}

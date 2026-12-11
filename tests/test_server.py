@@ -551,6 +551,26 @@ def pay_word_tests():
         f.unlink(missing_ok=True)
 
 
+def model_tests():
+    print("\n== J. Antigravity model chosen in Settings")
+    s, d, _ = call("/api/agents/models?fresh=1")
+    check("models: listed from `agy models`", s == 200 and [m["id"] for m in d["models"]] == ["gemini-test-high", "claude-test-medium"]
+          and d["models"][0]["name"] == "Gemini Test (High)", d)
+    check("models: default is the CLI's own", d.get("current") == "", d.get("current"))
+    check("models: unknown model refused", call("/api/settings", {"agentModel": "gpt-unknown"})[0] == 400)
+    check("models: bad name refused", call("/api/settings", {"agentModel": "x; rm -rf /"})[0] == 400)
+    s, d, _ = call("/api/settings", {"agent": "antigravity", "agentModel": "claude-test-medium"})
+    check("models: choice saved", s == 200 and d["settings"]["agentModel"] == "claude-test-medium", d)
+    wait_job(120)
+    call("/api/agents/test", {"agent": "antigravity"})
+    job = wait_job(60) or {}
+    log = job.get("log", [])
+    check("models: the run uses the chosen model", any("model: claude-test-medium" in l for l in log)
+          and any("CLI got --model claude-test-medium" in l for l in log), log[-8:])
+    s, d, _ = call("/api/settings", {"agentModel": ""})
+    check("models: back to default", s == 200 and d["settings"]["agentModel"] == "", d)
+
+
 if __name__ == "__main__":
     proc = start_server()
     try:
@@ -560,6 +580,7 @@ if __name__ == "__main__":
         page_tests()
         auto_tests()
         pay_word_tests()
+        model_tests()
     finally:
         proc.terminate()
         try:

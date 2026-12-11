@@ -72,6 +72,8 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   Stream: `{"event": "step_update", "step_update": {step_type tool|agent_response, state ACTIVE|DONE|ERROR, tool_name,
   tool_info.parameters, text_delta}}`, final `{"event": "result", "result": {status, structured_output, denied_actions, usage}}`.
   Account must pass Google's Antigravity eligibility check (`agy usage` shows quota when signed in).
+  Model: Settings `agentModel` ("" = CLI default) → `--model <id>`; the list is `agy models` (`agents.list_models`, cached 10 min,
+  `GET /api/agents/models`), only ids from that list are accepted. Gemini and Claude/GPT models have separate weekly quotas.
 - Compare mode (multi-agent): the New Short / New post dialogs list installed agents ("Written by"); ticking 2+ sends
   `agents: [...]` to `/api/draft` or `/api/posts/draft`. `start_agent(compare=...)` runs each agent in its own job folder at the
   same time (one JOB, several processes in `JOB["procs"]`, log lines prefixed with the agent name). Checked files go to
@@ -161,7 +163,7 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 199 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 206 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_update.py      # update mechanism on throw-away git repos
 python tests\render_smoke.py     # full voice -> render -> QC -> pack of a sample Short (~4 min, needs internet for the voice)
 ```

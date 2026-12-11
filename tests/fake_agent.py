@@ -13,7 +13,12 @@ agent = sys.argv[1] if len(sys.argv) > 1 else "claude"
 if "--version" in sys.argv:
     print(f"fake-{agent} 0.0.1")
     sys.exit(0)
+if agent == "antigravity" and sys.argv[2:3] == ["models"]:      # `agy models`: id <tab> name
+    print("Fetching available models...")
+    print("gemini-test-high\tGemini Test (High)\nclaude-test-medium\tClaude Test (Medium)")
+    sys.exit(0)
 prompt = sys.argv[sys.argv.index("-p") + 1] if agent == "antigravity" else sys.stdin.read()
+MODEL = sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv else ""
 job = Path.cwd()
 
 
@@ -37,6 +42,8 @@ def emit(kind, text):
 
 
 ANSWER = []      # antigravity runs read-only: files go into the structured answer
+if MODEL:
+    emit("text", f"CLI got --model {MODEL}")
 
 
 def write(rel, obj):
