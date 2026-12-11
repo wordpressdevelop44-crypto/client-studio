@@ -38,6 +38,7 @@ const keep = {};             // user-typed values survive re-renders
 async function api(path, opts = {}) {
   const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
   const data = await res.json().catch(() => ({ ok: false, error: "Unreadable response" }));
+  if (res.status === 401 && location.hostname !== "127.0.0.1" && location.hostname !== "localhost") { location.reload(); }
   if (!res.ok || data.ok === false) throw new Error(data.error || `Failed (${res.status})`);
   return data;
 }
@@ -132,6 +133,12 @@ function renderList(job) {
     const r = a.dataset.route;
     a.classList.toggle("active", r === route.page || (r === "shorts" && route.page === "short") || (r === "posts" && route.page === "post") || r === "soon-" + route.key);
   });
+  // phone: the menu is one sideways-scrolling row; keep the current page's item in view
+  const act = $("#menu .nav.active"), menu = $("#menu");
+  if (act && menu && menu.scrollWidth > menu.clientWidth && act.dataset.route !== renderList.navSeen) {
+    renderList.navSeen = act.dataset.route;
+    menu.scrollTo({ left: Math.max(0, act.offsetLeft - 12), behavior: "smooth" });
+  }
 }
 
 /* -------------------------------------------------------------- detail */
@@ -470,7 +477,8 @@ function calendarView(items) {
       ${list.map(chip).join("")}</div>`;
   }
   const undated = items.filter((i) => !i.date);
-  const inMonth = items.filter((i) => i.date && i.date.startsWith(`${y}-${pad(m)}`)).length;
+  const agenda = items.filter((i) => i.date && i.date.startsWith(`${y}-${pad(m)}`)).sort((p, q) => p.date.localeCompare(q.date));
+  const inMonth = agenda.length;           // the agenda list under the grid shows only on phones
   return `<div class="cal">
     <div class="cal-head">
       <button class="btn small ghost" data-pact="cal-move" data-m="${prev}" aria-label="Previous month">‹</button>
@@ -481,6 +489,8 @@ function calendarView(items) {
       <span class="cal-key"><i class="ty-short"></i>Short <i class="ty-x"></i>X post <i class="ty-text"></i>Text post</span>
     </div>
     <div class="cal-grid">${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((w) => `<div class="cal-w">${w}</div>`).join("")}${cells}</div>
+    ${agenda.length ? `<div class="cal-agenda">${agenda.map((it) => chip(it).replace('<span class="dot">',
+      `<span class="ag-d">${esc(new Date(it.date + "T12:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric" }))}</span><span class="dot">`)).join("")}</div>` : ""}
     ${undated.length ? `<div class="cal-undated"><b>No date yet</b> <span class="muted small">(${undated.length})</span><div>${undated.map(chip).join("")}</div></div>` : ""}
   </div>`;
 }
@@ -1081,7 +1091,7 @@ function renderSettings() {
 
     <section class="card"><h2>System</h2>
       <div class="sys">
-        <div><span>Dashboard</span><b>${esc(settingsInfo.address)}</b> <span class="lock-tag">local only</span></div>
+        <div><span>Dashboard</span><b>${esc(settingsInfo.address)}</b> <span class="lock-tag">${phoneInfo?.running ? "this computer + home Wi-Fi" : "local only"}</span></div>
         <div><span>Voice for Shorts</span><b>${esc(settingsInfo.voice)}</b></div>
         <div><span>Video engine</span><code>${esc(settingsInfo.engine)}</code></div>
         <div><span>Data folder</span><code>${esc(settingsInfo.data)}</code></div>
@@ -1091,8 +1101,67 @@ function renderSettings() {
     <div class="savebar"><span class="muted small" id="setState">No changes</span>
       <button type="button" class="btn ghost" data-sact="discard">Discard</button>
       <button type="submit" class="btn primary">Save settings</button></div>
-    </form>`;
+    </form>
+    ${phoneCard()}`;
+  loadPhone();
 }
+
+// Phone access over the home Wi-Fi: switched on/off and the code shown only on the computer (the server refuses
+// /api/phone from a phone). Changes apply at once, not with "Save settings".
+let phoneInfo = null;
+async function loadPhone() {
+  try { phoneInfo = await api("/api/phone"); } catch (e) { phoneInfo = { blocked: true }; }
+  const box = $("#phoneCard"); if (box) box.outerHTML = phoneCard();
+  sideNet();
+}
+function sideNet() {
+  const n = $("#sideNet"); if (!n || !phoneInfo) return;
+  n.textContent = phoneInfo.blocked ? "Opened on a phone (home Wi-Fi)" : phoneInfo.running ? "This computer + home Wi-Fi (code)" : "Local only · 127.0.0.1";
+}
+api("/api/phone").then((p) => { phoneInfo = p; sideNet(); }).catch(() => { phoneInfo = { blocked: true }; sideNet(); });
+function phoneCard() {
+  const p = phoneInfo;
+  const head = `<h2>Phone access <span class="muted small">(home Wi-Fi)</span></h2>`;
+  if (!p) return `<section class="card" id="phoneCard">${head}<p class="muted">Loading…</p></section>`;
+  if (p.blocked) return `<section class="card" id="phoneCard">${head}<p class="muted" style="margin-top:0">You are on your phone.
+    Phone access and its code are managed on the computer.</p></section>`;
+  const code = p.code.replace(/(\d{4})(\d{4})/, "$1 $2");
+  return `<section class="card" id="phoneCard">${head}
+    <p class="muted" style="margin-top:0">Open this dashboard on a phone that is on the <b>same Wi-Fi</b> as this computer.
+      It stays closed to the internet, and the phone must type the access code once.</p>
+    <label class="phone-sw"><span class="switch"><input type="checkbox" data-phone="toggle" ${p.enabled ? "checked" : ""}><span></span></span>
+      <b>${p.enabled ? "On" : "Off"}</b></label>
+    ${p.enabled && p.running ? `<div class="phone-box">
+        <div><span class="muted small">1. On the phone, open</span><div class="phone-url"><code>${esc(p.url)}</code>
+          <button type="button" class="btn small" data-phone="copy" data-copy="${esc(p.url)}">Copy</button></div></div>
+        <div><span class="muted small">2. Type the access code</span><div class="phone-code">${esc(code)}</div></div>
+        <div class="muted small">${p.phones} phone${p.phones === 1 ? "" : "s"} signed in.
+          <button type="button" class="btn small ghost danger" data-phone="new-code">New code (signs every phone out)</button></div>
+        <div class="muted small">If the phone cannot open it: Windows may ask once whether Python may use the network —
+          allow <b>Private networks</b> only, and make sure this computer's Wi-Fi is set to <b>Private</b> (not Public).</div>
+      </div>` : ""}
+    ${p.enabled && !p.running ? `<p class="bad-note">Could not start: ${esc(p.error || "unknown problem")}</p>` : ""}
+  </section>`;
+}
+document.addEventListener("change", async (e) => {
+  if (e.target.dataset?.phone !== "toggle") return;
+  const on = e.target.checked;
+  if (on && !(await ask("Open the dashboard on your home Wi-Fi?\n\nPhones on the same Wi-Fi can open it after typing the access code. It stays closed to the internet. You can switch it off here at any time.", { ok: "Switch on" }))) {
+    e.target.checked = false; return;
+  }
+  try { phoneInfo = await post("/api/phone", { enabled: on }); } catch (err) { toast(err.message, true); }
+  const box = $("#phoneCard"); if (box) box.outerHTML = phoneCard();
+  sideNet();
+});
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-phone]"); if (!b || b.dataset.phone === "toggle") return;
+  if (b.dataset.phone === "copy") { navigator.clipboard?.writeText(b.dataset.copy).then(() => toast("Address copied")); return; }
+  if (b.dataset.phone === "new-code") {
+    if (!(await ask("Make a new access code?\n\nEvery phone that is signed in now must type the new code.", { ok: "New code", danger: true }))) return;
+    try { phoneInfo = await post("/api/phone/new-code"); toast("New code made"); } catch (err) { toast(err.message, true); }
+    const box = $("#phoneCard"); if (box) box.outerHTML = phoneCard();
+  }
+});
 const srcRow = (u = "") => `<div class="src-row"><input name="src" type="url" value="${esc(u)}" placeholder="https://dreamsalesjobs.com/…">
   <button type="button" class="btn small ghost danger" data-sact="del-src" title="Remove">✕</button></div>`;
 
@@ -1390,3 +1459,15 @@ function renderPostCompare(d) {
   $("#main").innerHTML = compareShell(d, TYPES[d.type] || "Post", "xact", cols,
     "Each agent wrote its own version from the same sources. Pick the one to continue with; you can still edit, revise and approve it as usual.");
 }
+
+// Phones: tables are shown as stacked cards; each cell gets its column name as a small label (CSS: td::before).
+function labelTables(root = document) {
+  for (const t of root.querySelectorAll("#main table:not([data-lb])")) {
+    const heads = [...t.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+    if (!heads.length) continue;
+    t.dataset.lb = "1";
+    for (const tr of t.querySelectorAll("tbody tr")) [...tr.children].forEach((td, i) => { if (heads[i] && !td.hasAttribute("colspan")) td.dataset.label = heads[i]; });
+  }
+}
+new MutationObserver(() => labelTables()).observe(document.getElementById("main"), { childList: true, subtree: true });
+labelTables();

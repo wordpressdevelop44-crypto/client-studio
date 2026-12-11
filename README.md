@@ -1,7 +1,8 @@
 # Client Studio — Dream Sales Jobs Shorts
 
 A local dashboard for the whole client Short workflow, separate from AgentOS.
-It only runs on this computer (`127.0.0.1:3838`), is not reachable from the internet, and **never posts anything**.
+It runs on this computer (`127.0.0.1:3838`), is not reachable from the internet, and **never posts anything**.
+Optional: Settings > Phone access opens it to phones on the same home Wi-Fi, after an 8-digit access code (off by default).
 
 ## Starting it
 - **Windows:** double-click **`Start Client Studio.bat`**. The black window is the server; close it to stop the dashboard.

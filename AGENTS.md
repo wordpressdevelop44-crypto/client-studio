@@ -14,7 +14,8 @@ It replaces doing the workflow in AgentOS (AgentOS updates overwrite custom code
 - The user is not a developer: give PowerShell commands, not bash.
 
 ## Hard rules (from the user)
-- Run everything **locally**. Never expose the dashboard or an agent to the internet (server binds `127.0.0.1` only).
+- Run everything **locally**. Never expose the dashboard or an agent to the internet (server binds `127.0.0.1`; the only exception is the optional
+  phone access on the home Wi-Fi below: off by default, private addresses only, access code; user decision 2026-12-11).
 - Never write API keys/passwords into code or shared files; ask the user when a credential is needed.
 - **Ask first** before: posting to any platform, signing up / paying for a service, deleting files, installing software, downloading files (say file name, source, size).- Only one agent edits the same code at a time.
 - Free options first; if suggesting paid, give the price and the reason.
@@ -52,6 +53,12 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 - Code and content are separate: code in this repo, content in WORK (`data/`, `briefs/`, `public/images|audio/`, `out/`).
   Old layout → `python tools/migrate_data.py --engine <old engine> [--apply]` (copies only, never overwrites).
   On this PC the old engine `C:\Ghatfan\Coba\short-explainer` is left untouched; `engine/node_modules` is a junction to its node_modules.
+- Phone access (`phone.py`, Settings > Phone access, switched on/off only from the computer): a second listener on this
+  computer's home-network address, same port (`lan_ip()`; env `CLIENT_STUDIO_PHONE_HOST/PORT` for tests). `Handler.phone_gate()`:
+  private client address + Host header = that address (DNS rebinding) + session cookie `cs_phone` (HttpOnly, SameSite=Strict,
+  30 days, max 10) given after the 8-digit code at `POST /phone/login`; 5 wrong codes per address / 30 overall per 15 min lock it.
+  From a phone `/api/phone*` and open-folder are refused. Code + session hashes in `WORK/data/_phone.json` (not in the
+  diagnostics zip). New code = every phone signed out. Windows asks once to let Python use the network: Private networks only.
 - One job at a time (`JOB` in server.py); logs kept in memory and in `WORK/data/logs/<slug>-<kind>.log`.
 - AI agents (`agents.py`, `start_agent` in server.py). Security is enforced by the server, not by the agent:
   each run gets a fresh temp job folder (`cs-agent-*`) with RULES.md (+ CLAUDE.md/AGENTS.md/GEMINI.md), `reference/`
@@ -132,7 +139,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 |---|---|
 | Dashboard code | `server.py`, `static/` |
 | Pop-ups | Never the browser's `confirm()` / `alert()`: use `ask(message, {ok, cancel, danger})` (Promise → true on OK; Esc, Cancel or a click outside → false) and `notice(message)` in `app.js`, dialog `#askDlg` in `index.html`. First paragraph (before a blank line) = title. `danger: true` = red button and Cancel gets the focus |
-| Look & themes | Fonts IBM Plex Sans/Mono (`static/plex-*.woff2`, local). Light/dark toggle in the sidebar (`localStorage cs-theme`, default follows the OS). Dark = `static/theme-dark.css` (tokens + hand fixes) + the generated `DARK-AUTO` block at the end of `style.css`. Motions (copy check, rolling counts, X character ring, sliding menu/tab highlight, stage line fill, job progress bar, loading skeleton, dialog/toast entry): `static/motion.js` + `motion.css`, loaded before `app.js`, off under prefers-reduced-motion. Text contrast must pass WCAG AA (4.5:1, large text 3:1) in both themes (checked 2026-12-11): white text on orange uses `--accent-strong` (#C94F26), not `--accent`/`--orange`; only disabled buttons and locked cards may be dimmer. After changing colours in `style.css`, rerun `python tools/make_dark.py static/style.css` or add the dark rule to `theme-dark.css`. |
+| Look & themes | Fonts IBM Plex Sans/Mono (`static/plex-*.woff2`, local). Light/dark toggle in the sidebar (`localStorage cs-theme`, default follows the OS). Dark = `static/theme-dark.css` (tokens + hand fixes) + the generated `DARK-AUTO` block at the end of `style.css`. Motions (copy check, rolling counts, X character ring, sliding menu/tab highlight, stage line fill, job progress bar, loading skeleton, dialog/toast entry): `static/motion.js` + `motion.css`, loaded before `app.js`, off under prefers-reduced-motion. Text contrast must pass WCAG AA (4.5:1, large text 3:1) in both themes (checked 2026-12-11): white text on orange uses `--accent-strong` (#C94F26), not `--accent`/`--orange`; only disabled buttons and locked cards may be dimmer. Phones (≤ 820 px, checked at 375 px 2026-12-11): the sidebar becomes a sticky top bar with one sideways-scrolling menu row (brand scrolls away), tables stack as labelled cards (`labelTables()` in app.js sets `td[data-label]`), the calendar shows dots plus a month list under it (`.cal-agenda`), touch screens get ≥ 36 px buttons and 16 px inputs (`pointer: coarse`). After changing colours in `style.css`, rerun `python tools/make_dark.py static/style.css` or add the dark rule to `theme-dark.css`. |
 | Content plan / suggestions | `data/_plan.json`, `data/_suggestions.json` |
 | Settings | `data/_settings.json` (missing file = defaults in `DEFAULT_SETTINGS`) |
 | Posted record (manual) | `data/_posted.json` (`"<kind>:<slug>": {platform: date}`) |
@@ -166,7 +173,7 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 204 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 228 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_update.py      # update mechanism on throw-away git repos
 python tests\render_smoke.py     # full voice -> render -> QC -> pack of a sample Short (~4 min, needs internet for the voice)
 ```

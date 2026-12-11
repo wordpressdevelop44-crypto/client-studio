@@ -1,6 +1,6 @@
 """Client Studio — local dashboard for the Dream Sales Jobs Short workflow.
 
-Runs only on this computer (127.0.0.1). Python standard library + Pillow. Windows and macOS.
+Runs on this computer (127.0.0.1); phone access over the home Wi-Fi is optional and off by default (phone.py). Python standard library + Pillow. Windows and macOS.
     python server.py   (Windows)   /   python3 server.py   (macOS)      -> http://127.0.0.1:3838
 
 Code lives here; the video engine is ./engine (Remotion, scripts/make_video.py).
@@ -14,6 +14,7 @@ from pathlib import Path
 
 import agents
 import maintenance
+import phone
 
 HOST = "127.0.0.1"                                   # never anything else: local only
 PORT = int(os.environ.get("CLIENT_STUDIO_PORT") or 3838)   # tests run a second copy on another port
@@ -1643,7 +1644,65 @@ class Handler(BaseHTTPRequestHandler):
 
     def same_origin(self):
         origin = self.headers.get("Origin")
+        if getattr(self.server, "phone", False):
+            return origin in (None, f"http://{self.server.phone_host}")
         return origin in (None, f"http://{HOST}:{PORT}", f"http://localhost:{PORT}")
+
+    def drain(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if 0 < n <= 1_000_000:
+            self.rfile.read(n)              # read the refused body, so the reply is not cut off (Windows)
+
+    def send_html(self, html, code=200, headers=()):
+        body = html.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def phone_gate(self):
+        """True = go on. Requests through the phone (Wi-Fi) listener need a home-network address, the listener's own
+        Host header and a phone session (given after the access code). Local requests pass unchanged."""
+        if not getattr(self.server, "phone", False):
+            return True
+        ip = self.client_address[0]
+        path = urllib.parse.urlparse(self.path).path
+        if not phone.private_ip(ip) or (self.headers.get("Host") or "") != self.server.phone_host or not PHONE.running():
+            self.drain()
+            self.fail("Forbidden", 403)
+            return False
+        if self.command == "POST" and path == "/phone/login":
+            if not self.same_origin():
+                self.drain()
+                self.fail("Forbidden", 403)
+                return False
+            form = dict(urllib.parse.parse_qsl(self.body()[:2000].decode("utf-8", "replace")))
+            tok, err = PHONE.login(ip, form.get("code", ""), self.headers.get("User-Agent", ""))
+            if not tok:
+                self.send_html(phone.login_page(err), 401)
+                return False
+            self.send_response(303)
+            self.send_header("Location", "/")
+            self.send_header("Set-Cookie", f"{phone.COOKIE}={tok}; Path=/; Max-Age={phone.SESSION_DAYS * 86400}; HttpOnly; SameSite=Strict")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return False
+        if not PHONE.session_ok(self.headers.get("Cookie")):
+            self.drain()
+            if path.startswith(("/api/", "/media/")):
+                self.fail("Type the access code on the phone first (reload the page).", 401)
+            else:
+                self.send_html(phone.login_page())
+            return False
+        if path.startswith("/api/phone") or "/open-folder/" in path + "/":
+            self.drain()
+            self.fail("This works only on the computer itself.", 403)
+            return False
+        return True
 
     def send_file(self, path):
         if not path.is_file():
@@ -1680,12 +1739,16 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- routes
     def do_GET(self):
+        if not self.phone_gate():
+            return
         url = urllib.parse.urlparse(self.path)
         parts = [urllib.parse.unquote(p) for p in url.path.strip("/").split("/") if p]
         if not parts:
             return self.send_file(STUDIO / "static" / "index.html")
         if parts[0] == "static" and len(parts) == 2 and re.fullmatch(r"[\w.-]+", parts[1]):
             return self.send_file(STUDIO / "static" / parts[1])
+        if parts == ["api", "phone"]:
+            return self.send_json(PHONE.status())
         if parts == ["api", "videos"]:
             return self.send_json({"videos": sorted((summary(s) for s in list_slugs()), key=lambda v: -v["updated"]),
                                    "job": job_info(), "engine": str(ENGINE), "agent": agent_name()})
@@ -1809,16 +1872,22 @@ class Handler(BaseHTTPRequestHandler):
         return self.fail("Not found", 404)
 
     def do_POST(self):
+        if not self.phone_gate():
+            return
         if not self.same_origin():
-            n = int(self.headers.get("Content-Length") or 0)
-            if 0 < n <= 1_000_000:
-                self.rfile.read(n)          # read the refused body, so the reply is not cut off (Windows)
+            self.drain()
             return self.fail("Forbidden", 403)
         url = urllib.parse.urlparse(self.path)
         parts = [p for p in url.path.strip("/").split("/") if p]
         q = dict(urllib.parse.parse_qsl(url.query))
         if parts == ["api", "stop"]:
             return self.send_json({"ok": stop_job()})
+        if parts == ["api", "phone"]:                         # computer only (phone_gate refuses it from a phone)
+            PHONE.set_enabled(bool(self.json_body().get("enabled")))
+            return self.send_json({"ok": True, **PHONE.status()})
+        if parts == ["api", "phone", "new-code"]:
+            PHONE.new_code()
+            return self.send_json({"ok": True, **PHONE.status()})
         if len(parts) == 3 and parts[:2] == ["api", "pick"] and SLUG_RE.match(parts[2]):
             slug, b = parts[2], self.json_body()
             info = read_json(cand_dir(slug) / "_compare.json", None) or {}
@@ -2030,6 +2099,9 @@ class Handler(BaseHTTPRequestHandler):
         return self.fail("Not found", 404)
 
 
+PHONE = phone.Phone(DATA, PORT, Handler)
+
+
 def platform_name():
     import platform
     return {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, sys.platform) + " " + platform.release()
@@ -2043,6 +2115,12 @@ def main():
     print(f"Work folder (client content): {WORK}", flush=True)
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Client Studio running at http://{HOST}:{PORT}  (Ctrl+C to stop)", flush=True)
+    PHONE.boot()
+    st = PHONE.status()
+    if st["running"]:
+        print(f"Phone access (home Wi-Fi) on: {st['url']}  (access code in Settings > Phone access)", flush=True)
+    elif st["enabled"]:
+        print(f"Phone access is switched on but could not start: {st['error']}", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

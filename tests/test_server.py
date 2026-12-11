@@ -20,7 +20,9 @@ DATA = WORK / "data"
 ENV = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(PORT),
        "CLIENT_STUDIO_TEST": "1", "PYTHONIOENCODING": "utf-8", "CLIENT_STUDIO_OFFLINE": "1",
        "CLIENT_STUDIO_FAKE_AGENT": str(Path(__file__).resolve().parent / "fake_agent.py"),
-       "CLIENT_STUDIO_FAKE_RENDER": str(Path(__file__).resolve().parent / "fake_render.py")}
+       "CLIENT_STUDIO_FAKE_RENDER": str(Path(__file__).resolve().parent / "fake_render.py"),
+       # phone (Wi-Fi) listener: on loopback and the next port in tests, so no real network is opened
+       "CLIENT_STUDIO_PHONE_HOST": "127.0.0.1", "CLIENT_STUDIO_PHONE_PORT": str(PORT + 1)}
 OK, FAIL = [], []
 
 
@@ -578,6 +580,78 @@ def model_tests():
     check("models: back to default", s == 200 and d["settings"]["agentModels"] == {}, d)
 
 
+
+def phone_tests():
+    import http.client, io, zipfile
+    print("\n== K. Phone access over the home Wi-Fi (access code)")
+    PH = f"127.0.0.1:{PORT + 1}"
+
+    def ph(method, path, body=None, host=PH, cookie="", origin=None, ctype="application/json"):
+        c = http.client.HTTPConnection("127.0.0.1", PORT + 1, timeout=10)
+        h = {"Host": host}
+        if cookie:
+            h["Cookie"] = cookie
+        if origin:
+            h["Origin"] = origin
+        if body is not None:
+            h["Content-Type"] = ctype
+        c.request(method, path, body=body, headers=h)
+        r = c.getresponse()
+        out = (r.status, r.read().decode("utf-8", "replace"), dict(r.getheaders()))
+        c.close()
+        return out
+
+    def closed():
+        try:
+            ph("GET", "/")
+            return False
+        except OSError:
+            return True
+
+    s, d, _ = call("/api/phone")
+    check("phone: off by default", s == 200 and d["enabled"] is False and d["running"] is False, d)
+    check("phone: 8-digit access code", len(d.get("code", "")) == 8 and d["code"].isdigit(), d)
+    check("phone: Wi-Fi port closed while off", closed())
+    check("phone: switching on from another site refused", call("/api/phone", {"enabled": True}, origin="http://evil.example")[0] == 403)
+    s, d, _ = call("/api/phone", {"enabled": True})
+    code = d.get("code", "")
+    check("phone: switched on", s == 200 and d["running"] and d["url"] == f"http://{PH}", d)
+    s, body, _ = ph("GET", "/")
+    check("phone: without the code you only get the code page", s == 200 and "access code" in body and "app.js" not in body, body[:200])
+    check("phone: API refused without the code", ph("GET", "/api/videos")[0] == 401)
+    check("phone: media refused without the code", ph("GET", "/media/x/x.mp4")[0] == 401)
+    check("phone: wrong Host header refused (DNS rebinding)", ph("GET", "/", host="evil.example:3838")[0] == 403)
+    s, body, _ = ph("POST", "/phone/login", "code=00000000" if code != "00000000" else "code=11111111", ctype="application/x-www-form-urlencoded")
+    check("phone: wrong code refused", s == 401 and "not right" in body, (s, body[:120]))
+    s, body, hd = ph("POST", "/phone/login", f"code={code[:4]}+{code[4:]}", ctype="application/x-www-form-urlencoded")
+    ck = hd.get("Set-Cookie", "")
+    check("phone: right code gives a session cookie", s == 303 and ck.startswith("cs_phone=") and "HttpOnly" in ck and "SameSite=Strict" in ck, (s, ck))
+    cookie = ck.split(";")[0]
+    check("phone: session opens the dashboard", ph("GET", "/", cookie=cookie)[0] == 200 and "app.js" in ph("GET", "/", cookie=cookie)[1])
+    check("phone: session opens the API", ph("GET", "/api/videos", cookie=cookie)[0] == 200)
+    check("phone: forged cookie refused", ph("GET", "/api/videos", cookie="cs_phone=forged")[0] == 401)
+    check("phone: cannot read the code from the phone", ph("GET", "/api/phone", cookie=cookie)[0] == 403)
+    check("phone: cannot switch phone access from the phone", ph("POST", "/api/phone", "{}", cookie=cookie)[0] == 403)
+    check("phone: open-folder only on the computer", ph("POST", "/api/open-folder/abc", "{}", cookie=cookie)[0] == 403)
+    check("phone: POST from another origin refused", ph("POST", "/api/stop", "{}", cookie=cookie, origin="http://127.0.0.1:%d" % PORT)[0] == 403)
+    check("phone: POST from the phone page works", ph("POST", "/api/stop", "{}", cookie=cookie, origin=f"http://{PH}")[0] == 200)
+    s, d, _ = call("/api/phone")
+    check("phone: signed-in phones counted", d.get("phones") == 1, d)
+    zs, zb, _ = call("/api/diagnostics.zip", raw=True)
+    names = zipfile.ZipFile(io.BytesIO(zb)).namelist() if zs == 200 else []
+    blob = b"".join(zipfile.ZipFile(io.BytesIO(zb)).read(n) for n in names) if names else b""
+    check("phone: code not in the diagnostics zip", zs == 200 and code.encode() not in blob and not any("_phone" in n for n in names), names)
+    s, d, _ = call("/api/phone/new-code", {})
+    check("phone: new code signs phones out", s == 200 and d["code"] != code and d["phones"] == 0
+          and ph("GET", "/api/videos", cookie=cookie)[0] == 401, d)
+    for _ in range(6):
+        s, body, _ = ph("POST", "/phone/login", "code=12", ctype="application/x-www-form-urlencoded")
+    s, body, _ = ph("POST", "/phone/login", f"code={d['code']}", ctype="application/x-www-form-urlencoded")
+    check("phone: too many wrong codes locks the code page", s == 401 and "Too many" in body, (s, body[:120]))
+    s, d, _ = call("/api/phone", {"enabled": False})
+    check("phone: switched off closes the Wi-Fi port", s == 200 and not d["running"] and closed(), d)
+
+
 if __name__ == "__main__":
     proc = start_server()
     try:
@@ -588,6 +662,7 @@ if __name__ == "__main__":
         auto_tests()
         pay_word_tests()
         model_tests()
+        phone_tests()
     finally:
         proc.terminate()
         try:
