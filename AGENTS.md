@@ -157,9 +157,14 @@ GitHub Actions: `.github/workflows/tests.yml` (Linux, every push: server tests +
 `mac.yml` (macOS, only by hand: Actions > Mac test > Run workflow; real installer twice, launcher + setup checks, server/update tests, render smoke, sample video kept 7 days).
 Test switches: `CLIENT_STUDIO_PORT` (server port), `CLIENT_STUDIO_TEST=1` (engine skips AgentOS / Obsidian copies).
 
-## Status (2026-12-10)
-- `hoi-an-relocation-package` — approved by the user, stage *ready* (copy: `out/hoi-an-relocation-package-approved-v1.mp4`). Nothing posted.
+## Status (2026-12-11)
+- `hoi-an-relocation-package` — approved by the user, stage *ready* (copy: `out/hoi-an-relocation-package-approved-v1.mp4`).
+  Made before the dashboard existed, so it has no `data/<slug>.json`: `get_state()` derives the approvals (normal, not lost).
+  Normalised to -14 LUFS on 2026-12-11 (backup `out/hoi-an-relocation-package-before-loudness.mp4`); no music yet (re-render adds it). Nothing posted.
+- `hoi-an-relocation-package-x` — X set made from that Short by Claude, draft, waiting for the user's approval.
 - `check-before-sales-job-abroad` — drafted by Claude via the dashboard (6 scenes, 78 words), **waiting for the user's script approval**; photos not chosen yet.
+- `applying-through-dream-sales-jobs-is-free` — X post draft, waiting for approval.
+- Week plan 14–20 Dec 2026 suggested by Claude (`data/_suggestions.json`), not added to the plan yet.
 
 ## Dashboard menu (agreed with the user 2026-12-10)
 Overview · Content plan · Shorts · X & text posts · Ready to post · Settings. (YouTube long-form was dropped by the user on 2026-12-10: not used.)
@@ -183,9 +188,9 @@ This project follows the Skool course **AI Profit Boardroom → "2: Beginner to 
 | Week | What it teaches | Status in Client Studio |
 |---|---|---|
 | 1 Automate Anything | Pick one repeated task a week, describe it to an agent, test, save as a skill; human may keep the posting step | Same approach |
-| 2 AI Videos | HeyGen avatar + ElevenLabs voice (paid, skipped). SOP "HeyGen Method": hook decides everything, facts only, no invented stories, no income talk, voice 1.1x, music under the voice, audible at half volume, mark AI as "altered content". Editing prompt: cut silences, loudnorm **-14 LUFS**, 1–3 word captions on a dark pill with key words in an orange highlight box, cut/punch-in every 2–5 s + soft whoosh, nothing static > 2 s, one big word per scene, show the real thing (page scrolls of the source site) not text cards, source tag on b-roll, thin progress bar, local fonts, QA 12–15 snapshot frames, repurpose into X/LinkedIn/FB posts | Have: facts-only rules, word-timed captions (`OrangeShort.tsx`), QC frame, AI label, local fonts. All built (loudness, music, key-word highlight, hook effects, site scrolls) (voice 1.1x rejected by the user) |
-| 3 X Posts | One hook inside the tweet; each line on its own line with a blank line between; sentences ≤ 12 words; facts only; CTA tailored to the content; reject worn-out hook **structures**: "Stop paying for X", "X just killed Y", "You're using X wrong", "Everyone is sleeping on X", "I built X in Y time", "No X. No Y. No Z." | Have: ≤ 12 words, facts, link in reply. Missing: hook rule + banned hook structures in `agent/RULES.md` |
-| 4 Shorts | ~30 s / ~75 words; **Hook (3–5 s) → secondary hook (curiosity) → deliver**; facts only from the official site; optionally 3 versions and pick one; every Short points to a funnel (link in bio / pinned comment); post daily, batch a week; AI label on; Instagram max 5 hashtags; Remotion is an accepted editor; posting via Blotato (paid) | Have: length, facts, compare mode, AI label, 5 hashtags, Remotion. Missing: hook/secondary-hook rule, funnel CTA line, weekly batch |
+| 2 AI Videos | HeyGen avatar + ElevenLabs voice (paid, skipped). SOP "HeyGen Method": hook decides everything, facts only, no invented stories, no income talk, voice 1.1x, music under the voice, audible at half volume, mark AI as "altered content". Editing prompt: cut silences, loudnorm **-14 LUFS**, 1–3 word captions on a dark pill with key words in an orange highlight box, cut/punch-in every 2–5 s + soft whoosh, nothing static > 2 s, one big word per scene, show the real thing (page scrolls of the source site) not text cards, source tag on b-roll, thin progress bar, local fonts, QA 12–15 snapshot frames, repurpose into X/LinkedIn/FB posts | Have: facts-only rules, word-timed captions (`OrangeShort.tsx`), QC frame, AI label, local fonts, -14 LUFS loudness, music, key-word highlight, hook effects, site scrolls. Voice 1.1x tried and rejected by the user |
+| 3 X Posts | One hook inside the tweet; each line on its own line with a blank line between; sentences ≤ 12 words; facts only; CTA tailored to the content; reject worn-out hook **structures**: "Stop paying for X", "X just killed Y", "You're using X wrong", "Everyone is sleeping on X", "I built X in Y time", "No X. No Y. No Z." | Have: ≤ 12 words, facts, link in reply, hook rule + banned hook structures (`agent/RULES.md` "Hooks"), posts made from an approved Short |
+| 4 Shorts | ~30 s / ~75 words; **Hook (3–5 s) → secondary hook (curiosity) → deliver**; facts only from the official site; optionally 3 versions and pick one; every Short points to a funnel (link in bio / pinned comment); post daily, batch a week; AI label on; Instagram max 5 hashtags; Remotion is an accepted editor; posting via Blotato (paid) | Have: length, facts, compare mode, AI label, 5 hashtags, Remotion, hook + secondary hook, funnel CTA line, week plan ("Plan a week"). Not built: posting (see Open items) |
 
 Suggested order (all free, user decides): 1) hook rules — **done 2026-12-11**: "Hooks" section in `agent/RULES.md`
 (Shorts + posts), referenced from `post_prompt` / `post_revise_prompt` in server.py;
