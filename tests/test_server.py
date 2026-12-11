@@ -283,12 +283,49 @@ def agent_tests():
         for f in (DATA / "posts" / f"{pslug}.json", DATA / "posts" / f"{pslug}.content.json"):
             f.unlink(missing_ok=True)
 
+        # --- posts from an approved Short
+        short = fixtures.READY
+        s, d, _ = call(f"/api/short-posts/{short}/x", {})
+        check("short posts: X set started from the approved Short", s == 200 and d.get("slug") == f"{short}-x", d)
+        job = wait_job()
+        log = "\n".join(job["log"])
+        check("short posts: agent got the Short's brief", job["ok"] and "short-brief.json" in log, log[-600:])
+        pd = call(f"/api/post/{short}-x")[1]
+        check("short posts: post linked to the Short", pd.get("meta", {}).get("fromShort") == short and pd["problems"] == [],
+              pd.get("meta"))
+        vd = call(f"/api/video/{short}")[1]
+        check("short posts: Short page lists the post", vd.get("shortPosts", {}).get("x", {}).get("slug") == f"{short}-x",
+              vd.get("shortPosts"))
+        check("short posts: second X set refused", call(f"/api/short-posts/{short}/x", {})[0] == 409)
+        s, d, _ = call(f"/api/post/{short}-x/redraft", {})
+        job = wait_job()
+        check("short posts: redraft keeps the Short link", s == 200 and job["ok"] and "short-brief.json" in "\n".join(job["log"])
+              and call(f"/api/post/{short}-x")[1]["meta"].get("fromShort") == short, job["log"][-4:])
+        check("short posts: unapproved script refused", call(f"/api/short-posts/{fixtures.DRAFT}/x", {})[0] == 409
+              and not (DATA / "posts" / f"{fixtures.DRAFT}-x.json").exists())
+        check("short posts: unknown type refused", call(f"/api/short-posts/{short}/video", {})[0] == 404)
+        check("short posts: unknown Short refused", call("/api/short-posts/no-such-short/x", {})[0] == 409)
+        check("short posts: foreign Origin refused", call(f"/api/short-posts/{short}/text", {}, origin="http://evil.example")[0] == 403)
+        for f in (DATA / "posts" / f"{short}-x.json", DATA / "posts" / f"{short}-x.content.json"):
+            f.unlink(missing_ok=True)
+
         call("/api/settings", {"agent": "codex"})
         s, d, _ = call("/api/suggest", {"count": 3})
         job = wait_job()
         sg = json.loads((DATA / "_suggestions.json").read_text(encoding="utf-8"))
         check("Codex: suggestions cleaned", job["ok"] and [(i["topic"], i["url"]) for i in sg["items"]] ==
               [("Fake topic one", "https://dreamsalesjobs.com/blog/x"), ("Fake topic two", "")], sg)
+        (DATA / "_suggestions.json").unlink()
+
+        # --- a week plan: one topic per day, with dates inside that week only
+        check("week plan: bad start date refused", call("/api/suggest", {"week": "next monday"})[0] == 400)
+        s, d, _ = call("/api/suggest", {"week": "2026-12-14"})
+        job = wait_job()
+        sg = json.loads((DATA / "_suggestions.json").read_text(encoding="utf-8"))
+        check("week plan: started and labelled", s == 200 and job["ok"] and job["label"].endswith("is planning a week"), job["label"])
+        check("week plan: 7 dated topics, other dates dropped", sg.get("week") == "2026-12-14"
+              and [i["date"] for i in sg["items"]] == [f"2026-12-{n}" for n in range(14, 21)], sg)
+        check("week plan: plan itself untouched", (DATA / "_plan.json").read_bytes() == plan_before)
         (DATA / "_suggestions.json").unlink()
 
         s, d, _ = call("/api/draft", {"topic": "ZZ broken [bad-json]", "slug": "zz-agent-broken", "notes": "[bad-json]"})
@@ -386,12 +423,53 @@ def setup_tests():
     check("update: foreign Origin refused", call("/api/update", {}, origin="http://evil.example")[0] == 403)
 
 
+def page_tests():
+    print("\n== G. Website (page) scenes: refusals and checks only, no real capture")
+    import fixtures as fx
+    slug = "zz-page"
+    b = fx.brief(slug, "draft")
+    b["scenes"][2]["bg"] = {"page": "page-1.jpg", "url": "https://dreamsalesjobs.com/recruitment-facts", "section": "Facts"}
+    (WORK / "briefs" / f"{slug}.json").write_text(json.dumps(b), encoding="utf-8")
+    fx.photos_for(WORK, b)
+    (DATA / f"{slug}.json").write_text(json.dumps({"scriptApproved": True, "history": []}), encoding="utf-8")
+    try:
+        d = call(f"/api/video/{slug}")[1]
+        check("page: listed as a website capture", [x["file"] for x in d.get("pages", [])] == ["page-1.jpg"]
+              and d["pages"][0]["exists"] is False, d.get("pages"))
+        check("page: missing capture keeps the Short in the photo step", d.get("stage") == "photos", d.get("stage"))
+        check("page: render refused while the capture is missing", call(f"/api/render/{slug}", {})[0] == 409)
+        check("page: bad file name refused", call(f"/api/page/{slug}?file=../x.jpg", {})[0] == 400)
+        check("page: capture no scene uses refused", call(f"/api/page/{slug}?file=page-2.jpg", {})[0] == 400)
+        check("page: foreign Origin refused", call(f"/api/page/{slug}?file=page-1.jpg", {}, origin="http://evil.example")[0] == 403)
+        b["scenes"][2]["bg"]["url"] = "https://evil.example/recruitment-facts"
+        (WORK / "briefs" / f"{slug}.json").write_text(json.dumps(b), encoding="utf-8")
+        s, d, _ = call(f"/api/page/{slug}?file=page-1.jpg", {})
+        check("page: non-dreamsalesjobs.com page refused", s == 400 and "dreamsalesjobs.com" in (d.get("error") or ""), d)
+        check("page: nothing saved", not (WORK / "public" / "images" / slug / "page-1.jpg").exists())
+        # brief check (make_video.py --check)
+        b["scenes"][0]["bg"] = dict(b["scenes"][2]["bg"])
+        (WORK / "briefs" / f"{slug}.json").write_text(json.dumps(b), encoding="utf-8")
+        r = subprocess.run([sys.executable, str(STUDIO / "engine" / "scripts" / "make_video.py"), slug, "--check"],
+                           capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CLIENT_STUDIO_HOME": str(WORK),
+                                                                                  "CLIENT_STUDIO_TEST": "1"})
+        out = r.stdout
+        check("page check: hook cannot be a website scene", "scene 1 (the hook) cannot be a website scene" in out, out[-600:])
+        check("page check: only one website scene", "at most one website" in out, out[-600:])
+        check("page check: url must be on dreamsalesjobs.com", "needs \"url\" on dreamsalesjobs.com" in out, out[-600:])
+        check("page check: missing capture reported", "website capture not found" in out, out[-600:])
+    finally:
+        for f in (WORK / "briefs" / f"{slug}.json", DATA / f"{slug}.json"):
+            f.unlink(missing_ok=True)
+        shutil.rmtree(WORK / "public" / "images" / slug, ignore_errors=True)
+
+
 if __name__ == "__main__":
     proc = start_server()
     try:
         tests()
         agent_tests()
         setup_tests()
+        page_tests()
     finally:
         proc.terminate()
         try:

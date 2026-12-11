@@ -76,9 +76,9 @@ html.theme-switching .theme-toggle svg { transition: transform .55s cubic-bezier
 }
 
 /* Setup & help */
-:root[data-theme="dark"] .check.bad { border-color: #5A2A25; }
-:root[data-theme="dark"] .check.bad .check-ico { background: #3A1A17; }
-:root[data-theme="dark"] .check.warn .check-ico, :root[data-theme="dark"] .check.warn .check-fix { color: #F5B166; }
+:root[data-theme="dark"] .scheck.bad { border-color: #5A2A25; }
+:root[data-theme="dark"] .scheck.bad .check-ico { background: #3A1A17; }
+:root[data-theme="dark"] .scheck.warn .check-ico, :root[data-theme="dark"] .scheck.warn .check-fix { color: #F5B166; }
 
 /* compare drafts */
 [data-theme="dark"] .agent-pick .pick-one:has(input:checked) { background: rgba(232, 102, 58, .16); }

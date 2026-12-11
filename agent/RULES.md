@@ -12,14 +12,37 @@ Brief format: `README.md` next to the template the request names (scene types, f
 1. **Facts.** Read the source page(s) in the request, or the client's site: dreamsalesjobs.com
    `recruitment-facts` and `blog/` pages carry dated confirmations. Collect only facts stated there, with their dates.
 2. **Draft the brief.** Copy the template to `<slug>.json` with `"status": "draft"`.
-   - 5–6 scenes, about 60–85 words of voiceover: hook question → 2–3 sourced facts → "check first" checklist → soft closing question.
-   - Use the 4 scene types; vary backgrounds (photo, navy card, cream card). Headline lines short (≤ ~12 characters at default size).
+   - 5–6 scenes, about 60–85 words of voiceover: hook (scene 1) → secondary hook (start of scene 2) → 2–3 sourced facts →
+     "check first" checklist → soft closing question. Follow "Hooks" below.
+   - Use the 4 scene types; vary backgrounds (photo, navy card, cream card, at most one website scene). Headline lines short (≤ ~12 characters at default size).
    - Fill `facts`, `sources`, `sourceLine`, `posting`.
    - Posting: Instagram max 5 hashtags; 3 X posts ≤ 280 characters by X counting (links count 23, arrows/bullets count 2: use "-"),
      sentences ≤ 12 words, the link only in `xReply`.
+   - Funnel: every caption ends by telling people where to learn more or apply, in one short line, matched to the topic.
+     Links are not clickable there, so: `tiktok` / `instagram` → "… link in bio." (e.g. "Both roles and how to apply: link in bio.");
+     `youtubeTitle` stays a title (no CTA); `facebook` / `linkedin` → the real dreamsalesjobs.com link (e.g. "Details: dreamsalesjobs.com/recruitment-facts");
+     X → the link stays only in `xReply`, which says what they will find there. Never promise jobs, pay or results.
    - Photos are named `bg-1.jpg`, `bg-2.jpg`, … in the scenes. They do not exist yet. Never download anything.
-   - Run the check command from the request and fix every PROBLEM except missing photos.
+   - Website scene (optional, at most 1 per Short, never scene 1): to show the real source page, use
+     `"bg": {"page": "page-1.jpg", "url": "<a dreamsalesjobs.com page that is in "sources">", "section": "<exact heading text on that page>"}`.
+     The page scrolls slowly behind the scene. Pick a section whose nearby text has no pay, bonus, commission, advance or
+     money amounts (the capture stops above such text and is refused if too little is left). Best for scenes that say
+     "here's what the page says". The picture is captured later, when the person clicks; never fetch it yourself.
+   - Run the check command from the request and fix every PROBLEM except missing photos and missing website captures.
 3. The person approves the script, chooses photos and starts the render in the dashboard. Not your job.
+
+## Hooks (Shorts and posts)
+The first line decides if people keep watching or reading.
+- **Hook** (first line, read in 3–5 seconds, ≤ ~10 words): anyone in the audience understands it at once
+  (an English-speaking salesperson thinking about work abroad), and it makes them curious. Not only for a small niche.
+  Good shapes: "Thinking about X? Check this first.", "3 things to know before you X.", "Most people skip this when they X.",
+  "Moving abroad for sales? Here's what's actually included."
+- **Secondary hook** (next line): one reason to keep going, e.g. "Most people forget to ask this." / "Here's what the listing says."
+- Then deliver exactly what the hook promised. No filler.
+- The hook must still be true and backed by the source. No hype, clickbait, fear, "breaking news", or shocking claims.
+- Never use these worn-out hook structures (also with other words): "Stop paying for X", "X just killed Y",
+  "You're using X wrong", "Everyone is sleeping on X", "I built X in Y time", "No X. No Y. No Z.".
+- Simple words, short sentences (≤ 12 words). X posts: each sentence on its own line, with an empty line between lines.
 
 ## Content rules (always)
 - Facts only from the source, with dates. Every on-screen fact has a source line.

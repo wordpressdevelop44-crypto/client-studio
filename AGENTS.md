@@ -97,17 +97,19 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 | `POST /api/approve-script/<slug>` | runs `--check`, sets `scriptApproved` |
 | `POST /api/photo/<slug>?file=bg-N.jpg` `{source}` | downloads from images.unsplash.com only (user clicked approve) |
 | `POST /api/photo/<slug>?file=bg-N.jpg&mode=upload` | raw image body; all photos fitted to 1080×1920 JPEG |
+| `POST /api/page/<slug>?file=page-N.jpg` | the person clicked "Capture page": `engine/scripts/capture_page.mjs` (Remotion's headless Chrome over DevTools, Node built-in WebSocket) saves a 1080 px wide picture of the brief's `bg.section` on `bg.url` (dreamsalesjobs.com only). It stops above the first pay/bonus/commission/advance/money text (`capture_stop()`), is refused when < 820 CSS px are left, and the server re-checks the captured text with `EARN_BLOCK_RE`/`MONEY_RE`/`EARN_WARN_RE` before keeping it |
 | `POST /api/render/<slug>` | sets brief `status: approved`, runs full pipeline; copies an approved video to `out/<slug>-approved-vN.mp4` first |
 | `POST /api/approve-video/<slug>`, `/api/open-folder/<slug>`, `/api/stop` | — |
 | `GET /api/plan` | content plan items (+ linked Short stage), Claude's topic suggestions, suggest job |
 | `POST /api/plan` · `/api/plan/<id>` · `/api/plan/<id>/delete` | add / update / remove a plan item (`topic, type short\|x\|text, platforms, date, url, status idea\|progress\|ready\|posted, notes`) |
 | `POST /api/plan/<id>/start` | Short / X / text: starts the Claude draft, links the slug, returns `route` |
+| `POST /api/short-posts/<short>/x\|text` `{agents?}` | posts that retell an approved Short (script approved): post slug `<short>-x` / `<short>-text`, meta `fromShort`, agent gets the brief as `reference/short-brief.json` and may use only its facts; one of each type per Short (409 after); redraft/revise keep the link. Short detail returns `shortPosts` |
 | `GET /api/posts` · `GET /api/post/<slug>` | text posts list / detail (+ `problems`, `warnings`, X-weighted `counts`) |
 | `POST /api/posts/draft` `{topic, type x\|text, url, notes}` | Claude writes `data/posts/<slug>.content.json` and runs `server.py --check-post <slug>` itself |
 | `POST /api/post/<slug>/save\|revise\|redraft\|approve\|unapprove` | hand edits (remove approval), Claude revision, approve only with 0 problems |
 | `GET /api/ready` · `POST /api/ready/mark` `{kind short\|post, slug, platform, posted}` | approved Shorts (from `-posting.md`) and posts grouped per platform; the user marks each platform as posted by hand (plan row → *posted* when all are done) |
 | `GET /api/settings` · `POST /api/settings` | client profile (used in post/suggest prompts), fact sources (dreamsalesjobs.com only), extra blocked words (block post approval), platforms on/off + handle (never passwords) |
-| `POST /api/suggest` `{count, notes}` · `/api/suggestions/dismiss` `{topic}` | Claude reads dreamsalesjobs.com and writes `data/_suggestions.json`; nothing enters the plan until the user adds it |
+| `POST /api/suggest` `{count, notes, week?}` · `/api/suggestions/dismiss` `{topic}` | Claude reads dreamsalesjobs.com and writes `data/_suggestions.json`; nothing enters the plan until the user adds it. `week: "YYYY-MM-DD"` = week plan: one topic per day for 7 days (~4 Shorts, 2 X, 1 text), topics without a date in that week are dropped; UI "Add all N to plan" |
 
 ### Files
 | What | Where |
@@ -135,7 +137,7 @@ Repo: private GitHub `wordpressdevelop44-crypto/client-studio` (branch `main`). 
 
 ### Tooling notes
 - Voice: edge-tts 7.4.1, `en-US-AndrewMultilingualNeural`; cached per scene in `public/audio/<slug>/voice-cache.json`.
-- No system ffmpeg: QC uses Remotion's bundled ffmpeg (`npx.cmd remotion ffmpeg`, only the `scale` filter) + Python/Pillow.
+- No system ffmpeg: QC uses Remotion's bundled ffmpeg (`npx.cmd remotion ffmpeg`, small filter set: `scale`, `crop`, `loudnorm`, `volume`, `amix`, `atempo`, `silencedetect`…; encoders aac, libmp3lame, opus) + Python/Pillow.
 - Write JSON as UTF-8 without BOM (`load_brief` tolerates a BOM via utf-8-sig).
 - Windows: `claude` is `C:\Users\LENOVO\.local\bin\claude.exe`; use `npx.cmd` / `npm.cmd`.
 
@@ -143,11 +145,11 @@ Repo: private GitHub `wordpressdevelop44-crypto/client-studio` (branch `main`). 
 ```powershell
 python C:\Proyek\client-studio\server.py      # or double-click "Start Client Studio.bat"
 ```
-Preview tool config: `C:\Proyek\agent-os\.claude\launch.json` → `client-studio` (port 3838).
+Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-os\.claude\launch.json`) → `client-studio` (port 3838).
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 153 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 179 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_update.py      # update mechanism on throw-away git repos
 python tests\render_smoke.py     # full voice -> render -> QC -> pack of a sample Short (~4 min, needs internet for the voice)
 ```
@@ -170,5 +172,23 @@ UI routes: `#/overview`, `#/plan`, `#/shorts`, `#/shorts/<slug>`, `#/posts`, `#/
 1. **Posting** not wired. Options researched: Upload-Post (free 10 uploads/mo, no TikTok on free; paid ~USD 16–24/mo), Blotato (~USD 29/mo), official APIs (YouTube/TikTok unaudited apps post private only; Meta Graph works for own accounts; X pay-per-use; LinkedIn page posting needs approval). User must choose; every post needs confirmation; set the AI label correctly.
 2. Photo search is manual (Unsplash blocks scripted page fetches): user copies the image address; the server downloads only from images.unsplash.com.
 3. Ideas not started: more styles beyond Editorial Orange.
+
+## Reference course (Skool)
+This project follows the Skool course **AI Profit Boardroom → "2: Beginner to Expert Roadmap 2026"**
+(`https://www.skool.com/ai-profit-lab-7462/classroom`, needs the member login in Chrome). Read in full on 2026-12-11
+(lesson text + linked Google Docs; not the videos, not the file attachments `Video Editing Skill`, `faceless-video.zip`,
+`explainer-editor.zip`, not the bonus "Focus Protocol" course). Their tone (polarising, "rant", hype) and income talk do
+**not** apply: the client content rules above always win.
+
+| Week | What it teaches | Status in Client Studio |
+|---|---|---|
+| 1 Automate Anything | Pick one repeated task a week, describe it to an agent, test, save as a skill; human may keep the posting step | Same approach |
+| 2 AI Videos | HeyGen avatar + ElevenLabs voice (paid, skipped). SOP "HeyGen Method": hook decides everything, facts only, no invented stories, no income talk, voice 1.1x, music under the voice, audible at half volume, mark AI as "altered content". Editing prompt: cut silences, loudnorm **-14 LUFS**, 1–3 word captions on a dark pill with key words in an orange highlight box, cut/punch-in every 2–5 s + soft whoosh, nothing static > 2 s, one big word per scene, show the real thing (page scrolls of the source site) not text cards, source tag on b-roll, thin progress bar, local fonts, QA 12–15 snapshot frames, repurpose into X/LinkedIn/FB posts | Have: facts-only rules, word-timed captions (`OrangeShort.tsx`), QC frame, AI label, local fonts. All built (loudness, music, key-word highlight, hook effects, site scrolls) (voice 1.1x rejected by the user) |
+| 3 X Posts | One hook inside the tweet; each line on its own line with a blank line between; sentences ≤ 12 words; facts only; CTA tailored to the content; reject worn-out hook **structures**: "Stop paying for X", "X just killed Y", "You're using X wrong", "Everyone is sleeping on X", "I built X in Y time", "No X. No Y. No Z." | Have: ≤ 12 words, facts, link in reply. Missing: hook rule + banned hook structures in `agent/RULES.md` |
+| 4 Shorts | ~30 s / ~75 words; **Hook (3–5 s) → secondary hook (curiosity) → deliver**; facts only from the official site; optionally 3 versions and pick one; every Short points to a funnel (link in bio / pinned comment); post daily, batch a week; AI label on; Instagram max 5 hashtags; Remotion is an accepted editor; posting via Blotato (paid) | Have: length, facts, compare mode, AI label, 5 hashtags, Remotion. Missing: hook/secondary-hook rule, funnel CTA line, weekly batch |
+
+Suggested order (all free, user decides): 1) hook rules — **done 2026-12-11**: "Hooks" section in `agent/RULES.md`
+(Shorts + posts), referenced from `post_prompt` / `post_revise_prompt` in server.py;
+2) loudness — **done 2026-12-11**: after render `normalize_loudness()` brings audio to -14 LUFS / peak -1.5 dBTP (bundled ffmpeg `loudnorm`, 2-pass linear, video stream copied); QC checks -14 ±1 LUFS and peak ≤ -1 dBTP; 3) key-word highlight + cut effects — **done 2026-12-11** in `OrangeShort.tsx`: **hook only** (user found it too busy on every scene): one orange highlight box per caption line in scene 1 (number > accent headline > headline > chips/steps, or scene `highlight`), photo punch-in on scene 1, white flash + whoosh on the scene 1 → 2 change (`HOOK_CHANGES`); calm extras on every scene: thin orange underline under the key word in later scenes, thin orange progress bar along the top edge (`make_whoosh()` writes `WORK/public/sfx/whoosh-v1.wav`, our own synthesised sound; brief `"sfx": false` turns it off); 4) voice 1.1x — tried 2026-12-11 with samples, **user chose normal speed** (`rate` stays `+0%`); 5) funnel CTA — **done 2026-12-11**: captions end with one line on where to learn more/apply (TikTok/IG "link in bio", FB/LinkedIn the dreamsalesjobs.com link, X link only in the reply) in `agent/RULES.md` + `post_rules()`. 6) posts from a Short — **done 2026-12-11**: card "Posts from this Short" on the Short page (`/api/short-posts`). 7) week plan — **done 2026-12-11**: Suggest topics > "Plan a week" (dated topics, "Add all to plan"). 8) music — **done 2026-12-11** (user listened and approved it as is, on by default): `make_music()` in make_video.py synthesises our own 24 s seamless loop (Am-F-C-G pad + bass + soft arpeggio, no download/licence) to `WORK/public/music/calm-pad-v1.wav` once; `OrangeShort.tsx` `<Music>` plays it at volume 0.10 (~20 dB under the voice) as back-to-back Sequences (not `<Audio loop>`: its volume frame restarts each repeat, which broke the fade-out); brief `"music": false` turns it off. 9) site scrolls — **done 2026-12-11**: scene `bg: {page, url, section}` (max one, not the hook), Short page card "Capture page", `PageScroll` in OrangeShort.tsx (lightly dimmed, then 78% dark under the text, 3 px/frame scroll, address label). Note: on recruitment-facts the package sections sit next to the bonuses, so they are refused; blog pages work.
 
 AgentOS (`C:\Proyek\agent-os`, localhost:3737) still exists with a parallel setup (skill `client-short`, `~/.agentic-os/claude-projects/claude-default`), but the user now prefers Client Studio.

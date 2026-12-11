@@ -72,6 +72,8 @@ if "[silent]" not in prompt:
         elif rel.endswith(".photos.json"):
             write(rel, {"bg-1.jpg": "hoi an lantern night", "bg-2.jpg": "beach", "../evil.jpg": "x"})
         elif rel.startswith("data/posts/"):
+            if (job / "reference" / "short-brief.json").exists():   # "posts from this Short": the approved brief is given
+                emit("tool", "reference/short-brief.json")
             write(rel, {"title": "Fake post", "blocks": [
                 {"key": "x1", "label": "X post 1", "text": "Applying is free.\nQuestions?"},
                 {"key": "x2", "label": "X post 2", "text": "Two sales roles in Hoi An.\nCurious?"},
@@ -80,6 +82,12 @@ if "[silent]" not in prompt:
                 {"key": "evil", "label": "not allowed", "text": "dropped"}],
                 "facts": [{"claim": "Applying is free", "source": "Recruitment Facts"}],
                 "sources": [{"name": "Recruitment Facts", "url": "https://dreamsalesjobs.com/recruitment-facts", "checked": "2026-12-10"}]})
+        elif rel == "data/_suggestions.json" and "Week plan:" in prompt:
+            days = re.search(r"dated ([0-9-]+(?:, [0-9-]+)*)", prompt).group(1).split(", ")
+            write(rel, {"items": [{"topic": f"Week topic {i + 1}", "type": "short" if i % 2 == 0 else "x", "date": d,
+                                   "url": "https://dreamsalesjobs.com/recruitment-facts", "why": "Helps."} for i, d in enumerate(days)]
+                        + [{"topic": "Off-week topic", "type": "short", "date": "2020-01-01"},     # must be dropped
+                           {"topic": "Undated topic", "type": "x"}]})
         elif rel == "data/_suggestions.json":
             write(rel, {"items": [{"topic": "Fake topic one", "type": "short", "url": "https://dreamsalesjobs.com/blog/x", "why": "Helps."},
                                   {"topic": "Fake topic two", "type": "x", "url": "https://evil.example/", "why": "Link is dropped."},

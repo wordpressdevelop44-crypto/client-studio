@@ -163,8 +163,14 @@
     <form method="dialog" id="suggestForm">
       <h2>Suggest topics with <span class="agent-name">Claude</span></h2>
       <p class="muted"><span class="agent-name">Claude</span> reads dreamsalesjobs.com and suggests topics that can be backed by facts on those pages. Nothing is added to the plan until you pick it.</p>
-      <label>How many topics
+      <label>What
+        <select name="mode"><option value="ideas" selected>Topic ideas (no dates)</option><option value="week">Plan a week: one topic per day, with dates</option></select>
+      </label>
+      <label data-mode="ideas">How many topics
         <select name="count"><option>5</option><option selected>10</option><option>15</option></select>
+      </label>
+      <label data-mode="week" hidden>Week starts on
+        <input type="date" name="week">
       </label>
       <label>Focus (optional)
         <textarea name="notes" rows="2" placeholder="e.g. more about visas and the first week in Hoi An"></textarea>

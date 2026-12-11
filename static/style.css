@@ -1,3 +1,4 @@
+[hidden] { display: none !important; }
 /* Fonts: IBM Plex Sans + IBM Plex Mono, SIL Open Font License 1.1 (see /static/OFL-IBM-Plex.txt) */
 /* Type: IBM Plex Sans (UI) + IBM Plex Mono (data, labels, counts). Files are local in /static. */
 @font-face { font-family: "IBM Plex Sans"; src: url("/static/plex-sans.woff2") format("woff2"); font-weight: 100 700; font-style: normal; font-display: swap; }
@@ -121,6 +122,7 @@ label input, label textarea { margin-top: 5px; font-weight: 400; }
 .ph { border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; background: #fff; }
 .ph .frame { aspect-ratio: 9/16; background: var(--cream); border-radius: 9px; overflow: hidden; display: grid; place-items: center; color: var(--muted); font-size: 12px; text-align: center; }
 .ph .frame img { width: 100%; height: 100%; object-fit: cover; }
+.ph .frame.page img { object-fit: cover; object-position: top; }
 .ph-empty { padding: 6px 12px; border: 1px dashed #CBBFAF; border-radius: 99px; }
 .ph .name { font-weight: 700; font-size: 13px; display: flex; justify-content: space-between; align-items: center; }
 .ph .hint { font-size: 12px; color: var(--muted); }
@@ -282,6 +284,7 @@ table.plan td.late { color: var(--bad); }
 .sg .tt { font-weight: 700; font-size: 13.5px; }
 .sg .why { font-size: 12.5px; color: var(--muted); flex: 1; }
 .sg .row { margin-top: 4px; }
+.sg-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 
 /* shorts home + soon */
 .short-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
@@ -541,15 +544,15 @@ dialog::backdrop { background: rgba(15, 23, 42, .35); }
 }
 
 /* ---- Setup & help ---- */
-.checks { display: grid; gap: 6px; }
-.check { display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: start; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); }
+.schecks { display: grid; gap: 6px; }
+.scheck { display: grid; grid-template-columns: 26px 1fr; gap: 10px; align-items: start; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); }
 .check-ico { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; }
-.check.ok .check-ico { background: var(--ok-bg); color: var(--ok); }
-.check.warn .check-ico { background: var(--warn-bg); color: #B54708; }
-.check.bad { border-color: #F3C4BE; }
-.check.bad .check-ico { background: #FDECEA; color: var(--bad); }
+.scheck.ok .check-ico { background: var(--ok-bg); color: var(--ok); }
+.scheck.warn .check-ico { background: var(--warn-bg); color: #B54708; }
+.scheck.bad { border-color: #F3C4BE; }
+.scheck.bad .check-ico { background: #FDECEA; color: var(--bad); }
 .check-fix { color: var(--bad); margin-top: 4px; }
-.check.warn .check-fix { color: #B54708; }
+.scheck.warn .check-fix { color: #B54708; }
 .update-box { border: 1px solid var(--accent); background: var(--accent-soft); border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
 .update-box ul { margin: 6px 0; padding-left: 18px; }
 

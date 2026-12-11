@@ -179,9 +179,19 @@ function photoCard(d) {
       <label class="upload">or upload your own file<input type="file" accept="image/jpeg,image/png,image/webp" data-upload="${esc(p.file)}"></label>
     </div>`;
   }).join("");
-  return `<section class="card ${locked ? "locked" : ""}"><h2><span class="n">2</span>Background photos</h2>
+  const pages = (d.pages || []).map((p) => {
+    const host = p.url.replace(/^https?:\/\/(www\.)?/, "");
+    return `<div class="ph">
+      <div class="name"><span>${esc(p.file)} · website</span>${p.exists ? `<span class="done-note">✓ ${p.kb} KB</span>` : ""}</div>
+      <div class="frame page">${p.exists ? `<img src="/media/${esc(d.slug)}/${esc(p.file)}?v=${Date.now()}" alt="${esc(p.file)}">` : `<span class="ph-empty">Not captured yet</span>`}</div>
+      <div class="hint">Section “${esc(p.section || "top of the page")}” on <a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(host)} ↗</a></div>
+      <button class="btn small primary" data-act="capture" data-file="${esc(p.file)}">${p.exists ? "Capture again" : "Capture page"}</button>
+      <div class="hint muted">Scrolls slowly behind the scene. Pay, bonus and commission lines are never captured.</div>
+    </div>`;
+  }).join("");
+  return `<section class="card ${locked ? "locked" : ""}"><h2><span class="n">2</span>Background photos${pages ? " &amp; website" : ""}</h2>
     ${locked ? `<p class="lock-note">Approve the script first.</p>` : `<p class="muted" style="margin-top:0">Photos are only downloaded when you click “Approve & download”. Source: Unsplash (free license, not Unsplash+). Every photo is cropped to 1080×1920 automatically.</p>`}
-    <div class="photos">${cards || "<p class='muted'>This script uses no photos.</p>"}</div></section>`;
+    <div class="photos">${cards + pages || "<p class='muted'>This script uses no photos.</p>"}</div></section>`;
 }
 
 function renderCard(d) {
@@ -227,6 +237,28 @@ function resultCard(d) {
   </section>`;
 }
 
+/* One Short -> an X set and a LinkedIn + Facebook post, written from the approved brief's facts only. */
+const SHORT_POST_TYPES = [["x", "X posts", "3 X posts + a reply with the link"], ["text", "LinkedIn + Facebook", "one post for each"]];
+const POST_STATUS = { writing: "Being written", choose: "Choose a draft", draft: "Draft · needs approval", approved: "Approved", failed: "Not written" };
+function shortPostsCard(d) {
+  if (!d.brief) return "";
+  const approved = d.state.scriptApproved || d.brief.status === "approved";
+  const sp = d.shortPosts || {};
+  const rows = SHORT_POST_TYPES.map(([k, label, what]) => {
+    const p = sp[k];
+    return `<div class="row" style="justify-content:space-between;margin:8px 0">
+      <div><b>${esc(label)}</b> <span class="muted small">· ${esc(what)}</span></div>
+      ${p ? `<a class="btn small" href="#/posts/${esc(p.slug)}">${esc(POST_STATUS[p.status] || p.status)} · Open →</a>`
+          : `<button class="btn small" data-act="short-posts" data-kind="${k}" ${approved && !d.job?.running ? "" : "disabled"}>Write with ${esc(AGENT)}</button>`}
+    </div>`;
+  }).join("");
+  return `<section class="card"><h2>Posts from this Short</h2>
+    <p class="muted">Same story as the video, in each platform's own words. Only the facts already approved in this script are used.</p>
+    ${approved ? "" : `<p class="hint muted">Approve the script first.</p>`}
+    ${rows}
+  </section>`;
+}
+
 function renderDetail(d) {
   if (d.compare) return renderCompare(d);
   const idx = STAGES.indexOf(d.stage);
@@ -242,6 +274,7 @@ function renderDetail(d) {
     ${scriptCard(d)}
     ${photoCard(d)}
     ${renderCard(d)}
+    ${shortPostsCard(d)}
     ${hist ? `<section class="card"><h2>History</h2><ul class="history">${hist}</ul></section>` : ""}`;
   const log = $("#joblog"); if (log) log.scrollTop = log.scrollHeight;
 }
@@ -321,9 +354,11 @@ function suggestionsBox(job) {
   if (!items.length && !running && !failed) return "";
   return `<section class="card sugg"><h2>Suggested by ${AGENT}${sg.at ? `<span class="muted small">· ${esc(sg.at)}</span>` : ""}</h2>
     ${running || failed ? jobBox(job) : ""}
-    ${items.length ? `<p class="muted" style="margin-top:0">Pick the ones you like. Adding opens a form so you can set the date and platforms.</p>
+    ${items.length ? `<div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <p class="muted" style="margin:0">${sg.week ? `A week plan from ${niceDate(sg.week)}. Add it all, or pick day by day.` : "Pick the ones you like. Adding opens a form so you can set the date and platforms."}</p>
+        ${sg.week ? `<button class="btn small primary" data-pact="accept-all">Add all ${items.length} to plan</button>` : ""}</div>
       <div class="sugg-grid">${items.map((s, i) => `<div class="sg">
-        <div class="sg-top"><span class="type">${esc(TYPES[s.type] || s.type)}</span></div>
+        <div class="sg-top"><span class="type">${esc(TYPES[s.type] || s.type)}</span>${s.date ? `<span class="muted small">${niceDate(s.date)}</span>` : ""}</div>
         <div class="tt">${esc(s.topic)}</div>
         <div class="why">${esc(s.why)}</div>
         ${s.url ? `<a class="src" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.url.replace(/^https?:\/\/(www\.)?/, ""))} ↗</a>` : ""}
@@ -526,10 +561,22 @@ document.addEventListener("click", async (e) => {
       if (!confirm(`Download this photo from Unsplash and save it as ${file}?\n\n${src}\n\nSize about 300–600 KB.`)) return;
       return act(async () => { const r = await post(`/api/photo/${s}?file=${encodeURIComponent(file)}`, { source: src }); delete keep["src-" + file]; toast(`${file} saved (${r.kb} KB)`); });
     }
+    case "capture": {
+      const file = b.dataset.file, pg = (detail.pages || []).find((x) => x.file === file);
+      if (!pg || !confirm(`Open ${pg.url} in a hidden browser on this computer and save a picture of the section “${pg.section || "top of the page"}” as ${file}?\n\nIt stops above any pay, bonus or commission text. About 5–10 seconds, about 300 KB.`)) return;
+      b.disabled = true; b.textContent = "Capturing…";
+      return act(async () => { const r = await post(`/api/page/${s}?file=${encodeURIComponent(file)}`); toast(`${file} saved (${r.kb} KB)`); });
+    }
     case "render":
       if (!confirm("Start rendering? It takes about 3–5 minutes and runs on this computer.")) return;
       return act(() => post(`/api/render/${s}`), "Render started");
     case "approve-video": return act(() => post(`/api/approve-video/${s}`), "Video approved");
+    case "short-posts":
+      try {
+        const r = await post(`/api/short-posts/${s}/${b.dataset.kind}`);
+        toast(`${AGENT} started writing the post`); location.hash = "#/posts/" + r.slug;
+      } catch (err) { toast(err.message, true); }
+      return;
     case "open-folder": return act(() => post(`/api/open-folder/${s}`));
     case "copy": {
       const p = postingBlocks(detail.posting)[+b.dataset.i];
@@ -570,11 +617,24 @@ $("#planForm").addEventListener("submit", async (e) => {
   } catch (err) { toast(err.message, true); }
 });
 
+/* week plan: the dialog shows either the topic count or the week's first day */
+function nextMonday() {
+  const d = new Date(); d.setDate(d.getDate() + ((8 - d.getDay()) % 7 || 7));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function suggestMode() {
+  const f = $("#suggestForm");
+  f.querySelectorAll("[data-mode]").forEach((el) => (el.hidden = el.dataset.mode !== f.mode.value));
+}
+$("#suggestForm").mode.addEventListener("change", suggestMode);
+
 $("#suggestForm").addEventListener("submit", async (e) => {
   if (e.submitter?.value !== "ok") return;
   e.preventDefault();
   try {
-    await post("/api/suggest", { count: +e.target.count.value, notes: e.target.notes.value });
+    const week = e.target.mode.value === "week" ? e.target.week.value : "";
+    if (e.target.mode.value === "week" && !week) return toast("Choose the first day of the week.", true);
+    await post("/api/suggest", { count: +e.target.count.value, notes: e.target.notes.value, week });
     $("#suggestDlg").close(); toast(`${AGENT} is reading dreamsalesjobs.com…`); refresh(true);
   } catch (err) { toast(err.message, true); }
 });
@@ -601,10 +661,25 @@ document.addEventListener("click", async (e) => {
       } catch (err) { toast(err.message, true); }
       return;
     }
-    case "suggest": $("#suggestForm").reset(); return $("#suggestDlg").showModal();
+    case "suggest": {
+      const f = $("#suggestForm"); f.reset(); f.week.value = nextMonday(); suggestMode();
+      return $("#suggestDlg").showModal();
+    }
     case "accept": {
       const s = sugg(); if (!s) return;
-      return openPlanDlg({ topic: s.topic, type: TYPES[s.type] ? s.type : "short", url: s.url, notes: s.why, _suggestion: s.topic }, "Add suggested topic");
+      return openPlanDlg({ topic: s.topic, type: TYPES[s.type] ? s.type : "short", url: s.url, notes: s.why, date: s.date || "", _suggestion: s.topic }, "Add suggested topic");
+    }
+    case "accept-all": {
+      const list = (plan.suggestions.items || []).slice();
+      if (!list.length || !confirm(`Add all ${list.length} topics to the plan, with their dates?\n\nNothing is written or posted yet: each one still waits for you to click Start.`)) return;
+      return act(async () => {
+        for (const s of list) {
+          const type = TYPES[s.type] ? s.type : "short";
+          await post("/api/plan", { topic: s.topic, type, url: s.url, notes: s.why, date: s.date || "", status: "idea",
+                                    platforms: DEFAULT_PLATFORMS[type].filter(pfOn) });
+          await post("/api/suggestions/dismiss", { topic: s.topic });
+        }
+      }, `${list.length} topics added to the plan`);
     }
     case "dismiss": {
       const s = sugg(); if (!s) return;
@@ -683,7 +758,8 @@ function renderPost(d) {
   const warns = d.content && d.warnings.length ? `<div class="checks-box warn"><b>Please double-check</b><ul>${d.warnings.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : "";
 
   $("#main").innerHTML = `
-    <div class="head"><div><div class="eyebrow">${esc(TYPES[d.type])}</div><h1>${esc(d.title)}</h1><div class="slug">${esc(d.slug)}</div></div>
+    <div class="head"><div><div class="eyebrow">${esc(TYPES[d.type])}</div><h1>${esc(d.title)}</h1><div class="slug">${esc(d.slug)}</div>
+      ${d.meta?.fromShort ? `<div class="small muted">Made from the Short <a href="#/shorts/${esc(d.meta.fromShort)}">${esc(d.meta.fromShort)}</a></div>` : ""}</div>
       <span class="badge p-${esc(d.stage)}">${esc(d.stageLabel)}</span></div>
     ${jobBox(d.job)}
     ${!d.content ? (running ? `<p class="muted">${AGENT} is reading the source and writing the post. This page fills in automatically.</p>`
@@ -1043,7 +1119,7 @@ function renderSetup() {
 
     <section class="card"><h2><span class="n">1</span>Ready to work?</h2>
       <p class="muted" style="margin-top:0">${bad ? `${bad} item(s) must be fixed before everything works.` : warn ? "All required parts work. The notes below are optional." : "All parts are installed and working."}</p>
-      <div class="checks">${d.checks.map((c) => `<div class="check ${c.level}">
+      <div class="schecks">${d.checks.map((c) => `<div class="scheck ${c.level}">
         <span class="check-ico" aria-hidden="true">${LEVEL_ICON[c.level]}</span>
         <div><b>${esc(c.label)}</b> <span class="muted small">${esc(c.value || "")}</span>
           ${c.fix ? `<div class="check-fix small">${esc(c.fix)}</div>` : ""}</div></div>`).join("")}</div>

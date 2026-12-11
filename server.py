@@ -83,8 +83,22 @@ def photo_names(brief):
     return names
 
 
+PAGE_RE = re.compile(r"page-\d{1,2}\.jpg")
+PAGE_CSS_HEIGHT = 1000        # CSS px of the page section captured (x 2.5 = 2500 px tall picture)
+
+
+def page_scenes(brief):
+    """Scenes whose background is a scrolling capture of a dreamsalesjobs.com page: [{file, url, section}]."""
+    out = []
+    for sc in brief.get("scenes", []):
+        bg = sc.get("bg") or {}
+        if bg.get("page") and not any(x["file"] == bg["page"] for x in out):
+            out.append({"file": str(bg["page"]), "url": str(bg.get("url") or ""), "section": str(bg.get("section") or "")})
+    return out
+
+
 def stage_of(slug, brief, st):
-    photos = photo_names(brief)
+    photos = photo_names(brief) + [x["file"] for x in page_scenes(brief)]
     missing = [p for p in photos if not (IMAGES / slug / p).exists()]
     has_video = (OUT / f"{slug}.mp4").exists()
     if st.get("videoApproved") and has_video:
@@ -142,11 +156,15 @@ def detail(slug):
                        "kb": round(f.stat().st_size / 1024) if f.exists() else None,
                        "search": (st.get("photoSearch") or {}).get(name, "")})
     text = lambda p: p.read_text(encoding="utf-8") if p.exists() else ""
-    s.update({"brief": brief, "state": st, "photos": photos,
+    pages = [x | {"exists": (IMAGES / slug / x["file"]).exists(),
+                  "kb": round((IMAGES / slug / x["file"]).stat().st_size / 1024) if (IMAGES / slug / x["file"]).exists() else None}
+             for x in page_scenes(brief)]
+    s.update({"brief": brief, "state": st, "photos": photos, "pages": pages,
               "posting": text(OUT / f"{slug}-posting.md"), "qc": text(OUT / f"{slug}-qc.md"),
               "hasVideo": (OUT / f"{slug}.mp4").exists(),
               "hasSheet": (OUT / f"{slug}-qc.jpg").exists(),
-              "approvedCopies": sorted(p.name for p in OUT.glob(f"{slug}-approved-v*.mp4"))})
+              "approvedCopies": sorted(p.name for p in OUT.glob(f"{slug}-approved-v*.mp4")),
+              "shortPosts": short_posts(slug)})
     return s
 
 
@@ -453,8 +471,17 @@ def check_post_content(kind):
     return check
 
 
-def check_suggestions(obj):
+def week_days(start):
+    """The 7 dates (YYYY-MM-DD) of a week plan that starts on `start`."""
+    import datetime
+    d0 = datetime.date.fromisoformat(start)
+    return [(d0 + datetime.timedelta(days=i)).isoformat() for i in range(7)]
+
+
+def check_suggestions(obj, week=None):
+    """week: start date of a week plan; then every topic needs one of its 7 dates (others are dropped)."""
     need(isinstance(obj, dict) and isinstance(obj.get("items"), list), 'needs "items"')
+    days = week_days(week) if week else []
     items = []
     for it in obj["items"][:30]:
         if not isinstance(it, dict) or not str(it.get("topic", "")).strip() or it.get("type") not in ("short", "x", "text"):
@@ -462,10 +489,18 @@ def check_suggestions(obj):
         url = str(it.get("url") or "").strip()
         if url and urllib.parse.urlparse(url).hostname not in SOURCE_HOSTS:
             url = ""
-        items.append({"topic": str(it["topic"]).strip()[:200], "type": it["type"], "url": url[:300],
-                      "why": str(it.get("why") or "").strip()[:400]})
-    need(items, "no usable topics")
-    return {"at": time.strftime("%Y-%m-%d %H:%M"), "items": items}
+        item = {"topic": str(it["topic"]).strip()[:200], "type": it["type"], "url": url[:300],
+                "why": str(it.get("why") or "").strip()[:400]}
+        if week:
+            if str(it.get("date") or "") not in days:
+                continue
+            item["date"] = it["date"]
+        items.append(item)
+    need(items, "no usable topics" + (f" with a date from {days[0]} to {days[-1]}" if week else ""))
+    out = {"at": time.strftime("%Y-%m-%d %H:%M"), "items": sorted(items, key=lambda x: x.get("date", ""))}
+    if week:
+        out["week"] = week
+    return out
 
 
 def files_note(keep):
@@ -623,6 +658,55 @@ def save_photo(slug, name, data, origin):
     (folder / name).write_bytes(jpg)
     log_event(slug, f"Photo {name} saved ({origin}, {round(len(jpg) / 1024)} KB)")
     return round(len(jpg) / 1024)
+
+
+# Page captures: phone-width picture of one section of a dreamsalesjobs.com page, made only when the person clicks.
+CAPTURE_LOCK = threading.Lock()
+# the capture stops just above the first of these (pay, bonus, commission, advance, money amounts, salary, earnings)
+def capture_stop():
+    return "|".join(f"(?:{r.pattern})" for r in (EARN_BLOCK_RE, MONEY_RE)) + r"|\bsalar(?:y|ies)\b|\bearnings?\b|\bincome\b"
+
+
+def capture_page(slug, name):
+    if not PAGE_RE.fullmatch(name):
+        raise ValueError("Invalid capture name.")
+    brief = read_json(BRIEFS / f"{slug}.json", None) or {}
+    scene = next((x for x in page_scenes(brief) if x["file"] == name), None)
+    if scene is None:
+        raise ValueError("No scene uses this capture.")
+    u = urllib.parse.urlparse(scene["url"])
+    if u.scheme != "https" or u.hostname not in SOURCE_HOSTS:
+        raise ValueError("Only dreamsalesjobs.com pages can be captured.")
+    node = shutil.which("node")
+    if not node:
+        raise ValueError("Node.js was not found (it is needed to capture pages). See Setup & help.")
+    folder = IMAGES / slug
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / f".{name}.part"
+    if not CAPTURE_LOCK.acquire(blocking=False):
+        raise ValueError("Another page is being captured. Try again in a few seconds.")
+    try:
+        r = subprocess.run([node, str(ENGINE / "scripts" / "capture_page.mjs"), scene["url"], str(tmp), str(PAGE_CSS_HEIGHT),
+                            scene["section"], capture_stop()], capture_output=True, text=True, encoding="utf-8", timeout=120,
+                           cwd=str(ENGINE))
+        if r.returncode != 0:
+            raise ValueError((r.stderr.strip().splitlines() or ["The page could not be captured."])[-1][:300])
+        info = json.loads(r.stdout.strip().splitlines()[-1])
+        text = str(info.get("text") or "")
+        hits = sorted({m.group(0) for rx in (EARN_BLOCK_RE, MONEY_RE, EARN_WARN_RE) for m in rx.finditer(text)})
+        if hits or not text.strip():
+            raise ValueError(f"Not saved: the captured part mentions {', '.join(hits)}. Choose another section."
+                             if hits else "Not saved: the page text could not be checked.")
+        os.replace(tmp, folder / name)
+    except subprocess.TimeoutExpired:
+        raise ValueError("The page took too long to capture. Try again.")
+    finally:
+        CAPTURE_LOCK.release()
+        tmp.unlink(missing_ok=True)
+    kb = round((folder / name).stat().st_size / 1024)
+    where = f'"{scene["section"]}" on ' if scene["section"] else ""
+    log_event(slug, f"Page capture {name} saved ({where}{scene['url']}, {kb} KB)")
+    return kb
 
 
 # ---------------------------------------------------------------- render ----
@@ -812,18 +896,23 @@ def free_slug(text):
     return slug
 
 
-def suggest_prompt(n, notes):
+def suggest_prompt(n, notes, week=None):
+    days = week_days(week) if week else []
+    week_rule = f"""
+   Week plan: exactly one topic per day, {len(days)} topics, dated {", ".join(days)} ("date" field).
+   About 4 "short", 2 "x" and 1 "text"; spread the types over the week (not two of the same type in a row when you can avoid it).
+   Vary the angle from day to day (package, roles, first week, checks before you go, life in Hoi An...).""" if week else ""
     existing = "\n".join(f"- {x['topic']}" for x in plan_load()) or "(none yet)"
     videos = "\n".join(f"- {summary(s)['title']}" for s in list_slugs()) or "(none yet)"
     return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT write a video brief and do NOT make a video.
-Task: suggest {n} content topics for this client: {client_about()}
+Task: {f"plan one week of content, {days[0]} to {days[-1]}" if week else f"suggest {n} content topics"} for this client: {client_about()}
 The content is faceless and posted to {", ".join(n_ for k, n_ in PLATFORM_NAMES.items() if get_settings()["platforms"][k]["on"])}.
 
 1. Read the dreamsalesjobs.com pages in sources/ (already downloaded as plain text for you; each file starts with its URL).
    Use only dreamsalesjobs.com pages.
 2. Every topic must be fully answerable with facts stated on one of those pages. Do not invent anything.
 3. Never suggest topics about earnings: no OTE, salary figures, commission, bonuses, the advance, or income promises.{extra_rules()}
-4. Mix the types: mostly "short", some "x" (standalone X post) and a few "text" (LinkedIn/Facebook post). No long videos.
+4. Mix the types: mostly "short", some "x" (standalone X post) and a few "text" (LinkedIn/Facebook post). No long videos.{week_rule}
 5. Skip anything already planned or made:
 Planned:
 {existing}
@@ -832,7 +921,7 @@ Already made:
 Notes from the person: {notes or "(none)"}
 
 Write data/_suggestions.json as UTF-8 JSON (no BOM), exactly this shape:
-{{"at": "<YYYY-MM-DD HH:MM>", "items": [{{"topic": "<short English title>", "type": "short|x|text",
+{{"at": "<YYYY-MM-DD HH:MM>", "items": [{{"topic": "<short English title>", "type": "short|x|text",{' "date": "<YYYY-MM-DD>",' if week else ""}
   "url": "<the dreamsalesjobs.com page the facts come from>", "why": "<one English sentence: why this helps candidates>"}}]}}
 {files_note(["data/_suggestions.json"])}
 End with a 1-line summary in English."""
@@ -1081,27 +1170,40 @@ def post_rules(kind):
         return f"""Blocks (keys in this order): "x1", "x2", "x3" = three different standalone X posts (not a thread), each one an
 alternative way to tell the topic, ending with a short question; "reply" = the first reply that carries the source link.
 - Each block max {X_LIMIT} characters the way X counts them (links count 23; emoji and symbols like arrows/bullets count 2: use "-").
-- No links in x1/x2/x3. The link goes only in "reply". At most 2 hashtags per post (0-1 is better)."""
+- No links in x1/x2/x3. The link goes only in "reply". At most 2 hashtags per post (0-1 is better).
+- "reply" says in a few words what they will find at the link (e.g. "Both roles and confirmed terms: <link>"). No promises."""
     return f"""Blocks (keys in this order): "linkedin" = a LinkedIn post (professional, first person as Jeff the recruiter,
 short paragraphs, a list with "-", a question at the end, source link at the end, 2-3 hashtags, max {LINKEDIN_LIMIT} characters);
-"facebook" = a shorter, friendlier Facebook post (3-6 short lines, a question, the source link)."""
+"facebook" = a shorter, friendlier Facebook post (3-6 short lines, a question, the source link).
+- Both end with one short line saying where to learn more or apply, with the dreamsalesjobs.com link (e.g. "Details: <link>").
+  Never promise jobs, pay or results."""
 
 
-def post_prompt(slug, kind, topic, url, notes):
+SHORT_REF = "reference/short-brief.json"   # an approved Short's brief, given to the agent for "posts from this Short"
+
+
+def post_prompt(slug, kind, topic, url, notes, from_short=None):
     out = post_rel(slug)
     labels = ", ".join(f'{{"key": "{k}", "label": "{l}", "text": "..."}}' for k, l in POST_BLOCKS[kind])
+    short_note = f"""
+This post is made from an approved Short (video) with the same topic. Its approved brief is {SHORT_REF}: the scenes'
+"voiceover", "facts", "sources" and "posting". Tell the same story in the post's own words, for this platform.
+Use ONLY the facts listed in its "facts" (you may re-read its source pages to confirm them); add no new facts.
+Copy the facts and sources you use into your file.
+""" if from_short else ""
     return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT write a video brief and do NOT make a video.
 Write a standalone {"X post set" if kind == "x" else "LinkedIn + Facebook text post"} for this client: {client_about()}
 - topic: {topic}
 - source link: {url or "(none given: use the dreamsalesjobs.com pages in sources/)"}
 - notes from the person: {notes or "(none)"}
-{SOURCES_NOTE}
+{short_note}{SOURCES_NOTE}
 
 Client rules (strict):
 - Facts only from the source page(s), stated as they are. No invented stats, quotes, testimonials or stories.
 - Never mention earnings: no OTE, salary figures, commission, bonuses, the USD 1,000 advance, or any income promise.
 - Prices only as "about / advertised / listed".
 - English. Plain, honest, no hype, no clickbait.{extra_rules()}
+- Hooks: follow the "Hooks" section of RULES.md in your working folder (the first line of every block).
 {post_rules(kind)}
 
 Write {out} as UTF-8 JSON (no BOM), exactly this shape:
@@ -1113,7 +1215,7 @@ Write {out} as UTF-8 JSON (no BOM), exactly this shape:
 End with a 1-line summary in English."""
 
 
-def post_revise_prompt(slug, kind, feedback):
+def post_revise_prompt(slug, kind, feedback, from_short=False):
     return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT write a video brief and do NOT make a video.
 Revise {post_rel(slug)} according to this feedback from the person:
 ---
@@ -1121,9 +1223,10 @@ Revise {post_rel(slug)} according to this feedback from the person:
 ---
 Keep the same JSON shape and block keys. Same client rules: facts only from the source pages, no earnings/OTE/commission/bonus/advance,
 prices only as "about / advertised / listed", nothing invented.{extra_rules()}
+Keep the "Hooks" section of RULES.md (the first line of every block).
 {post_rules(kind)}
 {SOURCES_NOTE}
-If facts change, update "facts" and "sources".
+If facts change, update "facts" and "sources".{f" This post retells an approved Short: use only the facts in {SHORT_REF}." if from_short else ""}
 {check_step(f"{CHECK_POST} {slug}", "the rules above").replace("(except missing photos). " + CHECK_NOTE, "(rewrite the file).")}
 {files_note([post_rel(slug)])}
 End with a 1-line summary in English of what changed."""
@@ -1135,17 +1238,19 @@ def post_rel(slug):
 
 def post_job(slug, kind, label, prompt, url, compare=None):
     multi = compare and len(set(compare)) > 1
+    short = (post_meta(slug) or {}).get("fromShort")
     return start_agent(
         slug, "post-draft" if "writing" in label else "post-revise", label, prompt,
         outputs=[(post_rel(slug), check_post_content(kind), post_content_path(slug), True)],
         inputs={post_rel(slug): post_content_path(slug), f"data/posts/{slug}.json": post_meta_path(slug),
-                "data/_settings.json": SETTINGS_PATH},
+                "data/_settings.json": SETTINGS_PATH,
+                **({SHORT_REF: BRIEFS / f"{short}.json"} if short and SLUG_RE.match(short) else {})},
         urls=[url] if url else get_settings()["sources"], follow_max=0 if url else 8, commands=[CHECK_POST],
         domains=[urllib.parse.urlparse(url).hostname] if url else [],
         on_done=after_post_compare(slug) if multi else after_post(slug), compare=compare)
 
 
-def start_post_draft(slug, kind, topic, url, notes, plan_id=None, compare=None):
+def start_post_draft(slug, kind, topic, url, notes, plan_id=None, compare=None, from_short=None):
     if kind not in POST_BLOCKS:
         return False, "Unknown post type."
     if url and urllib.parse.urlparse(url).scheme not in ("http", "https"):
@@ -1153,11 +1258,52 @@ def start_post_draft(slug, kind, topic, url, notes, plan_id=None, compare=None):
     if busy():
         return False, f"Another job is already running: {JOB['label']} ({JOB['slug']})."
     write_json(post_meta_path(slug), {"title": topic, "type": kind, "status": "writing", "planId": plan_id,
+                                      **({"fromShort": from_short} if from_short else {}),
                                       "request": {"topic": topic, "url": url, "notes": notes},
                                       "created": time.strftime("%Y-%m-%d %H:%M"),
                                       "history": [{"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Draft requested: " + topic}]})
-    return post_job(slug, kind, "{agent} is writing the post", lambda: post_prompt(slug, kind, topic, url, notes), url,
-                    compare=compare)
+    return post_job(slug, kind, "{agent} is writing the post",
+                    lambda: post_prompt(slug, kind, topic, url, notes, from_short=from_short), url, compare=compare)
+
+
+SHORT_POST_KINDS = {"x": "x", "text": "text"}   # post type -> slug suffix
+
+
+def short_post_slug(short, kind):
+    return f"{short}-{SHORT_POST_KINDS[kind]}"
+
+
+def short_posts(short):
+    """Posts already made from this Short: {kind: {slug, status}}."""
+    out = {}
+    for kind in SHORT_POST_KINDS:
+        meta = post_meta(short_post_slug(short, kind))
+        if meta and meta.get("fromShort") == short:
+            out[kind] = {"slug": short_post_slug(short, kind), "status": meta.get("status", "draft")}
+    return out
+
+
+def start_posts_from_short(short, kind, compare=None):
+    """X set or LinkedIn + Facebook post that retells an approved Short, using only that brief's facts."""
+    if kind not in SHORT_POST_KINDS:
+        return False, "Unknown post type.", None
+    brief = read_json(BRIEFS / f"{short}.json", None)
+    if brief is None:
+        return False, "Short not found.", None
+    if not get_state(short).get("scriptApproved") and brief.get("status") != "approved":
+        return False, "Approve the Short's script first: posts may only use approved facts.", None
+    slug = short_post_slug(short, kind)
+    if post_meta_path(slug).exists():
+        return False, "Posts of this type were already made from this Short. Open them to revise.", slug
+    if busy():
+        return False, f"Another job is already running: {JOB['label']} ({JOB['slug']}).", None
+    url = next((s.get("url", "") for s in brief.get("sources", [])
+                if (urllib.parse.urlparse(s.get("url", "")).hostname or "").endswith("dreamsalesjobs.com")), "")
+    ok, msg = start_post_draft(slug, kind, brief.get("title") or short, url, f"Made from the Short '{short}'",
+                               compare=compare, from_short=short)
+    if not ok:
+        post_meta_path(slug).unlink(missing_ok=True)
+    return ok, msg, slug
 
 
 def after_post_compare(slug):
@@ -1445,7 +1591,7 @@ class Handler(BaseHTTPRequestHandler):
             allowed = {f"{slug}.mp4": OUT / f"{slug}.mp4", f"{slug}-qc.jpg": OUT / f"{slug}-qc.jpg"}
             if name in allowed:
                 return self.send_file(allowed[name])
-            if re.fullmatch(r"bg-\d+\.jpg", name):
+            if re.fullmatch(r"bg-\d+\.jpg", name) or PAGE_RE.fullmatch(name):
                 return self.send_file(IMAGES / slug / name)
         return self.fail("Not found", 404)
 
@@ -1480,14 +1626,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(f"Another job is already running: {JOB['label']} ({JOB['slug']}).", 409)
             post_set_status(slug, "draft", "Revision requested: " + fb[:120])
             url = (meta.get("request") or {}).get("url", "")
-            ok, msg = post_job(slug, kind, "{agent} is revising the post", lambda: post_revise_prompt(slug, kind, fb), url)
+            ok, msg = post_job(slug, kind, "{agent} is revising the post",
+                               lambda: post_revise_prompt(slug, kind, fb, bool(meta.get("fromShort"))), url)
             return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
         if action == "redraft":
             if busy():
                 return self.fail(f"Another job is already running: {JOB['label']} ({JOB['slug']}).", 409)
             r = meta.get("request") or {}
             ok, msg = start_post_draft(slug, kind, r.get("topic") or meta.get("title", slug), r.get("url", ""),
-                                       r.get("notes", ""), meta.get("planId"))
+                                       r.get("notes", ""), meta.get("planId"), from_short=meta.get("fromShort"))
             return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
         if action == "approve":
             content = read_json(post_content_path(slug), None)
@@ -1559,8 +1706,15 @@ class Handler(BaseHTTPRequestHandler):
             b = self.json_body()
             n = max(3, min(15, int(b.get("count") or 10)))
             notes = (b.get("notes") or "").strip()[:500]
-            ok, msg = start_agent(SUGGEST_SLUG, "suggest", "{agent} is suggesting topics", lambda: suggest_prompt(n, notes),
-                                  outputs=[("data/_suggestions.json", check_suggestions, SUGG_PATH, True)],
+            week = str(b.get("week") or "").strip() or None
+            if week:
+                try:
+                    week_days(week)
+                except ValueError:
+                    return self.fail("Week start must be a date like 2026-12-14.")
+            ok, msg = start_agent(SUGGEST_SLUG, "suggest", "{agent} is planning a week" if week else "{agent} is suggesting topics",
+                                  lambda: suggest_prompt(n, notes, week),
+                                  outputs=[("data/_suggestions.json", lambda o: check_suggestions(o, week), SUGG_PATH, True)],
                                   urls=get_settings()["sources"], follow_max=12)
             return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
         if parts == ["api", "suggestions", "dismiss"]:
@@ -1627,6 +1781,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"ok": ok, "slug": slug, "error": None if ok else msg}, 200 if ok else 409)
         if len(parts) == 4 and parts[:2] == ["api", "post"] and SLUG_RE.match(parts[2]):
             return self.post_action(parts[2], parts[3])
+        if len(parts) == 4 and parts[:2] == ["api", "short-posts"] and SLUG_RE.match(parts[2]) and parts[3] in SHORT_POST_KINDS:
+            ok, msg, slug = start_posts_from_short(parts[2], parts[3], compare=clean_compare(self.json_body().get("agents")))
+            return self.send_json({"ok": ok, "slug": slug, "error": None if ok else msg}, 200 if ok else 409)
 
         if len(parts) != 3 or parts[0] != "api" or not SLUG_RE.match(parts[2]):
             return self.fail("Not found", 404)
@@ -1657,7 +1814,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(f"Wait for {agent_name()} to finish first.", 409)
             check = subprocess.run([sys.executable, str(ENGINE / "scripts" / "make_video.py"), slug, "--check"],
                                    cwd=str(ENGINE), env=ENV, capture_output=True, text=True, encoding="utf-8")
-            problems = [l.strip() for l in check.stdout.splitlines() if "PROBLEM" in l and "photo" not in l.lower()]
+            problems = [l.strip() for l in check.stdout.splitlines() if "PROBLEM" in l and "photo" not in l.lower()
+                        and "capture not found" not in l]
             if problems:
                 return self.fail("The brief still has problems:\n" + "\n".join(problems))
             st["scriptApproved"] = True
@@ -1679,6 +1837,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(str(e))
             except Exception as e:  # noqa: BLE001
                 return self.fail(f"Could not save the photo: {e}")
+            return self.send_json({"ok": True, "kb": kb})
+
+        if action == "page":
+            if busy() and JOB.get("slug") == slug:
+                return self.fail(f"Wait for {agent_name()} to finish first.", 409)
+            try:
+                kb = capture_page(slug, q.get("file", ""))
+            except ValueError as e:
+                return self.fail(str(e))
             return self.send_json({"ok": True, "kb": kb})
 
         if action == "render":

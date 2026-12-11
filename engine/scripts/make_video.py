@@ -16,7 +16,7 @@ Safety rules built in:
 - Missing photos stop the run; nothing is downloaded by this script.
 - Nothing is posted anywhere.
 """
-import argparse, asyncio, hashlib, json, math, os, re, shutil, subprocess, sys
+import argparse, asyncio, hashlib, json, math, os, re, shutil, subprocess, sys, urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent          # engine code (Remotion project)
@@ -28,7 +28,7 @@ PUBLIC = WORK / "public"
 TESTING = os.environ.get("CLIENT_STUDIO_TEST") == "1"
 FPS, TRANSITION, BUFFER, LAST_HOLD = 30, 16, 22, 18
 SCENE_TYPES = {"title", "steps", "chips", "checklist"}
-DEFAULT_VOICE, DEFAULT_RATE = "en-US-AndrewMultilingualNeural", "+0%"
+DEFAULT_VOICE, DEFAULT_RATE = "en-US-AndrewMultilingualNeural", "+0%"  # 1.1x was tried 2026-12-11; user kept normal
 
 
 class BriefError(Exception):
@@ -76,9 +76,26 @@ def validate(brief):
         if "photo" in bg:
             if not (PUBLIC / "images" / brief["slug"] / bg["photo"]).exists():
                 problems.append(f"scene {i}: photo not found: public/images/{brief['slug']}/{bg['photo']}")
+        elif "page" in bg:
+            if not re.fullmatch(r"page-\d{1,2}\.jpg", str(bg["page"])):
+                problems.append(f'scene {i}: "page" must be named page-1.jpg, page-2.jpg ...')
+            host = urllib.parse.urlparse(str(bg.get("url") or "")).hostname or ""
+            if host not in ("dreamsalesjobs.com", "www.dreamsalesjobs.com"):
+                problems.append(f'scene {i}: a page background needs "url" on dreamsalesjobs.com')
+            elif not any(str(s.get("url", "")).split("#")[0].rstrip("/") == str(bg["url"]).split("#")[0].rstrip("/")
+                         for s in brief.get("sources", [])):
+                problems.append(f'scene {i}: the page "url" must also be listed in "sources"')
+            if not (PUBLIC / "images" / brief["slug"] / str(bg["page"])).exists():
+                problems.append(f"scene {i}: website capture not found: public/images/{brief['slug']}/{bg['page']} "
+                                "(click Capture page in the dashboard)")
         elif bg.get("color") not in ("navy", "cream"):
-            problems.append(f'scene {i}: bg needs "photo" or "color": navy|cream')
+            problems.append(f'scene {i}: bg needs "photo", "page" or "color": navy|cream')
         words += len(s.get("voiceover", "").split())
+    page_at = [i for i, s in enumerate(scenes, 1) if "page" in (s.get("bg") or {})]
+    if len(page_at) > 1:
+        problems.append(f"use at most one website (page) scene; found scenes {page_at}")
+    if 1 in page_at:
+        problems.append("scene 1 (the hook) cannot be a website scene: use a photo")
     if words and not 45 <= words <= 110:
         problems.append(f"voiceover is {words} words; aim for ~60-85 (25-35 s)")
     return problems, words
@@ -124,6 +141,108 @@ async def tts_scene(text, voice, rate, out_mp3):
     raise RuntimeError(f"TTS failed for {out_mp3.name}")
 
 
+WHOOSH_FILE, WHOOSH_VERSION = "sfx/whoosh-v1.wav", 1
+
+
+def make_whoosh(path, rate=48000, seconds=0.55, seed=7):
+    """A soft stereo whoosh made from filtered noise (our own sound: no download, no licence).
+    The filter opens and closes while the sound pans left -> right; peak about -6 dBFS."""
+    import random, struct, wave
+
+    rnd = random.Random(seed)
+    n = int(rate * seconds)
+    out, lp1, lp2 = [], 0.0, 0.0
+    for i in range(n):
+        x = i / n
+        env = math.sin(math.pi * min(1.0, x / 0.85)) ** 2 if x < 0.85 else 0.0   # swell, then fade
+        fc = 250 + 2600 * math.sin(math.pi * x) ** 1.5                            # filter sweep up and down
+        a = 1 - math.exp(-2 * math.pi * fc / rate)
+        noise = rnd.uniform(-1, 1)
+        lp1 += a * (noise - lp1)          # low-pass
+        lp2 += (a * 0.25) * (lp1 - lp2)   # lower low-pass; the difference is a soft band-pass
+        s = (lp1 - lp2) * env
+        pan = 0.2 + 0.6 * x
+        out.append((s * math.cos(pan * math.pi / 2), s * math.sin(pan * math.pi / 2)))
+    peak = max(max(abs(l), abs(r)) for l, r in out) or 1.0
+    gain = 0.5 / peak  # -6 dBFS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"".join(struct.pack("<hh", int(l * gain * 32767), int(r * gain * 32767)) for l, r in out))
+
+
+MUSIC_FILE = "music/calm-pad-v1.wav"   # bump the version when make_music changes, so old files are not reused
+MUSIC_SECONDS = 24.0                    # length of the loop make_music writes (4 chords x 2 bars at 80 bpm)
+MUSIC_VOLUME = 0.10                     # under the voice: about 20 dB quieter, still audible at half phone volume
+
+
+def make_music(path, rate=32000, bpm=80, seed=11):
+    """Our own calm background loop (no download, no licence): a warm pad, a soft bass and a gentle plucked
+    arpeggio over Am - F - C - G, two bars per chord (24 s at 80 bpm). Seamless: notes that run past the end
+    wrap round to the start, so the file can loop under a Short of any length. Peak about -6 dBFS."""
+    import random, struct, wave
+
+    rnd = random.Random(seed)
+    beat = 60 / bpm
+    chord_len = 8 * beat                                  # 2 bars of 4/4
+    chords = [(57, 60, 64, 69), (53, 57, 60, 65), (48, 55, 60, 64), (55, 59, 62, 67)]   # Am F C G (MIDI)
+    n = int(rate * chord_len * len(chords))
+    left, right = [0.0] * n, [0.0] * n
+    table_n = 4096
+    sine = [math.sin(2 * math.pi * i / table_n) for i in range(table_n + 1)]
+    hz = lambda m: 440 * 2 ** ((m - 69) / 12)
+
+    def add(start, seconds, freq, amp, env, harmonics=(1.0,), detune=0.0, pan=0.5):
+        s0, length = int(start * rate), int(seconds * rate)
+        gl, gr = amp * math.cos(pan * math.pi / 2), amp * math.sin(pan * math.pi / 2)
+        for side, gain, f in ((left, gl, freq * (1 - detune)), (right, gr, freq * (1 + detune))):
+            steps = [f * (h + 1) * table_n / rate for h in range(len(harmonics))]
+            phases = [rnd.uniform(0, table_n) for _ in harmonics]
+            for i in range(length):
+                v = 0.0
+                for h, w in enumerate(harmonics):
+                    p = phases[h] % table_n
+                    v += w * sine[int(p)]
+                    phases[h] += steps[h]
+                side[(s0 + i) % n] += gain * env(i / rate, seconds) * v
+
+    def pad_env(t, d):                    # slow swell in, long overlap into the next chord
+        return min(1.0, t / 1.6) * min(1.0, (d - t) / 1.6)
+
+    def pluck_env(t, d):                  # soft attack, quick decay
+        return min(1.0, t / 0.01) * math.exp(-t * 5.5)
+
+    for c, notes in enumerate(chords):
+        start = c * chord_len
+        for j, m in enumerate(notes):     # pad: overlaps 1.2 s into the next chord
+            add(start, chord_len + 1.2, hz(m), 0.16, pad_env, (1.0, 0.35, 0.12), detune=0.0018, pan=0.25 + 0.5 * j / 3)
+        add(start, chord_len + 1.2, hz(notes[0] - 12), 0.22, pad_env, (1.0, 0.2))           # bass: root, an octave down
+        arp = [notes[1] + 12, notes[2] + 12, notes[3] + 12, notes[2] + 12]
+        for k in range(16):               # eighth notes, every other bar a little softer
+            amp = 0.075 if (k // 8) == 0 else 0.06
+            add(start + k * beat / 2, 1.2, hz(arp[k % 4]), amp, pluck_env, (1.0, 0.25), pan=0.35 + 0.3 * (k % 4) / 3)
+
+    lp_l = lp_r = 0.0                     # gentle low-pass: keeps it warm, out of the voice's way
+    a = 1 - math.exp(-2 * math.pi * 2600 / rate)
+    for i in range(n - rate, n):          # warm the filter on the loop's last second, so the start joins the end
+        lp_l += a * (left[i] - lp_l)
+        lp_r += a * (right[i] - lp_r)
+    for i in range(n):
+        lp_l += a * (left[i] - lp_l); left[i] = lp_l
+        lp_r += a * (right[i] - lp_r); right[i] = lp_r
+    peak = max(max(abs(x) for x in left), max(abs(x) for x in right)) or 1.0
+    gain = 0.5 / peak                     # -6 dBFS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"".join(struct.pack("<hh", int(l * gain * 32767), int(r * gain * 32767))
+                               for l, r in zip(left, right)))
+
+
 def step_voice(brief, force=False):
     slug = brief["slug"]
     voice, rate = brief.get("voice", DEFAULT_VOICE), brief.get("rate", DEFAULT_RATE)
@@ -148,10 +267,28 @@ def step_voice(brief, force=False):
             caps = align_punctuation(scene["voiceover"], caps)
             cache[sid] = {"key": key, "captions": caps, "durationMs": dur}
         frames = math.ceil(dur / 1000 * FPS) + BUFFER + (LAST_HOLD if i == n - 1 else 0)
-        resolved.append({**scene, "audioFile": f"audio/{slug}/{sid}.mp3", "durationInFrames": frames, "captions": caps})
+        res = {**scene, "audioFile": f"audio/{slug}/{sid}.mp3", "durationInFrames": frames, "captions": caps}
+        if (scene.get("bg") or {}).get("page"):   # the composition needs the picture's height to scroll it
+            from PIL import Image
+            with Image.open(PUBLIC / "images" / slug / scene["bg"]["page"]) as im:
+                res["bg"] = {**scene["bg"], "pageWidth": im.width, "pageHeight": im.height}
+        resolved.append(res)
 
     cache_path.write_text(json.dumps(cache, indent=2, ensure_ascii=False), encoding="utf-8")
     props = {"slug": slug, "sourceLine": brief["sourceLine"], "scenes": resolved}
+    if brief.get("sfx", True):  # "sfx": false in the brief = no whoosh at scene changes
+        whoosh = PUBLIC / WHOOSH_FILE
+        if not whoosh.exists():
+            make_whoosh(whoosh)
+        props["whoosh"] = WHOOSH_FILE
+    if brief.get("music", True):  # "music": false in the brief = no background music
+        music = PUBLIC / MUSIC_FILE
+        if not music.exists():
+            say("   making the background music (once, about 30 s)")
+            make_music(music)
+        props["music"] = MUSIC_FILE
+        props["musicVolume"] = MUSIC_VOLUME
+        props["musicSeconds"] = MUSIC_SECONDS
     out = WORK / "briefs" / ".resolved" / f"{slug}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(props, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -184,6 +321,56 @@ def step_render(brief, allow_draft=False):
     if r.returncode != 0:
         raise RuntimeError("Remotion render failed (see output above)")
     say(f"   rendered out/{out.name}")
+    normalize_loudness(out, slug)
+
+
+# Social apps (Instagram, TikTok, YouTube) play audio at about -14 LUFS. edge-tts comes out near -19,
+# so without this the Short sounds quieter than the videos around it.
+TARGET_LUFS, TARGET_TP, LUFS_TOLERANCE = -14.0, -1.5, 1.0
+
+
+def measure_loudness(video):
+    """Integrated loudness (LUFS) and true peak (dBTP) with ffmpeg's loudnorm analysis; None if it fails."""
+    r = npx("remotion", "ffmpeg", "-hide_banner", "-nostats", "-i", str(video), "-vn",
+            "-af", f"loudnorm=I={TARGET_LUFS}:TP={TARGET_TP}:LRA=11:print_format=json", "-f", "null", "-", capture=True)
+    m = re.search(r'\{[^{}]*"input_i"[^{}]*\}', (r.stderr or "") + (r.stdout or ""))
+    if not m:
+        return None
+    try:
+        d = json.loads(m.group(0))
+        return {k: float(d[k]) for k in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")}
+    except (ValueError, KeyError):
+        return None
+
+
+def normalize_loudness(video, slug):
+    """Bring the audio to about -14 LUFS with peaks under -1.5 dBTP. The picture is copied, not re-encoded."""
+    m = measure_loudness(video)
+    if not m:
+        say("   ! could not measure loudness; audio left as rendered")
+        return
+    lufs, tp = m["input_i"], m["input_tp"]
+    if lufs < -70:
+        say("   ! audio is silent; nothing to normalise")
+        return
+    if abs(lufs - TARGET_LUFS) <= 0.5 and tp <= TARGET_TP:
+        say(f"   loudness already OK: {lufs:.1f} LUFS, peak {tp:.1f} dBTP")
+        return
+    af = (f"loudnorm=I={TARGET_LUFS}:TP={TARGET_TP}:LRA=11:measured_I={lufs}:measured_TP={tp}"
+          f":measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}"
+          f":linear=true:print_format=summary")
+    tmp = video.with_name(f".{slug}-loud.mp4")
+    r = npx("remotion", "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(video), "-map", "0:v:0",
+            "-map", "0:a:0", "-c:v", "copy", "-af", af, "-ar", "48000", "-c:a", "aac", "-b:a", "320k",
+            "-movflags", "+faststart", str(tmp), capture=True)
+    if r.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+        tmp.unlink(missing_ok=True)
+        say(f"   ! loudness step failed; audio left as rendered ({(r.stderr or '').strip()[:200]})")
+        return
+    os.replace(tmp, video)
+    after = measure_loudness(video)
+    say(f"   loudness {lufs:.1f} -> {after['input_i']:.1f} LUFS, peak {after['input_tp']:.1f} dBTP" if after
+        else f"   loudness normalised (was {lufs:.1f} LUFS)")
 
 
 def audio_mean_db(video, slug):
@@ -245,6 +432,8 @@ def step_qc(brief):
     # Remotion's bundled ffmpeg only has the "scale" filter, so measure loudness
     # in Python from a WAV and build the contact sheet with Pillow.
     mean_db = audio_mean_db(video, slug)
+    loud = measure_loudness(video) if has_audio else None
+    lufs, tp = (loud["input_i"], loud["input_tp"]) if loud else (None, None)
     sheet = WORK / "out" / f"{slug}-qc.jpg"
     contact_sheet(video, sheet, duration, slug)
 
@@ -254,6 +443,10 @@ def step_qc(brief):
         ("Length 20-60 s", 20 <= duration <= 60, f"{duration:.1f} s"),
         ("Has audio", has_audio, "yes" if has_audio else "no"),
         ("Voice not silent (mean > -35 dB)", mean_db is not None and mean_db > -35, f"{mean_db} dB"),
+        (f"Loudness about {TARGET_LUFS:.0f} LUFS (social apps)", lufs is not None and abs(lufs - TARGET_LUFS) <= LUFS_TOLERANCE,
+         f"{lufs:.1f} LUFS" if lufs is not None else "not measured"),
+        ("Peaks under -1 dBTP (no distortion)", tp is not None and tp <= -1.0,
+         f"{tp:.1f} dBTP" if tp is not None else "not measured"),
         ("Contact sheet created", sheet.exists(), sheet.name),
     ]
     lines = [f"# QC — {brief['title']}", "", "| Check | Result | Value |", "|---|---|---|"]
