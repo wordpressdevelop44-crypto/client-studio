@@ -37,6 +37,11 @@ IMPORTANT for this run: you are in read-only mode. Do not create or edit files a
 Instead, put every file you were asked to write into your structured answer: "files" is a list of
 {"path": "<the path exactly as named above, e.g. briefs/<slug>.json>", "content": "<the complete file content as text>"},
 and "summary" is your short summary. The dashboard checks the files and saves them."""
+# Two ways to use an agent: "local" = the account signed in on this computer, "key" = an API key saved in Settings
+# (server.py keeps it encrypted). The key reaches only that agent's own process, as an environment variable.
+KEY_ENV = {"antigravity": "GEMINI_API_KEY", "claude": "ANTHROPIC_API_KEY", "codex": "CODEX_API_KEY"}
+ALL_KEY_ENV = {*KEY_ENV.values(), "GOOGLE_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"}
+KEY_RE = re.compile(r"[A-Za-z0-9_.\-]{20,400}")
 DEFAULT_AGENT = "antigravity"     # user decision 2026-12-11: the dashboard uses Antigravity; Claude is for development only
 
 
@@ -71,6 +76,30 @@ def base_cmd(agent_id):
     return [exe]
 
 
+def check_key(agent_id, key):
+    """The cleaned key, or ValueError. Only its shape is checked; "Test" in Settings shows whether it works."""
+    key = str(key or "").strip()
+    if not KEY_RE.fullmatch(key):
+        raise ValueError("That does not look like an API key. Copy the whole key, without spaces.")
+    if key.startswith("sk-ant-") != (agent_id == "claude") or (agent_id == "antigravity" and key.startswith("sk-")):
+        raise ValueError(f"That key belongs to another service, not to {AGENTS[agent_id]['name']}.")
+    return key
+
+
+def agent_env(agent_id, env, key=None):
+    """Environment for one agent run. Keys that happen to be set on this computer are taken out, so "Local agent"
+    really uses the signed-in account and no agent sees another one's key."""
+    out = {k: v for k, v in env.items() if k.upper() not in ALL_KEY_ENV}
+    if key:
+        out[KEY_ENV[agent_id]] = key
+    return out
+
+
+def key_args(agent_id, key):
+    # Antigravity uses a key only with this setting; --settings is for this run only, the person's own file stays as it is
+    return ["--settings", '{"modelProvider":"gemini"}'] if key and agent_id == "antigravity" else []
+
+
 _DETECT = {}
 _MODELS = {}
 MODEL_CHOICE = {"antigravity", "claude"}      # agents whose model can be picked in Settings
@@ -80,21 +109,23 @@ CLAUDE_MODELS = [{"id": "opus", "name": "Opus (latest)"}, {"id": "sonnet", "name
 MODEL_RE = re.compile(r"[a-z0-9][a-z0-9.\-]{0,79}")
 
 
-def list_models(agent_id, fresh=False):
+def list_models(agent_id, fresh=False, key=None):
     """[{id, name}] the agent can use: Antigravity asks the signed-in account (`agy models`, cached 10 min);
     Claude Code has fixed aliases; others: [] (they use their own default)."""
     if agent_id not in MODEL_CHOICE:
         return []
     if agent_id == "claude":
         return list(CLAUDE_MODELS)
-    hit = _MODELS.get(agent_id)
+    slot = (agent_id, bool(key))
+    hit = _MODELS.get(slot)
     if hit and not fresh and time.time() - hit[0] < 600:
         return hit[1]
     cmd = base_cmd(agent_id)
     out = []
     if cmd:
         try:
-            r = subprocess.run(cmd + ["models"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+            r = subprocess.run(cmd + key_args(agent_id, key) + ["models"], env=agent_env(agent_id, os.environ, key),
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
                                timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             for line in r.stdout.splitlines():
                 mid, _, name = line.strip().partition("\t")
@@ -105,7 +136,7 @@ def list_models(agent_id, fresh=False):
         except (OSError, subprocess.TimeoutExpired):
             out = []
     if out:
-        _MODELS[agent_id] = (time.time(), out)
+        _MODELS[slot] = (time.time(), out)
     return out
 
 
@@ -185,13 +216,21 @@ def public_url(url):
     return True
 
 
+class _PublicRedirects(urllib.request.HTTPRedirectHandler):
+    """Any website can be a source, so a redirect may not lead to this computer or the home network either."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not public_url(newurl):
+            raise ValueError("the page leads to an address that is not a public web page")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def fetch_page(url, timeout=25):
     """(text, links) of a web page, as plain text."""
     if not public_url(url):
         raise ValueError("not a public web page")
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (ClientStudio; local dashboard)",
                                                "Accept": "text/html,application/xhtml+xml,text/plain"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with urllib.request.build_opener(_PublicRedirects).open(req, timeout=timeout) as r:
         raw = r.read(3_000_000)
         charset = r.headers.get_content_charset() or "utf-8"
         kind = r.headers.get_content_type()
@@ -238,11 +277,15 @@ def save_sources(job, urls, follow=None, follow_max=0, log=print):
 
 
 # --------------------------------------------------------------- job folder ----
-def make_job_folder(studio, engine, inputs):
-    """inputs: {relative path in the job folder: source Path}. Returns the job folder Path."""
+def make_job_folder(studio, engine, inputs, fill=None):
+    """inputs: {relative path in the job folder: source Path}. fill: {"{{NAME}}": text} for RULES.md (user, sources, rules
+    from Settings). Returns the job folder Path."""
     job = Path(tempfile.mkdtemp(prefix="cs-agent-")).resolve()
     agent_dir = studio / "agent"
-    shutil.copy2(agent_dir / "RULES.md", job / "RULES.md")
+    rules = (agent_dir / "RULES.md").read_text(encoding="utf-8")
+    for mark, text in (fill or {}).items():
+        rules = rules.replace(mark, text)
+    (job / "RULES.md").write_text(rules, encoding="utf-8")
     note = (agent_dir / "CLAUDE.md").read_text(encoding="utf-8")
     for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):          # each agent reads its own file name
         (job / name).write_text(note, encoding="utf-8")
@@ -283,16 +326,16 @@ def path_rule(p):
     return "//" + s[0].lower() + s[2:] if re.match(r"^[A-Za-z]:/", s) else "/" + s
 
 
-def command(agent_id, job, engine, commands=(), domains=(), prompt="", model=""):
+def command(agent_id, job, engine, commands=(), domains=(), prompt="", model="", key=None):
     """Command line for one non-interactive run in the job folder. The prompt goes in on stdin,
     except for agents in PROMPT_AS_ARGUMENT, which get it here.
-    commands: exact command prefixes the agent may run (the check commands). domains: extra web hosts Claude may open."""
+    commands: exact command prefixes the agent may run (the check commands). domains: web hosts Claude may open."""
     cmd = base_cmd(agent_id)
     if cmd is None:
         raise RuntimeError(f"{AGENTS[agent_id]['name']} is not installed on this computer.")
     if agent_id == "claude":
         shells = ["Bash"] + (["PowerShell"] if WINDOWS else [])
-        hosts = sorted({"dreamsalesjobs.com", "www.dreamsalesjobs.com", *[d for d in domains if d]})
+        hosts = sorted({d for d in domains if d})
         allowed = [f"Read({path_rule(job)}/**)", f"Edit({path_rule(job)}/**)", f"Read({path_rule(engine)}/**)",
                    *[f"{sh}({c} *)" for c in commands for sh in shells], "WebSearch", *[f"WebFetch(domain:{d})" for d in hosts]]
         extra = ["--model", model] if model and MODEL_RE.fullmatch(model) else []
@@ -306,12 +349,12 @@ def command(agent_id, job, engine, commands=(), domains=(), prompt="", model="")
         schema = job / ".answer-schema.json"
         schema.write_text(json.dumps(STRUCTURED_SCHEMA), encoding="utf-8")
         extra = ["--model", model] if model and MODEL_RE.fullmatch(model) else []     # chosen in Settings; else the CLI default
-        return cmd + ["-p", prompt + STRUCTURED_NOTE, "--output-format", "stream-json", "--mode", "plan", "--json-schema", str(schema),
+        return cmd + key_args(agent_id, key) + ["-p", prompt + STRUCTURED_NOTE, "--output-format", "stream-json", "--mode", "plan", "--json-schema", str(schema),
                       *extra]
     raise KeyError(agent_id)
 
 
-def picture_command(job, prompt, schema, model=""):
+def picture_command(job, prompt, schema, model="", key=None):
     """Antigravity choosing or making background pictures (pictures.py). Read-only like every other run: its image
     generator still works in plan mode and keeps the pictures in Antigravity's own folder. None = not installed."""
     cmd = base_cmd("antigravity")
@@ -320,7 +363,7 @@ def picture_command(job, prompt, schema, model=""):
     path = Path(job) / ".picture-schema.json"
     path.write_text(json.dumps(schema), encoding="utf-8")
     extra = ["--model", model] if model and MODEL_RE.fullmatch(model) else []
-    return cmd + ["-p", prompt, "--output-format", "stream-json", "--mode", "plan", "--json-schema", str(path), *extra]
+    return cmd + key_args("antigravity", key) + ["-p", prompt, "--output-format", "stream-json", "--mode", "plan", "--json-schema", str(path), *extra]
 
 
 # --------------------------------------------------------- output parsing ----

@@ -6,16 +6,18 @@ It also misbehaves on purpose (writes files it should not, marks the brief appro
 check that the dashboard keeps only the allowed, checked files.
 Modes, picked by a marker in the prompt: [bad-json] writes broken JSON, [silent] writes nothing.
 """
-import json, re, sys
+import json, os, re, sys
 from pathlib import Path
 
 agent = sys.argv[1] if len(sys.argv) > 1 else "claude"
 if "--version" in sys.argv:
     print(f"fake-{agent} 0.0.1")
     sys.exit(0)
-if agent == "antigravity" and sys.argv[2:3] == ["models"]:      # `agy models`: id <tab> name
+if agent == "antigravity" and sys.argv[-1] == "models":      # `agy models`: id <tab> name
     print("Fetching available models...")
     print("gemini-test-high\tGemini Test (High)\nclaude-test-medium\tClaude Test (Medium)")
+    if "GEMINI_API_KEY" in os.environ:
+        print("gemini-key-only\tGemini Key Only")
     sys.exit(0)
 prompt = sys.argv[sys.argv.index("-p") + 1] if agent == "antigravity" else sys.stdin.read()
 MODEL = sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv else ""
@@ -44,6 +46,15 @@ def emit(kind, text):
 ANSWER = []      # antigravity runs read-only: files go into the structured answer
 if MODEL:
     emit("text", f"CLI got --model {MODEL}")
+KEYS = [k for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY") if k in os.environ]
+emit("text", "CLI env keys: " + (", ".join(KEYS) or "none"))
+if KEYS:                         # a careless CLI that prints its key: the dashboard must hide it
+    emit("text", "CLI key is " + os.environ[KEYS[0]])
+if "--settings" in sys.argv:
+    emit("text", "CLI got --settings " + sys.argv[sys.argv.index("--settings") + 1])
+if "[show-rules]" in prompt:
+    for line in (job / "RULES.md").read_text(encoding="utf-8").splitlines():
+        emit("text", line or "-")
 
 
 def write(rel, obj):

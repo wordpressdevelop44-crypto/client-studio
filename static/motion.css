@@ -16,13 +16,13 @@
 /* ---------- 2. mark as posted: tick draws, row flashes green, counts roll */
 .done-note { display: inline-flex; align-items: center; gap: 5px; }
 .done-note .tick { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
-.rpf.just .done-note .tick path { stroke-dasharray: 22; stroke-dashoffset: 22; animation: tick-draw .45s ease .1s forwards; }
-.rpf.just .done-note { animation: pop-in .4s cubic-bezier(.34, 1.5, .5, 1); }
-.rpf.just { animation: row-flash 1.4s ease; }
+.rcard.just .done-note .tick path { stroke-dasharray: 22; stroke-dashoffset: 22; animation: tick-draw .45s ease .1s forwards; }
+.rcard.just .done-note { animation: pop-in .4s cubic-bezier(.34, 1.5, .5, 1); }
+.rcard.just { animation: row-flash 1.4s ease; }
 @keyframes tick-draw { to { stroke-dashoffset: 0; } }
 @keyframes pop-in { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: none; } }
 @keyframes row-flash { 0%, 30% { background-color: #ECFDF3; box-shadow: 0 0 0 1px #ABEFC6; } 100% { background-color: transparent; box-shadow: 0 0 0 1px transparent; } }
-[data-theme="dark"] .rpf.just { animation-name: row-flash-dark; }
+[data-theme="dark"] .rcard.just { animation-name: row-flash-dark; }
 @keyframes row-flash-dark { 0%, 30% { background-color: #11261B; box-shadow: 0 0 0 1px #1F4A33; } 100% { background-color: transparent; box-shadow: 0 0 0 1px transparent; } }
 
 .count { display: inline-block; overflow: hidden; vertical-align: middle; line-height: 18px; height: 18px; }
@@ -53,7 +53,7 @@
 
 /* ---------- 4. sliding highlight for the menu and filter tabs */
 .menu, .tabs { position: relative; }
-.nav, .tab { position: relative; z-index: 1; }
+.nav, .tab, .subnav { position: relative; z-index: 1; }
 .nav-ind, .tab-ind { position: absolute; left: 0; top: 0; z-index: 0; pointer-events: none; opacity: 0;
   transition: transform .35s cubic-bezier(.4, 0, .2, 1), width .35s cubic-bezier(.4, 0, .2, 1), height .35s cubic-bezier(.4, 0, .2, 1), opacity .2s; }
 .nav-ind { border-radius: 7px; background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
@@ -63,7 +63,22 @@
 [data-theme="dark"] .tabs { background: #12171D; }
 [data-theme="dark"] .tab.on svg { background: #fff; }
 
-@media (max-width: 820px) { .nav-ind { box-shadow: inset 0 -2px 0 var(--accent); } }
+/* sub menu: items slide in one by one, icons pop */
+.opening .snav { animation: snav-in .28s cubic-bezier(.2, .8, .2, 1) backwards; }
+.opening .snav > svg, .opening .snav > .pf { animation: snav-ico .36s cubic-bezier(.3, 1.6, .5, 1) backwards; }
+.opening .snav:nth-child(1), .opening .snav:nth-child(1) > :first-child { animation-delay: .03s; }
+.opening .snav:nth-child(2), .opening .snav:nth-child(2) > :first-child { animation-delay: .07s; }
+.opening .snav:nth-child(3), .opening .snav:nth-child(3) > :first-child { animation-delay: .11s; }
+.opening .snav:nth-child(4), .opening .snav:nth-child(4) > :first-child { animation-delay: .15s; }
+.opening .snav:nth-child(5), .opening .snav:nth-child(5) > :first-child { animation-delay: .19s; }
+.opening .snav:nth-child(6), .opening .snav:nth-child(6) > :first-child { animation-delay: .23s; }
+.closing .snav { animation: snav-out .18s ease-in forwards; }
+@keyframes snav-out { to { opacity: 0; transform: translateX(-10px); } }
+@keyframes snav-in { from { opacity: 0; transform: translateX(-10px); } }
+@keyframes snav-ico { from { transform: scale(.4); } }
+.snav > svg, .snav > .pf { transition: transform .18s ease; }
+.snav:hover > svg, .snav:hover > .pf { transform: scale(1.12); }
+
 
 /* ---------- 5. video stages: connector fills when a step finishes, current step breathes */
 .steps { --step-fill: #47CD89; }
@@ -107,10 +122,13 @@ dialog[open]::backdrop { animation: fade-in .22s ease; }
 @keyframes toast-out { to { opacity: 0; transform: translate(-50%, 8px) scale(.98); } }
 
 @media (prefers-reduced-motion: reduce) {
+  .drawer, .drawer-in, .menu-toggle span { transition: none !important; }
+  .opening .snav, .opening .snav > *, .closing .snav { animation: none !important; }
+  .snav > svg, .snav > .pf { transition: none !important; transform: none !important; }
   .cp-ico svg, .cp-check path, .cnt .ring-fg, .nav-ind, .tab-ind { transition: none !important; }
-  .rpf.just, .rpf.just .done-note, .rpf.just .done-note .tick path, .count.bump, .cnt.shake, .step .step-n, .step::after, .job, dialog[open], dialog[open]::backdrop { animation: none !important; }
+  .rcard.just, .rcard.just .done-note, .rcard.just .done-note .tick path, .count.bump, .cnt.shake, .step .step-n, .step::after, .job, dialog[open], dialog[open]::backdrop { animation: none !important; }
   .job-bar span { animation-duration: 4s; }
   .sk { animation: none; }
   .toast.show, .toast.hide { animation: none !important; }
-  .rpf.just .done-note .tick path { stroke-dashoffset: 0; }
+  .rcard.just .done-note .tick path { stroke-dashoffset: 0; }
 }

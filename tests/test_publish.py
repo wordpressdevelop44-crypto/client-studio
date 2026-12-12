@@ -439,7 +439,7 @@ def login_tests(srv):
     back({"state": "made-up", "code": fake_meta.CODE})
     back({"code": fake_meta.CODE})
     check("used, made-up or missing state: nothing happens", not status()["connected"])
-    check("goes back to Settings", back({"state": "x"}) == f"{B}/#/settings/publishing")
+    check("goes back to Settings", back({"state": "x"}) == f"{B}/#/settings/connections")
     login(error="access_denied")
     check("cancelled login", not status()["connected"] and "cancelled" in status()["note"]["text"], status())
     login(code="wrong")

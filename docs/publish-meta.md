@@ -1,6 +1,6 @@
 # Design: publish Shorts to Instagram and Facebook from the local app
 
-Status (2026-12-12): **build steps 1, 2 and 3 are done** (`secretbox.py`, `meta.py`, `publish.py`, Settings > Publishing, the
+Status (2026-12-12): **build steps 1, 2 and 3 are done** (`secretbox.py`, `meta.py`, `publish.py`, Settings > Connections, the
 Publish window). Login and one neutral test video worked **with the real Meta** on 2026-12-12, on Agus's test accounts in
 Development mode. Steps 4 (Jeff's accounts, Live mode) and 5 (texts) are open.
 
@@ -71,13 +71,14 @@ This corrects `HANDOFF/panduan-setup-publish-pemilik.md`, stage C: a Development
 
 ## 3. What the person sees
 
-**Settings > Publishing** (computer only)
+**Settings > Connections** (computer only)
 - *Not connected*: short explanation and a **Connect** button.
 - *Connected*: Page name, Instagram name, date connected, **Test connection**, **Disconnect**.
 - *Needs reconnecting*: the reason in plain words and a **Reconnect** button.
 
-**Ready to post**, on the Instagram and Facebook rows of a Short
-- One **Publish to Instagram / Facebook…** button per Short. Not connected, or on a phone: no button.
+**Post to Social Media**, on the Instagram and Facebook pages
+- One **Publish to …** button per Short, on every platform page. It is switched off, with the reason next to it, on platforms
+  without an API, when no account is connected, and on a phone. The window opens with only that platform ticked.
 - It opens a dialog (our own `<dialog>`, not the browser's pop-up) with the video, a tick box for each platform with the
   exact account name, an editable caption for each, the line "AI-content label: on", and any problems found.
 - The button names the action: **Publish to Instagram and Facebook**. Cancel has the focus.
@@ -90,7 +91,7 @@ Texts saying the dashboard never posts must change with this: `static/index.html
 ## 4. How it fits into the code
 
 ```
-Ready to post ──► server.py routes ──► publish.py  (checks, upload copy, steps, retry, resume)
+Post to Social Media ──► server.py routes ──► publish.py  (checks, upload copy, steps, retry, resume)
 Settings      ──►                      ├─► meta.py     (login, Graph API calls; the only file that talks to Meta)
                                        └─► secretbox.py (encrypt/decrypt with the operating system)
 WORK/data/_meta.json      connection: names and ids in plain text, secrets encrypted
@@ -203,7 +204,7 @@ Instagram runs first, then Facebook. A failure in one does not stop the other.
 - `state` is random, works once and expires after 10 minutes. The return page accepts only requests for `localhost:3838`
   or `127.0.0.1:3838`.
 - Publish and connection routes **require** the `Origin` header. `same_origin()` today also accepts requests without one.
-- **Phone access:** connection settings are refused from a phone, and so is publishing in version 1 (`phone_gate()` gets
+- **Mobile access:** connection settings are refused from a phone, and so is publishing in version 1 (`phone_gate()` gets
   `/api/meta`, `/auth/meta` and `/api/publish`).
 - `meta.py` connects only to `graph.facebook.com` and `rupload.facebook.com`.
 - Only these permissions: `instagram_basic`, `instagram_content_publish`, `pages_show_list`, `pages_read_engagement`,
@@ -211,7 +212,7 @@ Instagram runs first, then Facebook. A failure in one does not stop the other.
   comes through Business Manager: stop and ask Agus first.)
 
 **If the local return address is refused:** create a System User token in Meta Business settings and have Agus paste it once
-into Settings > Publishing. Meta's docs say such tokens do not expire by default. The rest of the design stays the same. No
+into Settings > Connections. Meta's docs say such tokens do not expire by default. The rest of the design stays the same. No
 public server and no tunnel.
 
 ## 8. Build order
@@ -222,7 +223,7 @@ Each step ends with a check together with Agus.
 |---|---|---|
 | 0. Accounts | Page, Instagram professional account, Meta app | Section 9 |
 | 1. Trial script | Answers the four open questions; one test Reel on each platform in Development mode, visible only to app roles | App ready; OK before each test post |
-| 2. Connect | `secretbox.py`, `meta.py`, Settings > Publishing | Click Connect once |
+| 2. Connect | `secretbox.py`, `meta.py`, Settings > Connections | Click Connect once |
 | 3. Publish | `publish.py`, dialog, progress, double-post protection | Nothing: works against a fake Meta |
 | 4. First real post | App in Live mode, one Short public on both platforms | Confirm the post; look at it from an account outside the app |
 | 5. Finish | Texts, `README.md`, `AGENTS.md` updated | Read through |

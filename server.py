@@ -9,7 +9,7 @@ Client content (plan, posts, briefs, photos, audio, videos) lives in the work fo
 It uses an AI agent CLI (Antigravity by default, or Claude Code / Codex; see agents.py) for writing.
 Publishing (publish.py, meta.py) happens only after a person confirmed that exact video, caption and account.
 """
-import io, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import io, ipaddress, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -19,6 +19,8 @@ import maintenance
 import phone
 import pictures
 import publish
+import rules
+import secretbox
 
 HOST = "127.0.0.1"                                   # never anything else: local only
 PORT = int(os.environ.get("CLIENT_STUDIO_PORT") or 3838)   # tests run a second copy on another port
@@ -113,7 +115,7 @@ PAGE_CSS_HEIGHT = 1000        # CSS px of the page section captured (x 2.5 = 250
 
 
 def page_scenes(brief):
-    """Scenes whose background is a scrolling capture of a dreamsalesjobs.com page: [{file, url, section}]."""
+    """Scenes whose background is a scrolling capture of a website page: [{file, url, section}]."""
     out = []
     for sc in brief.get("scenes", []):
         bg = sc.get("bg") or {}
@@ -213,7 +215,9 @@ def busy():
 
 def run_process(job, log):
     """Run one command of the current job and feed its output (through the parser) into log. Returns ok."""
-    parser = job.get("parser")
+    parser, secret, log_all = job.get("parser"), job.get("secret"), log
+    if secret:
+        log = lambda line: log_all(line.replace(secret, "•••"))       # an API key never reaches the log
     proc = subprocess.Popen(job["cmd"], cwd=job["cwd"], env=job.get("env") or ENV,
                             stdin=subprocess.PIPE if job.get("stdin") else subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -320,11 +324,70 @@ def agent_name():
     return agents.AGENTS[agent_id()]["name"]
 
 
-def is_blog_post(url):
+def source_hosts():
+    """Websites of the fact sources in Settings, with and without www."""
+    hosts = {(urllib.parse.urlparse(u).hostname or "").removeprefix("www.") for u in get_settings()["sources"]} - {""}
+    return hosts | {"www." + h for h in hosts}
+
+
+def below_source(url):
+    """A page under one of the fact sources (https://site/blog/ -> its articles): read along with it."""
     u = urllib.parse.urlparse(url)
-    path = u.path.rstrip("/")
-    return (u.hostname in SOURCE_HOSTS and path.startswith("/blog/") and path.count("/") == 2
-            and not re.search(r"/(page|category|tag|author)/", u.path))
+    if re.search(r"/(page|category|tag|author)/|\.(pdf|jpe?g|png|gif|webp|svg|zip|mp4|mp3|docx?|xlsx?)$", u.path, re.I):
+        return False
+    for src in get_settings()["sources"]:
+        top = urllib.parse.urlparse(src)
+        base = top.path.rstrip("/") + "/"
+        if top.hostname == u.hostname and u.path.startswith(base) and u.path.rstrip("/") != top.path.rstrip("/"):
+            return True
+    return False
+
+
+# API keys (Settings > AI agent), sealed by secretbox.py. Never sent to the page, never logged.
+KEYS_PATH, KEYS_LOCK = DATA / "_agent-keys.json", threading.Lock()
+
+
+def saved_keys():
+    keys = read_json(KEYS_PATH, {}) or {}
+    return {a: v for a, v in keys.items() if a in agents.AGENTS and isinstance(v, str)}
+
+
+def agent_key(aid, st=None):
+    """The API key to use for this agent, or None for the signed-in account. Raises ValueError when it cannot be read."""
+    if (st or get_settings())["agentAccess"].get(aid) != "key":
+        return None
+    try:
+        return secretbox.unseal(saved_keys().get(aid))
+    except secretbox.SecretError:
+        raise ValueError(f"The saved API key of {agents.AGENTS[aid]['name']} cannot be read. Save it again in Settings > AI agent.") from None
+
+
+def drop_unknown_model(st, aid):
+    """An account and an API key do not offer the same models: after a switch, a chosen model that is missing becomes the default."""
+    model = st["agentModels"].get(aid)
+    if model:
+        known = [x["id"] for x in agents.list_models(aid, key=agent_key(aid, st))]
+        if known and model not in known:
+            del st["agentModels"][aid]
+
+
+def set_agent_key(aid, key):
+    """Save (and use) a key, or with key None: delete it and go back to the signed-in account."""
+    key = agents.check_key(aid, key) if key is not None else None
+    with KEYS_LOCK:
+        keys, st = saved_keys(), get_settings()
+        st["agentAccess"].pop(aid, None)
+        if key:
+            try:
+                keys[aid] = secretbox.seal(f"agent-{aid}", key)
+            except secretbox.SecretError as e:
+                raise ValueError(str(e)) from None
+            st["agentAccess"][aid] = "key"
+        else:
+            secretbox.forget(keys.pop(aid, None))
+        write_json(KEYS_PATH, keys)
+        drop_unknown_model(st, aid)
+        write_json(SETTINGS_PATH, st)
 
 
 CAND = DATA / "candidates"      # compare mode: one folder per slug, one sub-folder per agent
@@ -350,13 +413,20 @@ def start_agent(slug, kind, label, prompt, outputs, inputs=None, urls=(), follow
         if agents.base_cmd(aid) is None:
             log(f"[error] {name} is not installed on this computer. Choose another AI agent in Settings.")
             return False
-        job = agents.make_job_folder(STUDIO, ENGINE, inputs or {})
+        try:
+            key = agent_key(aid)
+        except ValueError as e:
+            log(f"[error] {e}")
+            return False
+        st = get_settings()
+        job = agents.make_job_folder(STUDIO, ENGINE, inputs or {}, {
+            "{{USER}}": st["client"]["about"], "{{SOURCES}}": "\n".join(f"- {u}" for u in st["sources"]), "{{RULES}}": client_rules()})
         try:
             log(f"[{name}] works in a separate folder; only {', '.join(o[0] for o in outputs)} will be kept.")
             saved = []
             if urls:
                 log("Reading the source pages…")
-                saved = agents.save_sources(job, list(urls), follow=is_blog_post if follow_max else None,
+                saved = agents.save_sources(job, list(urls), follow=below_source if follow_max else None,
                                             follow_max=follow_max, log=log)
             if JOB.get("stopped"):
                 return False
@@ -371,9 +441,13 @@ def start_agent(slug, kind, label, prompt, outputs, inputs=None, urls=(), follow
             model = get_settings()["agentModels"].get(aid, "") if aid in agents.MODEL_CHOICE else ""
             if aid in agents.MODEL_CHOICE:
                 log(f"[{name}] model: {model or 'default of the CLI'}")
-            ok = run_process({"cmd": agents.command(aid, job, ENGINE, commands, domains, prompt=text if by_arg else "", model=model),
+            if key:
+                log(f"[{name}] uses the saved API key")
+            ok = run_process({"cmd": agents.command(aid, job, ENGINE, commands, source_hosts() | set(domains),
+                                                    prompt=text if by_arg else "", model=model, key=key),
                               "cwd": str(job), "stdin": None if by_arg else text,
-                              "env": {**ENV, "CLIENT_STUDIO_HOME": str(job)}, "parser": parser}, log)
+                              "env": agents.agent_env(aid, {**ENV, "CLIENT_STUDIO_HOME": str(job)}, key),
+                              "parser": parser, "secret": key}, log)
             if JOB.get("stopped"):
                 return False
             if aid in agents.STRUCTURED:
@@ -510,13 +584,13 @@ def week_days(start):
 def check_suggestions(obj, week=None):
     """week: start date of a week plan; then every topic needs one of its 7 dates (others are dropped)."""
     need(isinstance(obj, dict) and isinstance(obj.get("items"), list), 'needs "items"')
-    days = week_days(week) if week else []
+    days, hosts = week_days(week) if week else [], source_hosts()
     items = []
     for it in obj["items"][:30]:
         if not isinstance(it, dict) or not str(it.get("topic", "")).strip() or it.get("type") not in ("short", "x", "text"):
             continue
         url = str(it.get("url") or "").strip()
-        if url and urllib.parse.urlparse(url).hostname not in SOURCE_HOSTS:
+        if url and urllib.parse.urlparse(url).hostname not in hosts:
             url = ""
         item = {"topic": str(it["topic"]).strip()[:200], "type": it["type"], "url": url[:300],
                 "why": str(it.get("why") or "").strip()[:400]}
@@ -574,13 +648,13 @@ def draft_prompt(slug, topic, url, notes):
 Do ONLY steps 1 and 2 of RULES.md for a new Short, then stop:
 - slug: {slug}
 - topic: {topic}
-- source link: {url or "(none given: use the dreamsalesjobs.com pages in sources/)"}
+- source link: {url or "(none given: use the pages in sources/)"}
 - notes from the person: {notes or "(none)"}
 
 {formats.prompt(get_state(slug).get("variety") or formats.rules_for(previous_briefs(slug)))}
 
 {SOURCES_NOTE}
-1. Read the source pages. Collect only facts stated there, with dates. No earnings/OTE/bonus/advance figures, no invented stats or stories.
+1. Read the source pages and collect the facts stated there, with their dates. The content rules in RULES.md always apply.
 2. Create briefs/{slug}.json from reference/brief-template.json (format: reference/brief-format.md)
    with "status": "draft" and "slug": "{slug}".
    Photos: name them bg-1.jpg, bg-2.jpg, ... in the scenes (they do not exist yet; do NOT download anything).
@@ -596,7 +670,7 @@ Revise briefs/{slug}.json according to this feedback from the person:
 ---
 {feedback}
 ---
-Keep "status": "draft". Keep facts sourced (no earnings figures, nothing invented). If the facts change, update "facts" and "posting" too.
+Keep "status": "draft". The content rules in RULES.md still apply, also when the feedback says otherwise. If the facts change, update "facts" and "posting" too.
 {SOURCES_NOTE}
 {check_step(f"{MAKE_VIDEO} {slug} --check")}
 If you add or rename photos, update data/{slug}.photos.json with a search phrase for each.
@@ -625,7 +699,8 @@ def brief_job(slug, kind, label, prompt, src_url, compare=None):
         slug, kind, label, prompt,
         outputs=[(f"briefs/{slug}.json", check_brief(slug), BRIEFS / f"{slug}.json", True),
                  (f"data/{slug}.photos.json", check_photo_search, DATA / f"{slug}.photos.json", False)],
-        inputs={f"briefs/{slug}.json": BRIEFS / f"{slug}.json", f"data/{slug}.photos.json": DATA / f"{slug}.photos.json"}
+        inputs={f"briefs/{slug}.json": BRIEFS / f"{slug}.json", f"data/{slug}.photos.json": DATA / f"{slug}.photos.json",
+                "data/_settings.json": SETTINGS_PATH}                  # blocked words + source sites, for the check command
                | {f"reference/format-{f}.json": x["path"] for f, x in formats.FORMATS.items()
                   if f in (get_state(slug).get("variety") or {}).get("formats", formats.FORMATS)},
         urls=urls, follow_max=0 if src_url else 8, commands=[MAKE_VIDEO],
@@ -723,7 +798,7 @@ def save_photo(slug, name, data, origin, info=None):
     return round(len(jpg) / 1024)
 
 
-# Page captures: phone-width picture of one section of a dreamsalesjobs.com page, made only when the person clicks.
+# Page captures: phone-width picture of one section of a page on a fact-source site, made only when the person clicks.
 CAPTURE_LOCK = threading.Lock()
 # the capture stops just above the first of these (pay, bonus, commission, advance, money amounts, salary, earnings)
 def capture_stop():
@@ -738,11 +813,11 @@ def capture_page(slug, name):
     if scene is None:
         raise ValueError("No scene uses this capture.")
     u = urllib.parse.urlparse(scene["url"])
-    if u.scheme != "https" or u.hostname not in SOURCE_HOSTS:
-        raise ValueError("Only dreamsalesjobs.com pages can be captured.")
+    if u.scheme != "https" or u.hostname not in source_hosts():
+        raise ValueError("Only pages on the fact-source sites in Settings can be captured.")
     node = shutil.which("node")
     if not node:
-        raise ValueError("Node.js was not found (it is needed to capture pages). See Setup & help.")
+        raise ValueError("Node.js was not found (it is needed to capture pages). See Settings > Setup & help.")
     folder = IMAGES / slug
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / f".{name}.part"
@@ -872,16 +947,22 @@ def find_pictures(slug, names, again=False, on_done=None):
     tried = {n: list(v) for n, v in (get_state(slug).get("pictureTried") or {}).items()}
 
     def work(log):
+        try:
+            key = agent_key(pictures.AGENT)
+        except ValueError as e:
+            log(f"[error] {e}")
+            return False
         job = Path(tempfile.mkdtemp(prefix="cs-agent-")).resolve()
         def run(text):
             parser = agents.Parser(pictures.AGENT)
-            cmd = agents.picture_command(job, text, pictures.SCHEMA, get_settings()["agentModels"].get(pictures.AGENT, ""))
+            cmd = agents.picture_command(job, text, pictures.SCHEMA, get_settings()["agentModels"].get(pictures.AGENT, ""), key)
             if cmd is None:
                 log("[pictures] Antigravity is not installed: no pictures can be chosen or made")
                 return None
             if JOB.get("stopped"):
                 return None
-            run_process({"cmd": cmd, "cwd": str(job), "env": {**ENV, "CLIENT_STUDIO_HOME": str(job)}, "parser": parser}, log)
+            run_process({"cmd": cmd, "cwd": str(job), "env": agents.agent_env(pictures.AGENT, {**ENV, "CLIENT_STUDIO_HOME": str(job)}, key),
+                         "parser": parser, "secret": key}, log)
             return None if JOB.get("stopped") else parser.structured
         def save(name, data, info):
             kb = save_photo(slug, name, data, "free photo, " + info["source"] if info["from"] == "photo" else "made by AI", info)
@@ -1210,12 +1291,13 @@ def suggest_prompt(n, notes, week=None):
     videos = "\n".join(f"- {summary(s)['title']}" for s in list_slugs()) or "(none yet)"
     return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT write a video brief and do NOT make a video.
 Task: {f"plan one week of content, {days[0]} to {days[-1]}" if week else f"suggest {n} content topics"} for this client: {client_about()}
-The content is faceless and posted to {", ".join(n_ for k, n_ in PLATFORM_NAMES.items() if get_settings()["platforms"][k]["on"])}.
+The content is faceless and posted to {", ".join(PLATFORM_NAMES.values())}.
 
-1. Read the dreamsalesjobs.com pages in sources/ (already downloaded as plain text for you; each file starts with its URL).
-   Use only dreamsalesjobs.com pages.
-2. Every topic must be fully answerable with facts stated on one of those pages. Do not invent anything.
-3. Never suggest topics about earnings: no OTE, salary figures, commission, bonuses, the advance, or income promises.{extra_rules()}
+1. Read the pages in sources/ (already downloaded as plain text for you; each file starts with its URL).
+   Use only pages of these sites.
+2. Every topic must be fully answerable with facts stated on one of those pages.
+3. No topic may break one of these rules:
+{client_rules()}
 4. Mix the types: mostly "short", some "x" (standalone X post) and a few "text" (LinkedIn/Facebook post). No long videos.{week_rule}
 5. Skip anything already planned or made:
 Planned:
@@ -1226,14 +1308,13 @@ Notes from the person: {notes or "(none)"}
 
 Write data/_suggestions.json as UTF-8 JSON (no BOM), exactly this shape:
 {{"at": "<YYYY-MM-DD HH:MM>", "items": [{{"topic": "<short English title>", "type": "short|x|text",{' "date": "<YYYY-MM-DD>",' if week else ""}
-  "url": "<the dreamsalesjobs.com page the facts come from>", "why": "<one English sentence: why this helps candidates>"}}]}}
+  "url": "<the page the facts come from>", "why": "<one English sentence: why this helps candidates>"}}]}}
 {files_note(["data/_suggestions.json"])}
 End with a 1-line summary in English."""
 
 
 # ------------------------------------------------------------- settings ----
 SETTINGS_PATH = DATA / "_settings.json"
-SOURCE_HOSTS = ("dreamsalesjobs.com", "www.dreamsalesjobs.com")
 DEFAULT_SETTINGS = {
     "client": {
         "name": "Jeff Goodwin",
@@ -1245,7 +1326,8 @@ DEFAULT_SETTINGS = {
     "blockedWords": [],
     "agent": agents.DEFAULT_AGENT,        # which AI agent CLI writes: antigravity (default) | claude | codex
     "agentModels": {},                    # {agent id: model id} chosen in Settings; missing = that CLI's own default
-    "platforms": {k: {"on": True, "account": ""} for k in ("youtube", "tiktok", "instagram", "facebook", "x", "linkedin")},
+    "agentAccess": {},                    # {agent id: "key"} = use the saved API key; missing = the signed-in account
+    "rules": {"removed": [], "own": []},  # see rules.py
 }
 
 
@@ -1263,10 +1345,27 @@ def get_settings():
         models = {**models, "antigravity": st["agentModel"]}
     out["agentModels"] = {a: m for a, m in models.items()
                           if a in agents.MODEL_CHOICE and isinstance(m, str) and m and agents.MODEL_RE.fullmatch(m)}
-    for k, v in (st.get("platforms") or {}).items():
-        if k in out["platforms"] and isinstance(v, dict):
-            out["platforms"][k].update({"on": bool(v.get("on", True)), "account": str(v.get("account", ""))})
+    access, keys = st.get("agentAccess") if isinstance(st.get("agentAccess"), dict) else {}, saved_keys()
+    out["agentAccess"] = {a: "key" for a, v in access.items() if v == "key" and a in keys}
+    out["rules"] = rules.saved(st)
     return out
+
+
+def rule_on(rid):
+    return rid not in get_settings()["rules"]["removed"]
+
+
+def check_source(u):
+    """A fact source may be any public web page. (agents.public_url looks the address up again before every download.)"""
+    pu = urllib.parse.urlparse(u)
+    host = pu.hostname or ""
+    try:
+        public = ipaddress.ip_address(host).is_global
+    except ValueError:
+        public = "." in host and not host.endswith((".local", ".localhost", ".internal", ".lan", ".home"))
+    if pu.scheme not in ("http", "https") or not public or pu.username or pu.password:
+        raise ValueError(f"Not a public web page: {u[:80]}. A source looks like https://example.com/page")
+    return u[:300]
 
 
 def clean_settings(b):
@@ -1276,7 +1375,7 @@ def clean_settings(b):
         if key in c:
             val = str(c[key] or "").strip()
             if not val:
-                raise ValueError(f"Client {key} cannot be empty.")
+                raise ValueError(f"{key.capitalize()} cannot be empty.")
             cur["client"][key] = val[:limit]
     if "sources" in b:
         srcs = []
@@ -1284,11 +1383,9 @@ def clean_settings(b):
             u = str(u).strip()
             if not u:
                 continue
-            pu = urllib.parse.urlparse(u)
-            if pu.scheme not in ("http", "https") or pu.hostname not in SOURCE_HOSTS:
-                raise ValueError(f"Fact sources must be dreamsalesjobs.com pages: {u[:80]}")
+            u = check_source(u)
             if u not in srcs:
-                srcs.append(u[:300])
+                srcs.append(u)
         if not srcs:
             raise ValueError("Keep at least one fact source.")
         cur["sources"] = srcs[:20]
@@ -1299,10 +1396,23 @@ def clean_settings(b):
             if w and len(w) <= 40 and w.lower() not in (x.lower() for x in words):
                 words.append(w)
         cur["blockedWords"] = words[:50]
+    if "rules" in b:
+        cur["rules"] = rules.clean(b["rules"])
     if "agent" in b:
         if b["agent"] not in agents.AGENTS:
             raise ValueError("Unknown AI agent.")
         cur["agent"] = b["agent"]
+    switched = set()                     # agents that sign in another way from now on
+    if isinstance(b.get("agentAccess"), dict):
+        for aid, way in b["agentAccess"].items():
+            if aid not in agents.AGENTS or way not in ("local", "key"):
+                raise ValueError("Unknown AI agent setting.")
+            if way == "key" and aid not in saved_keys():
+                raise ValueError(f"Save an API key for {agents.AGENTS[aid]['name']} first.")
+            if way != cur["agentAccess"].pop(aid, "local"):
+                switched.add(aid)
+            if way == "key":
+                cur["agentAccess"][aid] = "key"
     if isinstance(b.get("agentModels"), dict):
         for aid, m in b["agentModels"].items():
             if aid not in agents.MODEL_CHOICE:
@@ -1311,19 +1421,12 @@ def clean_settings(b):
             if not m:
                 cur["agentModels"].pop(aid, None)
                 continue
-            known = [x["id"] for x in agents.list_models(aid)]
-            if not agents.MODEL_RE.fullmatch(m) or (known and m not in known):
+            known = [x["id"] for x in agents.list_models(aid, key=agent_key(aid, cur))]
+            if not agents.MODEL_RE.fullmatch(m) or (known and m not in known and aid not in switched):
                 raise ValueError(f"That model is not available for {agents.AGENTS[aid]['name']}.")
             cur["agentModels"][aid] = m
-    if "platforms" in b:
-        for k, v in (b.get("platforms") or {}).items():
-            if k in cur["platforms"] and isinstance(v, dict):
-                acc = str(v.get("account", "")).strip()[:200]
-                if re.search(r"(?i)pass(word)?|token|secret|api[_ -]?key", acc):
-                    raise ValueError("Account fields are for a handle or link only. Never store passwords or keys here.")
-                cur["platforms"][k] = {"on": bool(v.get("on")), "account": acc}
-        if not any(v["on"] for v in cur["platforms"].values()):
-            raise ValueError("Keep at least one platform on.")
+    for aid in switched:
+        drop_unknown_model(cur, aid)
     return cur
 
 
@@ -1344,9 +1447,10 @@ def client_about():
     return get_settings()["client"]["about"]
 
 
-def extra_rules():
-    words = get_settings()["blockedWords"]
-    return f"\n- Never use these words or phrases: {', '.join(words)}." if words else ""
+def client_rules():
+    """Every active rule from Settings, as the AI gets it."""
+    st = get_settings()
+    return rules.lines(st["rules"], st["blockedWords"])
 
 
 # ---------------------------------------------------------- text posts ----
@@ -1399,7 +1503,7 @@ def text_rules(label, t):
                  for m in EARN_BLOCK_RE.finditer(t)]
     warnings = [f"{label} mentions “{m.group(0)}”. Make sure there is no income promise." for m in EARN_WARN_RE.finditer(t)]
     warnings += [f"{label}: “{line.strip()[:60]}” has a price. Say about / advertised / listed."
-                 for line in t.splitlines() if MONEY_RE.search(line) and not HEDGE_RE.search(line)]
+                 for line in (t.splitlines() if rule_on("prices") else []) if MONEY_RE.search(line) and not HEDGE_RE.search(line)]
     return problems, warnings
 
 
@@ -1416,7 +1520,7 @@ def check_post(kind, content):
             counts[key] = x_weight(t)
             if counts[key] > X_LIMIT:
                 problems.append(f"{label} is {counts[key]}/{X_LIMIT} characters (X counting).")
-            if key != "reply" and URL_RE.search(t):
+            if key != "reply" and rule_on("xlink") and URL_RE.search(t):
                 problems.append(f"{label} has a link. Links go only in the first reply.")
             if key != "reply" and re.search(r"[→•➜✓]", t):
                 warnings.append(f"{label} uses arrows/bullets that X counts double. Use \"-\".")
@@ -1430,18 +1534,19 @@ def check_post(kind, content):
         p, w = text_rules(label, t)
         problems += p
         warnings += w
-    if kind == "x" and blocks.get("reply") and not URL_RE.search(blocks["reply"]):
+    if kind == "x" and rule_on("xlink") and blocks.get("reply") and not URL_RE.search(blocks["reply"]):
         problems.append("The X first reply needs the source link.")
-    facts = (content or {}).get("facts") or []
-    if not facts:
-        problems.append("No facts listed. Every claim needs a source.")
-    elif any(not (f.get("claim") and f.get("source")) for f in facts):
-        problems.append("Some facts have no source.")
-    sources = (content or {}).get("sources") or []
-    if not sources:
-        problems.append("No sources listed.")
-    elif any(not (s.get("url") and DATE_RE.match(str(s.get("checked") or ""))) for s in sources):
-        problems.append("Every source needs a link and a checked date (YYYY-MM-DD).")
+    if rule_on("facts"):
+        facts = (content or {}).get("facts") or []
+        if not facts:
+            problems.append("No facts listed. Every claim needs a source.")
+        elif any(not (f.get("claim") and f.get("source")) for f in facts):
+            problems.append("Some facts have no source.")
+        sources = (content or {}).get("sources") or []
+        if not sources:
+            problems.append("No sources listed.")
+        elif any(not (s.get("url") and DATE_RE.match(str(s.get("checked") or ""))) for s in sources):
+            problems.append("Every source needs a link and a checked date (YYYY-MM-DD).")
     return problems, list(dict.fromkeys(warnings)), counts
 
 
@@ -1499,12 +1604,12 @@ def post_rules(kind):
         return f"""Blocks (keys in this order): "x1", "x2", "x3" = three different standalone X posts (not a thread), each one an
 alternative way to tell the topic, ending with a short question; "reply" = the first reply that carries the source link.
 - Each block max {X_LIMIT} characters the way X counts them (links count 23; emoji and symbols like arrows/bullets count 2: use "-").
-- No links in x1/x2/x3. The link goes only in "reply". At most 2 hashtags per post (0-1 is better).
+- At most 2 hashtags per post (0-1 is better).
 - "reply" says in a few words what they will find at the link (e.g. "Both roles and confirmed terms: <link>"). No promises."""
     return f"""Blocks (keys in this order): "linkedin" = a LinkedIn post (professional, first person as Jeff the recruiter,
 short paragraphs, a list with "-", a question at the end, source link at the end, 2-3 hashtags, max {LINKEDIN_LIMIT} characters);
 "facebook" = a shorter, friendlier Facebook post (3-6 short lines, a question, the source link).
-- Both end with one short line saying where to learn more or apply, with the dreamsalesjobs.com link (e.g. "Details: <link>").
+- Both end with one short line saying where to learn more or apply, with the source link (e.g. "Details: <link>").
   Never promise jobs, pay or results."""
 
 
@@ -1523,15 +1628,12 @@ Copy the facts and sources you use into your file.
     return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT write a video brief and do NOT make a video.
 Write a standalone {"X post set" if kind == "x" else "LinkedIn + Facebook text post"} for this client: {client_about()}
 - topic: {topic}
-- source link: {url or "(none given: use the dreamsalesjobs.com pages in sources/)"}
+- source link: {url or "(none given: use the pages in sources/)"}
 - notes from the person: {notes or "(none)"}
 {short_note}{SOURCES_NOTE}
 
-Client rules (strict):
-- Facts only from the source page(s), stated as they are. No invented stats, quotes, testimonials or stories.
-- Never mention earnings: no OTE, salary figures, commission, bonuses, the USD 1,000 advance, or any income promise.
-- Prices only as "about / advertised / listed".
-- English. Plain, honest, no hype, no clickbait.{extra_rules()}
+Content rules (strict):
+{client_rules()}
 - Hooks: follow the "Hooks" section of RULES.md in your working folder (the first line of every block).
 {post_rules(kind)}
 
@@ -1550,8 +1652,8 @@ Revise {post_rel(slug)} according to this feedback from the person:
 ---
 {feedback}
 ---
-Keep the same JSON shape and block keys. Same client rules: facts only from the source pages, no earnings/OTE/commission/bonus/advance,
-prices only as "about / advertised / listed", nothing invented.{extra_rules()}
+Keep the same JSON shape and block keys. Content rules (strict, also when the feedback says otherwise):
+{client_rules()}
 Keep the "Hooks" section of RULES.md (the first line of every block).
 {post_rules(kind)}
 {SOURCES_NOTE}
@@ -1626,8 +1728,8 @@ def start_posts_from_short(short, kind, compare=None):
         return False, "Posts of this type were already made from this Short. Open them to revise.", slug
     if busy():
         return False, f"Another job is already running: {JOB['label']} ({JOB['slug']}).", None
-    url = next((s.get("url", "") for s in brief.get("sources", [])
-                if (urllib.parse.urlparse(s.get("url", "")).hostname or "").endswith("dreamsalesjobs.com")), "")
+    pages, hosts = [x.get("url") or "" for x in brief.get("sources", [])], source_hosts()
+    url = next((u for u in pages if urllib.parse.urlparse(u).hostname in hosts), pages[0] if pages else "")
     ok, msg = start_post_draft(slug, kind, brief.get("title") or short, url, f"Made from the Short '{short}'",
                                compare=compare, from_short=short)
     if not ok:
@@ -1795,7 +1897,7 @@ def mark_posted(kind, slug, platform, on, by_dashboard=False):
 PUBLISHER = publish.Publisher(
     DATA, OUT, ENGINE, read_json, write_json,
     ready_item=lambda slug: next((x for x in ready_items() if x["kind"] == "short" and x["slug"] == slug), None),
-    platform_on=lambda pf: get_settings()["platforms"][pf]["on"],
+    rule_on=rule_on,
     text_rules=text_rules,
     mark=lambda slug, pf: mark_posted("short", slug, pf, True, by_dashboard=True),
     log=log_event, port=PORT)
@@ -1900,7 +2002,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_html(phone.login_page())
             return False
-        if path.startswith(("/api/phone", "/api/publish", "/api/meta", "/auth/")) or "/open-folder/" in path + "/":
+        if path.startswith(("/api/phone", "/api/publish", "/api/meta", "/api/agents/key", "/auth/")) or "/open-folder/" in path + "/":
             self.drain()
             self.fail("This works only on the computer itself.", 403)
             return False
@@ -1971,7 +2073,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[:3] == ["api", "publish", "preview"]:
             video = PUBLISHER.preview(parts[3].removesuffix(".mp4"))
             return self.send_file(video) if video else self.fail("Not found", 404)
-        # --- connection to Meta (Settings > Publishing), computer only (phone_gate refuses it from a phone)
+        # --- connection to Meta (Settings > Connections), computer only (phone_gate refuses it from a phone)
         if parts == ["api", "meta"]:
             return self.send_json(PUBLISHER.client.status()) if self.own_host() else self.fail("Forbidden", 403)
         if parts == ["auth", "meta", "callback"]:             # the browser comes back from facebook.com
@@ -1979,7 +2081,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail("Forbidden", 403)
             PUBLISHER.client.finish_login(dict(urllib.parse.parse_qsl(url.query)))
             self.send_response(303)
-            self.send_header("Location", f"http://{HOST}:{PORT}/#/settings/publishing")
+            self.send_header("Location", f"http://{HOST}:{PORT}/#/settings/connections")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
@@ -2009,8 +2111,12 @@ class Handler(BaseHTTPRequestHandler):
             aid = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(self.path).query)).get("agent") or agent_id()
             if aid not in agents.AGENTS:
                 return self.fail("Unknown AI agent.")
+            try:
+                key = agent_key(aid)
+            except ValueError as e:
+                return self.fail(str(e), 409)
             return self.send_json({"agent": aid, "choice": aid in agents.MODEL_CHOICE,
-                                   "models": agents.list_models(aid, fresh),
+                                   "models": agents.list_models(aid, fresh, key),
                                    "current": get_settings()["agentModels"].get(aid, "")})
         if parts == ["api", "agents"]:
             fresh = "fresh=1" in (urllib.parse.urlparse(self.path).query or "")
@@ -2020,10 +2126,10 @@ class Handler(BaseHTTPRequestHandler):
                 t.start()
             for t in threads:
                 t.join()
-            return self.send_json({"use": agent_id(), "agents": [found[a] for a in agents.AGENTS],
+            return self.send_json({"use": agent_id(), "agents": [{**found[a], "hasKey": a in saved_keys()} for a in agents.AGENTS],
                                    "lastTest": read_json(DATA / "_agent-test.json", None), "job": job_info(TEST_SLUG)})
         if parts == ["api", "settings"]:
-            return self.send_json({"settings": get_settings(), "defaults": DEFAULT_SETTINGS,
+            return self.send_json({"settings": get_settings(), "builtinRules": [{k: r.get(k, False) for k in ("id", "text", "auto", "locked")} for r in rules.BUILTIN],
                                    "info": {"engine": str(ENGINE), "address": f"http://{HOST}:{PORT}",
                                             "voice": engine_voice(), "data": str(DATA)}})
         if parts == ["api", "plan"]:
@@ -2201,6 +2307,19 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.fail(str(e))
             return self.send_json({"ok": True, **res})
+        if parts == ["api", "agents", "key"]:                 # like the Meta secrets: only from the page on this computer
+            b = self.json_body()
+            if not self.headers.get("Origin") or not self.own_host():
+                return self.fail("Forbidden", 403)
+            if b.get("agent") not in agents.AGENTS:
+                return self.fail("Unknown AI agent.")
+            if busy():
+                return self.fail("Wait until the current job has finished.", 409)
+            try:
+                set_agent_key(b["agent"], None if b.get("remove") else b.get("key") or "")
+            except ValueError as e:
+                return self.fail(str(e))
+            return self.send_json({"ok": True})
         if parts == ["api", "agents", "test"]:
             aid = self.json_body().get("agent")
             if aid not in agents.AGENTS:
@@ -2408,9 +2527,9 @@ def main():
     PUBLISHER.boot()
     st = PHONE.status()
     if st["running"]:
-        print(f"Phone access (home Wi-Fi) on: {st['url']}  (access code in Settings > Phone access)", flush=True)
+        print(f"Mobile access (home Wi-Fi) on: {st['url']}  (access code in Settings > Mobile access)", flush=True)
     elif st["enabled"]:
-        print(f"Phone access is switched on but could not start: {st['error']}", flush=True)
+        print(f"Mobile access is switched on but could not start: {st['error']}", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

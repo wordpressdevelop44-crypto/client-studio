@@ -138,10 +138,15 @@ def tests():
                       ({"topic": "a", "date": "12/12/2026"}, "bad date"), ({"topic": "a", "status": "done"}, "bad status"),
                       ({"topic": "a", "url": "javascript:alert(1)"}, "bad link")]:
         check(f"plan: {why}", call("/api/plan", body)[0] == 400)
-    for body, why in [({"sources": ["https://evil.example/"]}, "foreign source"), ({"sources": []}, "no sources"),
-                      ({"client": {"name": ""}}, "empty name"),
-                      ({"platforms": {"x": {"on": True, "account": "my password is x"}}}, "password in account"),
-                      ({"platforms": {k: {"on": False} for k in ["youtube", "tiktok", "instagram", "facebook", "x", "linkedin"]}}, "all platforms off")]:
+    for body, why in [*[({"sources": [u]}, f"source refused: {u}") for u in
+                        ["ftp://example.com/x", "javascript:alert(1)", "http://localhost:3838/", "http://127.0.0.1/", "http://192.168.1.1/",
+                         "http://[::1]/", "http://router.lan/", "http://intranet/", "https://user:pw@example.com/"]],
+                      ({"sources": []}, "no sources"),
+                      ({"rules": {"removed": ["pay"]}}, "pay rule is locked"), ({"rules": {"removed": ["label"]}}, "AI label rule is locked"),
+                      ({"rules": {"own": ["x" * 301]}}, "rule too long"), ({"rules": "none"}, "bad rules"),
+                      ({"agentAccess": {"claude": "key"}}, "API key chosen without a saved key"),
+                      ({"agentAccess": {"claude": "magic"}}, "unknown way to sign in"),
+                      ({"client": {"name": ""}}, "empty name")]:
         check(f"settings: {why}", call("/api/settings", body)[0] == 400)
     check("settings file not created by failed saves", not (DATA / "_settings.json").exists())
     check("ready mark: unknown platform", call("/api/ready/mark", {"kind": "post", "slug": "x-x", "platform": "myspace", "posted": True})[0] == 400)
@@ -413,14 +418,15 @@ def setup_tests():
           [c for c in d["checks"] if not c["ok"]])
     check("setup: failed checks say how to fix", all(c["fix"] for c in d["checks"] if not c["ok"]))
     check("setup: update info present", "git" in d["update"], d["update"])
-    call("/api/settings", {"platforms": {"x": {"on": True, "account": "@zz_secret_handle"}}})
+    call("/api/agents/key", {"agent": "codex", "key": "sk-zz-secret-key-0123456789"}, origin=B)
     s, raw, h = call("/api/diagnostics.zip", raw=True)
     z = zipfile.ZipFile(io.BytesIO(raw))
     names = z.namelist()
     text = "".join(z.read(n).decode("utf-8", "replace") for n in names)
     check("diagnostics: zip with report and logs", s == 200 and h.get("Content-Type") == "application/zip" and "report.txt" in names
           and any(n.startswith("logs/") for n in names), names)
-    check("diagnostics: no account handles", "zz_secret_handle" not in text)
+    check("diagnostics: no API key, only that one is used", "zz-secret-key" not in text and "with an API key: codex" in text)
+    call("/api/agents/key", {"agent": "codex", "remove": True}, origin=B)
     check("diagnostics: home folder hidden", str(Path.home()) not in text and str(Path.home()).replace("\\", "/") not in text)
     check("diagnostics: no client media or briefs", not any(n.endswith((".jpg", ".mp4", ".json")) for n in names), names)
     (DATA / "_settings.json").unlink(missing_ok=True)
@@ -448,7 +454,7 @@ def page_tests():
         b["scenes"][2]["bg"]["url"] = "https://evil.example/recruitment-facts"
         (WORK / "briefs" / f"{slug}.json").write_text(json.dumps(b), encoding="utf-8")
         s, d, _ = call(f"/api/page/{slug}?file=page-1.jpg", {})
-        check("page: non-dreamsalesjobs.com page refused", s == 400 and "dreamsalesjobs.com" in (d.get("error") or ""), d)
+        check("page: site that is not a fact source refused", s == 400 and "fact-source" in (d.get("error") or ""), d)
         check("page: nothing saved", not (WORK / "public" / "images" / slug / "page-1.jpg").exists())
         # brief check (make_video.py --check)
         b["scenes"][0]["bg"] = dict(b["scenes"][2]["bg"])
@@ -459,7 +465,7 @@ def page_tests():
         out = r.stdout
         check("page check: hook cannot be a website scene", "scene 1 (the hook) cannot be a website scene" in out, out[-600:])
         check("page check: only one website scene", "at most one website" in out, out[-600:])
-        check("page check: url must be on dreamsalesjobs.com", "needs \"url\" on dreamsalesjobs.com" in out, out[-600:])
+        check("page check: url must be on a fact-source site", "on a fact-source site" in out, out[-600:])
         check("page check: missing capture reported", "website capture not found" in out, out[-600:])
     finally:
         for f in (WORK / "briefs" / f"{slug}.json", DATA / f"{slug}.json"):
@@ -761,9 +767,105 @@ def model_tests():
 
 
 
+def settings_tests():
+    print("\n== L. Rules, fact sources from any website, API keys")
+    import fixtures as fx
+    secret_file, settings_file = DATA / "_agent-keys.json", DATA / "_settings.json"
+    agent_log = lambda: (call("/api/agents/test", {"agent": "antigravity"}), "\n".join((wait_job(60) or {}).get("log", [])))[1]
+    st = call("/api/settings")[1]
+    builtin = {r["id"]: r for r in st["builtinRules"]}
+    check("rules: built-in list, pay and AI label locked", {i for i, r in builtin.items() if r["locked"]} == {"pay", "label"} and len(builtin) >= 7, builtin)
+    check("settings: no platform switches any more", "platforms" not in st["settings"])
+
+    # --- sources from another website
+    s, d, _ = call("/api/settings", {"sources": ["https://example.org/news/", "https://example.org/news/", "http://shop.example.net/about"]})
+    check("sources: any public website is saved, once", s == 200 and d["settings"]["sources"] == ["https://example.org/news/", "http://shop.example.net/about"], d)
+    r = subprocess.run([sys.executable, "-c", "import server as s; print([s.below_source(u) for u in ["
+                        "'https://example.org/news/a', 'https://example.org/news/2026/b', 'https://example.org/other', 'https://example.org/news/',"
+                        "'https://evil.example/news/a', 'https://example.org/news/x.pdf', 'https://example.org/news/tag/x', 'http://shop.example.net/about/us']],"
+                        "sorted(s.source_hosts()), s.check_suggestions({'items': [{'topic': 'a b', 'type': 'x', 'url': 'https://www.example.org/q'},"
+                        "{'topic': 'c d', 'type': 'x', 'url': 'https://dreamsalesjobs.com/q'}]})['items'])"],
+                       cwd=STUDIO, capture_output=True, text=True, env={**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_TEST": "1"})
+    check("sources: pages below a source are read, others not", "[True, True, False, False, False, False, False, True]" in r.stdout, r.stdout + r.stderr[-300:])
+    check("sources: www counts as the same site", "'example.org', 'shop.example.net', 'www.example.org', 'www.shop.example.net'" in r.stdout, r.stdout)
+    check("sources: suggested link on another site is dropped", "'url': 'https://www.example.org/q'" in r.stdout and "dreamsalesjobs" not in r.stdout, r.stdout)
+    slug = "zz-src"
+    b = fx.brief(slug, "draft")
+    b["scenes"][2]["bg"] = {"page": "page-1.jpg", "url": "https://example.org/news/a", "section": "A"}
+    (WORK / "briefs" / f"{slug}.json").write_text(json.dumps(b), encoding="utf-8")
+    out = subprocess.run([sys.executable, str(STUDIO / "engine" / "scripts" / "make_video.py"), slug, "--check"], capture_output=True, text=True,
+                         encoding="utf-8", env={**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_TEST": "1", "PYTHONIOENCODING": "utf-8"}).stdout
+    check("sources: brief check takes the sites from Settings too", "fact-source site" not in out and 'must also be listed in "sources"' in out, out[-400:])
+    (WORK / "briefs" / f"{slug}.json").unlink()
+
+    # --- rules reach the AI, and removing one stops its check
+    s, d, _ = call("/api/settings", {"rules": {"removed": ["prices", "xlink"], "own": ["  Always say   interviews are online ", "always say interviews are online"]}})
+    check("rules: own rule cleaned and saved once", s == 200 and d["settings"]["rules"] == {"removed": ["prices", "xlink"], "own": ["Always say interviews are online"]}, d)
+    r = subprocess.run([sys.executable, "-c", "import server as s; c={'blocks': [{'key':'x1','text':'Rent is $500. See https://example.org/news/'},{'key':'x2','text':'b'},"
+                        "{'key':'x3','text':'earn commission'},{'key':'reply','text':'no link'}], 'facts':[{'claim':'a','source':'b'}],"
+                        "'sources':[{'name':'n','url':'https://example.org','checked':'2026-12-10'}]};"
+                        "p,w,_=s.check_post('x',c); print('P', p); print('W', w); print(s.post_prompt('a-b','x','t','','')); print('SUGG', s.suggest_prompt(5, ''))"],
+                       cwd=STUDIO, capture_output=True, text=True, encoding="utf-8",
+                       env={**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_TEST": "1", "PYTHONIOENCODING": "utf-8"})
+    out = r.stdout
+    check("rules: removed ones are not checked, pay still is", "has a link" not in out and "has a price" not in out and "Never talk about pay" in out.split("\nW ")[0], out[:500] + r.stderr[-300:])
+    check("rules: own rule in the prompts, removed ones not", out.count("Always say interviews are online") == 2 and "about / advertised / listed" not in out
+          and out.count("Never talk about pay at all") == 2, out[:200])
+    wait_job(60)
+    call("/api/settings", {"agent": "codex"})
+    call("/api/draft", {"topic": "ZZ rules", "slug": "zz-rules-a", "notes": "[show-rules]"})
+    log = "\n".join((wait_job(120) or {}).get("log", []))
+    check("rules: RULES.md of the job is filled in", "Always say interviews are online" in log and "https://example.org/news/" in log and "{{" not in log, log[-600:])
+    for f in (WORK / "briefs" / "zz-rules-a.json", DATA / "zz-rules-a.json", DATA / "zz-rules-a.photos.json"):
+        wait_job(120)
+        f.unlink(missing_ok=True)
+    call("/api/settings", {"agent": "antigravity"})
+
+    # --- API keys
+    KEY = "AIza-zz-test-key-0123456789"
+    good = {"agent": "antigravity", "key": KEY}
+    check("key: request without Origin refused", call("/api/agents/key", good, origin=None)[0] == 403)
+    check("key: foreign Origin refused", call("/api/agents/key", good, origin="http://evil.example")[0] == 403)
+    for key, why in [("", "empty"), ("short", "too short"), ("has space " * 4, "spaces"), ("sk-ant-" + "a" * 30, "Claude key for Antigravity")]:
+        check(f"key: {why} refused", call("/api/agents/key", {"agent": "antigravity", "key": key}, origin=B)[0] == 400)
+    check("key: other key refused for Claude", call("/api/agents/key", {"agent": "claude", "key": KEY}, origin=B)[0] == 400)
+    check("key: unknown agent refused", call("/api/agents/key", {"agent": "gemini", "key": KEY}, origin=B)[0] == 400)
+    check("key: nothing saved by refused requests", not secret_file.exists() or json.loads(secret_file.read_text(encoding="utf-8")) == {})
+    log = agent_log()
+    check("key: local agent gets no key from this computer", "CLI env keys: none" in log and "--settings" not in log, log[-500:])
+    s, d, _ = call("/api/agents/key", good, origin=B)
+    check("key: saved, never sent back", s == 200 and KEY not in json.dumps(d) and KEY not in json.dumps(call("/api/settings")[1])
+          and KEY not in json.dumps(call("/api/agents")[1]), d)
+    check("key: file holds no readable key", KEY not in secret_file.read_text(encoding="utf-8") and KEY not in settings_file.read_text(encoding="utf-8"))
+    check("key: used from now on", call("/api/settings")[1]["settings"]["agentAccess"] == {"antigravity": "key"}
+          and next(a for a in call("/api/agents")[1]["agents"] if a["id"] == "antigravity")["hasKey"])
+    log = agent_log()
+    check("key: only that agent's key, with the provider setting", "CLI env keys: GEMINI_API_KEY" in log and '--settings {"modelProvider":"gemini"}' in log, log[-500:])
+    check("key: hidden in the log", "CLI key is •••" in log and KEY not in log, log[-500:])
+    check("key: hidden in the log file", not any(KEY in p.read_text(encoding="utf-8", errors="replace") for p in (DATA / "logs").glob("*.log")))
+    check("key: model list works with a key", [m["id"] for m in call("/api/agents/models?agent=antigravity&fresh=1")[1]["models"]] == ["gemini-test-high", "gemini-key-only"])
+    check("key: model that only the key offers can be chosen", call("/api/settings", {"agentModels": {"antigravity": "gemini-key-only"}})[0] == 200)
+    s, d, _ = call("/api/settings", {"agentAccess": {"antigravity": "local"}, "agentModels": {"antigravity": "gemini-key-only"}})
+    check("key: after the switch a missing model becomes the default", s == 200 and d["settings"]["agentModels"] == {}, d)
+    check("key: back to the local agent, key kept", s == 200 and d["settings"]["agentAccess"] == {} and secret_file.exists(), d)
+    check("key: local again = no key in the run", "CLI env keys: none" in agent_log())
+    call("/api/settings", {"agentAccess": {"antigravity": "key"}})
+    secret_file.write_text(json.dumps({"antigravity": "dpapi:bm90IHZhbGlk"}), encoding="utf-8")
+    log = agent_log()
+    check("key: unreadable key stops the run with a clear reason", "cannot be read. Save it again" in log, log[-400:])
+    s, d, _ = call("/api/settings", {"agentAccess": {"antigravity": "local"}, "agentModels": {"antigravity": "gemini-test-high"}})
+    check("key: an unreadable key does not block the way back to the local agent", s == 200 and d["settings"]["agentAccess"] == {}, d)
+    call("/api/settings", {"agentAccess": {"antigravity": "key"}, "agentModels": {"antigravity": ""}})
+    s, d, _ = call("/api/agents/key", {"agent": "antigravity", "remove": True}, origin=B)
+    check("key: deleted, local agent used again", s == 200 and json.loads(secret_file.read_text(encoding="utf-8")) == {}
+          and call("/api/settings")[1]["settings"]["agentAccess"] == {}, d)
+    secret_file.unlink(missing_ok=True)
+    settings_file.unlink(missing_ok=True)
+
+
 def phone_tests():
     import http.client, io, zipfile
-    print("\n== K. Phone access over the home Wi-Fi (access code)")
+    print("\n== K. Mobile access over the home Wi-Fi (access code)")
     PH = f"127.0.0.1:{PORT + 1}"
 
     def ph(method, path, body=None, host=PH, cookie="", origin=None, ctype="application/json"):
@@ -844,6 +946,7 @@ if __name__ == "__main__":
         picture_tests()
         pay_word_tests()
         model_tests()
+        settings_tests()
         phone_tests()
     finally:
         proc.terminate()

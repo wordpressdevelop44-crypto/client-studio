@@ -103,7 +103,7 @@ chmod +x "Start Client Studio.command" 2>/dev/null || true
 
 say "Done."
 echo "Start the dashboard: double-click “Start Client Studio.command”."
-echo "The AI agent (Claude Code, Codex or Gemini) is installed separately: see Setup & help in the dashboard."
+echo "The AI agent is installed separately: see Settings > AI agent > How to install in the dashboard."
 if [ "$YES" = 0 ] && ask "Start Client Studio now?"; then
   exec "./Start Client Studio.command"
 fi

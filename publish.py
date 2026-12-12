@@ -32,11 +32,11 @@ MAX_BYTES = 300 * 1024 * 1024
 
 
 class Publisher:
-    def __init__(self, data_dir, out_dir, engine, read_json, write_json, ready_item, platform_on, text_rules, mark, log, port=3838):
+    def __init__(self, data_dir, out_dir, engine, read_json, write_json, ready_item, rule_on, text_rules, mark, log, port=3838):
         self.file, self.dir = data_dir / "_publish.json", data_dir / "publish"
         self.out, self.engine = out_dir, engine
         self.read_json, self.write_json = read_json, write_json
-        self.ready_item, self.platform_on, self.text_rules = ready_item, platform_on, text_rules
+        self.ready_item, self.rule_on, self.text_rules = ready_item, rule_on, text_rules
         self.mark, self.log = mark, log
         self.client = meta.Client(data_dir / "_meta.json", read_json, write_json, port)
         self.api = {"instagram": meta.Instagram(self.client), "facebook": meta.Facebook(self.client)}
@@ -112,7 +112,7 @@ class Publisher:
         problems, warnings = self.text_rules(label, text)
         if pf == "instagram":
             tags = len(re.findall(r"#\w+", text))
-            if tags > IG_HASHTAGS:
+            if tags > IG_HASHTAGS and self.rule_on("hashtags"):
                 problems.append(f"{label} has {tags} hashtags. The maximum is {IG_HASHTAGS}.")
             if len(text) > IG_CAPTION_LIMIT:
                 problems.append(f"{label} is {len(text)}/{IG_CAPTION_LIMIT} characters.")
@@ -125,7 +125,7 @@ class Publisher:
         item = self.ready_item(slug)
         if not item:
             raise ValueError("This Short is not ready to post.")
-        pfs = [p for p in PLATFORMS if p in item["platforms"] and self.platform_on(p)]
+        pfs = [p for p in PLATFORMS if p in item["platforms"]]
         if not pfs:
             raise ValueError("Instagram and Facebook are switched off in Settings.")
         if all(item["platforms"][p]["posted"] for p in pfs):
@@ -184,7 +184,7 @@ class Publisher:
         except subprocess.TimeoutExpired:
             raise ValueError("Preparing the video took too long.") from None
         if r.returncode:
-            raise ValueError("The video could not be prepared. Open Setup & help to check the video engine.")
+            raise ValueError("The video could not be prepared. Open Settings > Setup & help to check the video engine.")
         return r.stdout
 
     def video_problems(self, file):
@@ -250,7 +250,7 @@ class Publisher:
                 raise ValueError("The video has changed. Click Publish again and look at the new one.")
             texts, bad = {}, []
             for p in pfs:
-                why = None if p in item["platforms"] and self.platform_on(p) else "Not available."
+                why = None if p in item["platforms"] else "Not available."
                 why = why or self.blocked(slug, p, item, c["sha"])
                 if why:
                     bad.append(f"{NAMES[p]}: {why}")

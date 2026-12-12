@@ -5,7 +5,7 @@
 // (the dashboard passes its earnings words, so pay figures never get into the picture).
 // Prints one JSON line: {ok, width, height, pageHeight, top, found, text} where "text" is the page text inside the captured part
 // (the dashboard checks it for earnings words before keeping the picture).
-// Only the dashboard runs this, after the person clicks "Capture page"; the URL is checked there (dreamsalesjobs.com only).
+// Only the dashboard runs this, after the person clicks "Capture page"; the URL is checked there (only sites of the fact sources in Settings).
 import { spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

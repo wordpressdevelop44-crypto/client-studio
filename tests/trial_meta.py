@@ -1,8 +1,8 @@
 """First real publish, safely: a separate dashboard with one neutral test video and the REAL connection to Meta.
 
-    python tests/trial_meta.py        ->  http://127.0.0.1:3942/#/ready
+    python tests/trial_meta.py        ->  http://127.0.0.1:3942/#/social
 
-Connect the test accounts first (Settings > Publishing in the normal dashboard). The saved, sealed connection is copied
+Connect the test accounts first (Settings > Connections in the normal dashboard). The saved, sealed connection is copied
 for the time this runs and the copy is removed on stop. Nothing is posted until a person confirms it in the Publish window.
 Client Shorts, the plan and the "posted" list stay untouched: this uses its own folder, ~/ClientStudio-trial. The folder
 is kept, because its publish record is what prevents posting the same video twice.
@@ -53,13 +53,13 @@ if __name__ == "__main__":
         sys.exit(0)
     source, copy = REAL / "data" / "_meta.json", WORK / "data" / "_meta.json"
     if not source.exists() or not json.loads(source.read_text(encoding="utf-8")).get("tokens"):
-        sys.exit("Connect the test accounts first: Settings > Publishing in the normal dashboard.")
+        sys.exit("Connect the test accounts first: Settings > Connections in the normal dashboard.")
     try:
         shutil.copy2(source, copy)
         env = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(PORT)}
         for name in ("CLIENT_STUDIO_TEST", "CLIENT_STUDIO_META_URL", "CLIENT_STUDIO_FAKE_RENDER"):
             env.pop(name, None)
-        print(f"REAL publishing trial: http://127.0.0.1:{PORT}/#/ready   (Ctrl+C to stop)", flush=True)
+        print(f"REAL publishing trial: http://127.0.0.1:{PORT}/#/social   (Ctrl+C to stop)", flush=True)
         subprocess.run([sys.executable, str(fixtures.ROOT / "server.py")], env=env)
     except KeyboardInterrupt:
         pass

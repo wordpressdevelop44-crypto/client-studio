@@ -1,28 +1,36 @@
 "use strict";
+/* guides.js (the "How to install" pages) is loaded first and uses the helpers below */
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const STAGES = ["script", "photos", "render", "review", "ready"];
-const STEP_LABELS = [["script", "Script"], ["photos", "Photos"], ["render", "Render"], ["review", "Review"], ["ready", "Ready to post"]];
+/* One page per step of a Short: [route key, name, what it is for] */
+const STEPS = [["script", "Script", "What the video says and shows, and the facts behind it."],
+               ["photos", "Background photos", "The pictures behind each scene."],
+               ["render", "Render", "Voice, video and quality check."],
+               ["review", "Review", "Watch the video once before it goes out."],
+               ["captions", "Captions", "The text for every platform, and posts made from this Short."]];
+const stepOf = (stage) => (stage === "ready" ? "review" : STEPS.some(([k]) => k === stage) ? stage : "script");
 const TYPES = { short: "Short", x: "X post", text: "Text post" };
 const PLATFORMS = [["youtube", "YouTube", "YT"], ["tiktok", "TikTok", "TT"], ["instagram", "Instagram", "IG"],
                    ["facebook", "Facebook", "FB"], ["x", "X", "X"], ["linkedin", "LinkedIn", "in"]];
 const DEFAULT_PLATFORMS = { short: ["youtube", "tiktok", "instagram", "facebook"], x: ["x"], text: ["linkedin", "facebook"] };
-/* platform logos (simple inline SVG, brand colours) */
+/* platform logos (simple inline SVG, brand colours); the Instagram gradient is in index.html: once per page, never hidden */
 const PF_SVG = {
   youtube: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="4.5" width="22" height="15" rx="4.5" fill="#FF0000"/><path d="M9.75 8.4v7.2l6.2-3.6z" fill="#fff"/></svg>`,
   tiktok: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#111" d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/></svg>`,
-  instagram: `<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="igGrad" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#FEDA75"/><stop offset=".35" stop-color="#FA7E1E"/><stop offset=".6" stop-color="#D62976"/><stop offset=".85" stop-color="#962FBF"/><stop offset="1" stop-color="#4F5BD5"/></linearGradient></defs><rect x="2" y="2" width="20" height="20" rx="6" fill="url(#igGrad)"/><circle cx="12" cy="12" r="4.3" fill="none" stroke="#fff" stroke-width="2"/><circle cx="17.4" cy="6.6" r="1.3" fill="#fff"/></svg>`,
+  instagram: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="6" fill="url(#igGrad)"/><circle cx="12" cy="12" r="4.3" fill="none" stroke="#fff" stroke-width="2"/><circle cx="17.4" cy="6.6" r="1.3" fill="#fff"/></svg>`,
   facebook: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#1877F2"/><path fill="#fff" transform="translate(3 4.5) scale(.75)" d="M15.12 5.32H17V2.14A26.11 26.11 0 0 0 14.26 2c-2.72 0-4.58 1.66-4.58 4.7v2.62H6.61v3.56h3.07V22h3.68v-9.12h3.06l.46-3.56h-3.52V7.05c0-1.03.28-1.73 1.76-1.73z"/></svg>`,
   x: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#111" transform="translate(2 2) scale(.8333)" d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"/></svg>`,
   linkedin: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1.5" y="1.5" width="21" height="21" rx="4" fill="#0A66C2"/><rect x="5.2" y="9.4" width="3.1" height="9.4" fill="#fff"/><circle cx="6.75" cy="6.3" r="1.8" fill="#fff"/><path fill="#fff" d="M10.4 9.4h3v1.3c.45-.8 1.5-1.6 3.1-1.6 3.2 0 3.8 2.1 3.8 4.8v4.9h-3.1v-4.3c0-1.1 0-2.4-1.5-2.4s-1.75 1.15-1.75 2.35v4.35h-3.1z"/></svg>`,
 };
 const pfIcon = (k) => `<span class="pf" title="${esc(PLATFORMS.find((x) => x[0] === k)?.[1] || k)}">${PF_SVG[k] || esc(k)}</span>`;
 const STATUS = { idea: "Idea", progress: "In progress", ready: "Ready", posted: "Posted" };
-const SOON = {
-};
-
 let route = { page: "overview" };
 let current = null;          // slug of the open Short
+const lastShort = () => {    // the Short the menu opens: the one looked at last, else the newest
+  let s = null; try { s = localStorage.getItem("cs-short"); } catch {}
+  return videos.some((v) => v.slug === s) ? s : videos[0]?.slug;
+};
 let videos = [];
 let posts = [];
 let postDetail = null;
@@ -106,40 +114,66 @@ function niceDate(s) {
 }
 
 /* ---------------------------------------------------------------- list */
-let listHtml = "";
-function renderList(job) {
-  const html = videos.length ? videos.map((v) => {
-    const running = job && job.running && job.slug === v.slug;
-    return `<a class="item ${v.slug === current ? "active" : ""}" href="#/shorts/${esc(v.slug)}">
-      <div class="t">${esc(v.title)}</div>
-      <div class="s"><span class="dot ${running ? "busy" : v.stage}"></span>${running ? esc(job.label) + "…" : esc(v.stageLabel)}</div>
-    </a>`;
-  }).join("") : `<div class="side-empty">No Shorts yet.</div>`;
-  if (html !== listHtml && $("#list")) $("#list").innerHTML = listHtml = html;
+document.querySelectorAll('.subnav[data-sub="social"] .snav').forEach((a) => a.insertAdjacentHTML("afterbegin", `<span class="pf" aria-hidden="true">${PF_SVG[a.dataset.key]}</span>`));
+const MENU_OF = { short: "shorts", shorts: "shorts", post: "posts", guide: "settings" };      // page -> menu item
+const subKey = () => ({ short: route.step, social: route.pf, settings: route.tab, guide: "agent" }[route.page]);
+let subClosed = false;             // the person clicked the open main item again: its sub menu is folded away
+$("#menu").addEventListener("click", (e) => {
+  const a = e.target.closest(".nav"); if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const key = a.dataset.route;
+  if (key !== renderList.menu || !$(`.subnav[data-sub="${key}"]`)) return;       // another menu item: open it as usual
+  e.preventDefault();              // same item: only fold or unfold, the page stays as it is
+  subClosed = !subClosed; renderList();
+});
+function renderList() {
   setCount($("#shortCount"), videos.length);
-  const phtml = posts.map((v) => {
-    const running = job && job.running && job.slug === v.slug;
-    return `<a class="item ${route.page === "post" && v.slug === route.slug ? "active" : ""}" href="#/posts/${esc(v.slug)}">
-      <div class="t">${esc(v.title)}</div>
-      <div class="s"><span class="dot ${running ? "busy" : "p-" + v.stage}"></span>${running ? esc(job.label) + "…" : esc(TYPES[v.type] + " · " + v.stageLabel)}</div>
-    </a>`;
-  }).join("");
-  if (phtml !== renderList.p && $("#postList")) $("#postList").innerHTML = renderList.p = phtml;
   setCount($("#postCount"), posts.length);
   setCount($("#readyCount"), pendingCount());
-  const open = plan.items.filter((i) => i.status !== "posted").length;
-  setCount($("#planCount"), open);
-  document.querySelectorAll("#menu .nav").forEach((a) => {
-    const r = a.dataset.route;
-    a.classList.toggle("active", r === route.page || (r === "shorts" && route.page === "short") || (r === "posts" && route.page === "post") || r === "soon-" + route.key);
+  setCount($("#planCount"), plan.items.filter((i) => i.status !== "posted").length);
+  const menuKey = MENU_OF[route.page] || route.page, sub = subKey(), slug = current || lastShort();
+  if (menuKey !== renderList.menu) subClosed = false;
+  const stage = videos.find((v) => v.slug === slug)?.stage, doneN = stage === "ready" ? STEPS.length : STAGES.indexOf(stage);
+  document.querySelectorAll(".subnav").forEach((box) => {
+    if (box.dataset.sub !== menuKey) { box.hidden = true; return; }
+    showSub(box, !subClosed);
   });
-  // phone: the menu is one sideways-scrolling row; keep the current page's item in view
-  const act = $("#menu .nav.active"), menu = $("#menu");
-  if (act && menu && menu.scrollWidth > menu.clientWidth && act.dataset.route !== renderList.navSeen) {
-    renderList.navSeen = act.dataset.route;
-    menu.scrollTo({ left: Math.max(0, act.offsetLeft - 12), behavior: "smooth" });
-  }
+  document.querySelectorAll("#menu .snav").forEach((a) => {
+    const k = a.dataset.key, group = a.parentElement.dataset.sub, n = STEPS.findIndex(([x]) => x === k);
+    if (group === "shorts") {
+      a.setAttribute("href", slug ? `#/shorts/${encodeURIComponent(slug)}/${k}` : "#/shorts");
+      a.classList.toggle("done", n < doneN);
+    }
+    if (group === "social") setCount($(".count", a), pendingCount(k));
+    const on = group === menuKey && k === sub;
+    a.classList.toggle("active", on);
+    on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  });
+  document.querySelectorAll("#menu .nav").forEach((a) => {
+    const on = a.dataset.route === menuKey;
+    a.classList.toggle("active", on);
+    if ($(`.subnav[data-sub="${a.dataset.route}"]`)) a.setAttribute("aria-expanded", on && !subClosed);
+  });
+  renderList.menu = menuKey;
 }
+
+/* Phone: the menu is a sidebar that slides in from the right, opened with the button at the top right */
+const phoneWidth = window.matchMedia("(max-width: 820px)");
+function setDrawer(open) {
+  open = open && phoneWidth.matches;
+  const btn = $("#menuToggle"), label = open ? "Close menu" : "Open menu";
+  if (!open && $("#drawer").contains(document.activeElement)) btn.focus();
+  document.documentElement.classList.toggle("drawer-open", open);
+  btn.setAttribute("aria-expanded", open); btn.setAttribute("aria-label", label); btn.title = label;
+  $("#main").inert = open;
+}
+$("#menuToggle").addEventListener("click", () => setDrawer(!document.documentElement.classList.contains("drawer-open")));
+$("#drawer").addEventListener("click", (e) => {
+  const a = e.target.closest("a");
+  // a page was chosen, or a tap beside the panel; a main item with a sub menu only unfolds, so the sidebar stays open
+  if (a ? !$(`.subnav[data-sub="${a.dataset.route}"]`) : e.target === e.currentTarget) setDrawer(false);
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("dialog[open]")) setDrawer(false); });
+phoneWidth.addEventListener("change", () => setDrawer(false));
 
 /* -------------------------------------------------------------- detail */
 function onscreen(sc) {
@@ -184,11 +218,11 @@ function scriptCard(d) {
       <td class="onscreen">${onscreen(sc)}</td></tr>`).join("");
   const facts = (b.facts || []).map((f) => `<tr><td>${esc(f.claim)}</td><td class="muted">${esc(f.source)}</td></tr>`).join("");
   const sources = (b.sources || []).map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.name)}</a> <span class="muted">(checked ${esc(s.checked)})</span></li>`).join("");
-  return `<section class="card"><h2><span class="n">1</span>Script</h2>
+  return `<section class="card"><h2>Script</h2>
     <div class="meta">${FORMAT_NAME[b.format] ? `<span class="chip">Format: ${FORMAT_NAME[b.format]}</span>` : ""}<span class="chip">${(b.scenes || []).length} scenes</span><span class="chip">${words(b)} words · ~${Math.round(words(b) / 2.6)} s</span><span class="chip">Voice: ${esc(b.voice)}</span></div>
     <table><thead><tr><th>#</th><th>Label</th><th>Voiceover</th><th>On-screen text</th></tr></thead><tbody>${scenes}</tbody></table>
     <div class="subh">Facts & sources (must match the source)</div>
-    <table><thead><tr><th>Claim</th><th>Source</th></tr></thead><tbody>${facts}</tbody></table>
+    <table class="facts"><thead><tr><th>Claim</th><th>Source</th></tr></thead><tbody>${facts}</tbody></table>
     <ul class="sources">${sources}</ul>
     <div class="subh">Ask ${AGENT} for a revision</div>
     <textarea id="fb" rows="3" placeholder="e.g. Scene 2 is too long; turn the hook into a question about rent">${esc(keep.fb || "")}</textarea>
@@ -238,7 +272,7 @@ function photoCard(d) {
       <div class="hint muted">Scrolls slowly behind the scene. Pay, bonus and commission lines are never captured.</div>
     </div>`;
   }).join("");
-  return `<section class="card ${locked ? "locked" : ""}"><h2><span class="n">2</span>Background photos${pages ? " &amp; website" : ""}</h2>
+  return `<section class="card ${locked ? "locked" : ""}"><h2>Background photos${pages ? " &amp; website" : ""}</h2>
     ${locked ? `<p class="lock-note">Approve the script first.</p>` : `<p class="muted" style="margin-top:0">Pictures are found by themselves: a free public-domain photo that fits the scene, or else one made by Antigravity. Not happy with one? Find another, paste an Unsplash address, or upload your own. Then render again.</p>
       ${design ? `<p><button class="btn small primary" data-act="find-picture" ${d.job?.running ? "disabled" : ""}>Find pictures for ${design} scene${design > 1 ? "s" : ""} without one</button></p>` : ""}`}
     <div class="photos">${cards + pages || "<p class='muted'>This script uses no photos.</p>"}</div></section>`;
@@ -248,7 +282,7 @@ function renderCard(d) {
   const ready = d.state.scriptApproved && d.missingPhotos.length === 0;
   const running = d.job?.running;
   const note = !d.state.scriptApproved ? "Approve the script first." : d.missingPhotos.length ? "Photos still missing: " + d.missingPhotos.join(", ") : "Voice → render → QC → caption pack. About 3–5 minutes.";
-  return `<section class="card ${ready ? "" : "locked"}"><h2><span class="n">3</span>Render</h2>
+  return `<section class="card ${ready ? "" : "locked"}"><h2>Render</h2>
     <p class="${ready ? "muted" : "lock-note"}" style="margin-top:0">${esc(note)}</p>
     ${d.hasVideo && d.state.videoApproved ? `<div class="notice">The approved video will be saved as a copy (…-approved-vN.mp4) before re-rendering.</div>` : ""}
     <button class="btn primary" data-act="render" ${ready && !running ? "" : "disabled"}>${d.hasVideo ? "Re-render" : "Render video"}</button></section>`;
@@ -260,13 +294,10 @@ function postingBlocks(md) {
   return out;
 }
 
-function resultCard(d) {
-  if (!d.hasVideo) return "";
+function reviewCard(d) {
+  if (!d.hasVideo) return noVideo(d);
   const v = Math.round(d.updated);
-  const posts = postingBlocks(d.posting).map((p, i) => `<div class="post"><div class="post-h">${esc(p.title)}
-      <button class="btn small" data-act="copy" data-i="${i}">${copyLabel()}</button></div><pre>${esc(p.text)}</pre></div>`).join("");
-  return `<section class="card"><h2><span class="n">4</span>Result & captions</h2>
-    <div class="notice">When you post by hand, <b>turn on the AI-content label</b> on every platform.</div>
+  return `<section class="card"><h2>Video</h2>
     <div class="result">
       <div>
         <video controls preload="metadata" src="/media/${esc(d.slug)}/${esc(d.slug)}.mp4?v=${v}"></video>
@@ -281,10 +312,17 @@ function resultCard(d) {
           <a href="/media/${esc(d.slug)}/${esc(d.slug)}-qc.jpg?v=${v}" target="_blank"><img class="sheet" src="/media/${esc(d.slug)}/${esc(d.slug)}-qc.jpg?v=${v}" alt="QC"></a>` : ""}
         ${d.qc ? `<details class="qc"><summary class="subh">QC report</summary><pre>${esc(d.qc)}</pre></details>` : ""}
       </div>
-    </div>
-    <div class="subh">Captions per platform</div>${posts || "<p class='muted'>No caption pack yet.</p>"}
-    <div class="subh">Auto-posting</div><p class="muted">Not connected yet. The service (Upload-Post / Blotato / official APIs) is still to be chosen; every post will always ask for confirmation.</p>
-  </section>`;
+    </div></section>`;
+}
+const noVideo = (d) => `<section class="card"><h2>No video yet</h2><p class="muted">This page fills in after the video is made.</p>
+  <a class="btn" href="#/shorts/${esc(d.slug)}/render">Go to Render</a></section>`;
+
+function captionsCard(d) {
+  const posts = postingBlocks(d.posting).map((p, i) => `<div class="post"><div class="post-h">${esc(p.title)}
+      <button class="btn small" data-act="copy" data-i="${i}">${copyLabel()}</button></div><pre>${esc(p.text)}</pre></div>`).join("");
+  if (!posts) return noVideo(d);
+  return `<section class="card"><h2>Captions per platform</h2>
+    <div class="notice">When you post by hand, <b>turn on the AI-content label</b> on every platform.</div>${posts}</section>`;
 }
 
 /* One Short -> an X set and a LinkedIn + Facebook post, written from the approved brief's facts only. */
@@ -309,24 +347,38 @@ function shortPostsCard(d) {
   </section>`;
 }
 
+/* Top of every step page: which Short is open (stays the same when you change the step). */
+function shortPicker(slug) {
+  const known = videos.some((v) => v.slug === slug);
+  return `<div class="short-pick"><label for="shortPick">Short</label>
+    <select id="shortPick">${known ? "" : `<option selected disabled>${esc(slug)}</option>`}${videos.map((v) =>
+      `<option value="${esc(v.slug)}" ${v.slug === slug ? "selected" : ""}>${esc(v.title)} · ${esc(v.stageLabel)}</option>`).join("")}</select>
+    <button class="btn primary" data-pact="new-short">+ New Short</button></div>`;
+}
+document.addEventListener("change", (e) => {
+  if (e.target.id === "shortPick") location.hash = `#/shorts/${encodeURIComponent(e.target.value)}/${route.step || ""}`;
+});
+
 function renderDetail(d) {
   if (d.compare) return renderCompare(d);
-  const idx = STAGES.indexOf(d.stage);
-  const doneN = d.stage === "ready" ? STEP_LABELS.length : idx, fresh = stepJust(d.slug, doneN);
-  const steps = STEP_LABELS.map(([k, l], i) => `<div class="step ${i < doneN ? "done" : i === idx ? "now" : ""} ${fresh.has(i) ? "just-done" : ""}" style="--i:${[...fresh].indexOf(i)}"><span class="step-n">${i < doneN ? "✓" : i + 1}</span><span class="step-l">${esc(l)}</span></div>`).join("");
+  const at = STEPS.findIndex(([k]) => k === route.step), [key, name, about] = STEPS[at];
+  const idx = STAGES.indexOf(d.stage), href = (k) => `#/shorts/${encodeURIComponent(d.slug)}/${k}`;
+  const doneN = d.stage === "ready" ? STEPS.length : idx, fresh = stepJust(d.slug, doneN);
+  const steps = STEPS.map(([k, l], i) => `<a href="${href(k)}" ${i === at ? `aria-current="step"` : ""} class="step ${i < doneN ? "done" : i === idx ? "now" : ""} ${i === at ? "open" : ""} ${fresh.has(i) ? "just-done" : ""}" style="--i:${[...fresh].indexOf(i)}"><span class="step-n">${i < doneN ? "✓" : i + 1}</span><span class="step-l">${esc(l)}</span></a>`).join("");
   const hist = (d.state.history || []).slice(-8).reverse().map((h) => `<li>${esc(h.at)} — ${esc(h.text)}</li>`).join("");
+  const page = { script: () => scriptCard(d), photos: () => photoCard(d), render: () => renderCard(d), review: () => reviewCard(d),
+    captions: () => captionsCard(d) + shortPostsCard(d) + (hist ? `<section class="card"><h2>History</h2><ul class="history">${hist}</ul></section>` : "") }[key];
+  const back = STEPS[at - 1], next = STEPS[at + 1];
   $("#main").innerHTML = `
-    <div class="head"><div><div class="eyebrow">Video</div><h1>${esc(d.title)}</h1><div class="slug">${esc(d.slug)}</div></div>
+    <div class="head"><div><div class="eyebrow">Shorts · Step ${at + 1} of ${STEPS.length}</div><h1>${esc(name)}</h1><div class="sub">${esc(about)}</div></div>
       <span class="badge ${esc(d.stage)}">${esc(d.stageLabel)}</span></div>
+    ${shortPicker(d.slug)}
     <div class="steps">${steps}</div>
     ${autoBox(d)}
     ${jobBox(d.job)}
-    ${resultCard(d)}
-    ${scriptCard(d)}
-    ${photoCard(d)}
-    ${renderCard(d)}
-    ${shortPostsCard(d)}
-    ${hist ? `<section class="card"><h2>History</h2><ul class="history">${hist}</ul></section>` : ""}`;
+    ${page()}
+    <div class="step-nav">${back ? `<a class="btn" href="${href(back[0])}">← ${esc(back[1])}</a>` : "<span></span>"}
+      ${next ? `<a class="btn primary" href="${href(next[0])}">Next: ${esc(next[1])} →</a>` : `<a class="btn primary" href="#/social">Post to Social Media →</a>`}</div>`;
   const log = $("#joblog"); if (log) log.scrollTop = log.scrollHeight;
 }
 
@@ -338,14 +390,14 @@ const AUTO_STEP = { checking: "checking the script against the client rules", fi
 function autoBox(d) {
   const a = d.state.auto;
   if (!a) return "";
-  if (a.error) return `<div class="auto-box stop"><b>Automatic run stopped:</b> ${esc(a.error)}<br><span class="small">Fix it below (or ask ${AGENT} for a revision); the run starts again by itself after a revision.</span></div>`;
+  if (a.error) return `<div class="auto-box stop"><b>Automatic run stopped:</b> ${esc(a.error)}<br><span class="small">Fix it in the step marked orange above (or ask ${AGENT} for a revision in Script); the run starts again by itself after a revision.</span></div>`;
   if (AUTO_STEP[a.step]) return `<div class="auto-box run"><span class="spin"></span><b>Running by itself:</b> ${esc(AUTO_STEP[a.step])}. Nothing for you to do.</div>`;
   if (a.step === "done" && d.stage === "ready") return `<div class="auto-box ok"><b>✓ Made automatically.</b> All checks passed. Watch it once before you post.</div>`;
   return "";
 }
 
 function renderWaiting(job) {
-  $("#main").innerHTML = `<div class="head"><div><h1>${esc(current)}</h1><div class="slug">draft in progress</div></div></div>${jobBox(job)}
+  $("#main").innerHTML = `<div class="head"><div><div class="eyebrow">Shorts</div><h1>Draft in progress</h1></div></div>${shortPicker(current)}${jobBox(job)}
     <p class="muted">${AGENT} is reading the source and writing the script. This page fills in automatically once the brief is saved.</p>`;
 }
 
@@ -355,7 +407,7 @@ function needsAction() {
   const what = { script: "Approve the script", photos: "Add photos", render: "Start the render", review: "Check the video" };
   const pwhat = { draft: "Approve the post", failed: "Write it again" };
   const running = (v) => v.auto && !v.auto.error && AUTO_STEP[v.auto.step];
-  return [...videos.filter((v) => what[v.stage] && !running(v)).map((v) => ({ ...v, todo: what[v.stage], href: "#/shorts/" + v.slug })),
+  return [...videos.filter((v) => what[v.stage] && !running(v)).map((v) => ({ ...v, todo: what[v.stage], href: `#/shorts/${v.slug}/${stepOf(v.stage)}` })),
           ...posts.filter((v) => pwhat[v.stage]).map((v) => ({ ...v, stage: "p-" + v.stage, todo: pwhat[v.stage], href: "#/posts/" + v.slug }))];
 }
 function platformChips(list) {
@@ -369,7 +421,7 @@ function statusBadge(it) {
 function renderOverview(job) {
   const [mon, sun] = weekRange(), t = today();
   const week = plan.items.filter((i) => i.date >= mon && i.date <= sun);
-  const readyCount = ready.filter((it) => Object.entries(it.platforms).some(([k, p]) => pfOn(k) && !p.posted)).length;
+  const readyCount = ready.filter((it) => Object.values(it.platforms).some((p) => !p.posted)).length;
   const todo = needsAction();
   const next = plan.items.filter((i) => i.status !== "posted" && (!i.date || i.date >= t)).slice(0, 5);
   const overdue = plan.items.filter((i) => i.status !== "posted" && i.date && i.date < t);
@@ -384,7 +436,7 @@ function renderOverview(job) {
     <div class="stats">
       ${stat(week.length, "Planned this week", `${week.filter((i) => i.status === "posted").length} posted`)}
       ${stat(todo.length, "Needs action", todo.length ? "see below" : "all clear", todo.length ? "warn" : "")}
-      ${stat(readyCount, "Ready to post", `<a href="#/ready">${pendingCount()} platform post${pendingCount() === 1 ? "" : "s"} to do</a>`)}
+      ${stat(readyCount, "Ready to post", `<a href="#/social">${pendingCount()} platform post${pendingCount() === 1 ? "" : "s"} to do</a>`)}
       ${stat(plan.items.filter((i) => i.status === "idea").length, "Ideas in the plan", "not started yet")}
     </div>
 
@@ -457,7 +509,7 @@ function renderPlan(job) {
   const tab = (k, l, n) => `<button class="tab ${planFilter === k ? "on" : ""}" data-pact="filter" data-f="${k}">${l}<span>${n}</span></button>`;
   $("#main").innerHTML = `
     <div class="head"><div><div class="eyebrow">Content plan</div><h1>What we make, and when</h1>
-      <div class="sub">Every topic must be backed by facts on dreamsalesjobs.com.</div></div>
+      <div class="sub">Every topic must be backed by facts on your fact sources (Settings).</div></div>
       <div class="row"><button class="btn" data-pact="suggest" ${busy ? "disabled" : ""}>✦ Suggest topics</button>
         <button class="btn primary" data-pact="add">+ Add topic</button></div></div>
     ${suggestionsBox(job)}
@@ -518,37 +570,32 @@ function calendarView(items) {
 }
 
 /* ---------------------------------------------------------- other pages */
-function renderShortsHome() {
+function renderShortsHome() {          // only while there is no Short at all; else the menu opens the Script step
   $("#main").innerHTML = `
     <div class="head"><div><div class="eyebrow">Shorts</div><h1>Vertical Shorts</h1>
       <div class="sub">YouTube Shorts, Reels and TikTok in the Editorial Orange style.</div></div>
       <button class="btn primary" data-pact="new-short">+ New Short</button></div>
-    ${videos.length ? `<div class="short-grid">${videos.map((v) => `<a class="short" href="#/shorts/${esc(v.slug)}">
-        <div class="tt">${esc(v.title)}</div>
-        <div class="s"><span class="dot ${esc(v.stage)}"></span>${esc(v.stageLabel)}</div></a>`).join("")}</div>`
-      : `<div class="empty">No Shorts yet. Start one from the content plan, or click “+ New Short”.</div>`}`;
+    <div class="empty">No Shorts yet. Start one from the content plan, or click “+ New Short”.</div>`;
 }
-function renderSoon(key) {
-  const [title, text] = SOON[key] || ["Coming soon", ""];
-  $("#main").innerHTML = `<div class="head"><div><div class="eyebrow">Coming soon</div><h1>${esc(title)}</h1></div></div>
-    <section class="card soon-card"><p>${esc(text)}</p><p class="muted">This part is planned but not built yet.</p></section>`;
-}
-
 
 /* ------------------------------------------------------ routing/polling */
+const SET_TABS = ["user", "agent", "connections", "mobile", "setup"];
 function parseRoute() {
-  const h = location.hash.replace(/^#\/?/, "");
-  const [a, b] = h.split("/");
-  if (!a || a === "overview") return { page: "overview" };
+  const [a, b, c] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
+  const to = (hash, r) => { history.replaceState(null, "", hash); return r; };        // old or short address -> the real one
   if (a === "plan") return { page: "plan" };
-  if (a === "shorts") return b ? { page: "short", slug: decodeURIComponent(b) } : { page: "shorts" };
-  if (a === "ready") return { page: "ready" };
-  if (a === "settings") return { page: "settings" };
-  if (a === "setup") return { page: "setup" };
-  if (a === "posts") return b ? { page: "post", slug: decodeURIComponent(b) } : { page: "posts" };
-  if (a === "soon") return { page: "soon", key: b };
-  const RESERVED = ["overview", "plan", "shorts", "posts", "ready", "soon", "settings", "setup"];
-  if (/^[a-z0-9]+(-[a-z0-9]+)+$/.test(a) && !RESERVED.includes(a)) { location.replace("#/shorts/" + a); return { page: "short", slug: a }; }   // old links
+  if (a === "shorts") return b ? { page: "short", slug: b, step: STEPS.some(([k]) => k === c) ? c : null } : { page: "shorts" };
+  if (a === "posts") return b ? { page: "post", slug: b } : { page: "posts" };
+  if (a === "social" || a === "ready") {
+    const pf = PLATFORMS.some(([k]) => k === b) ? b : PLATFORMS[0][0];
+    return to("#/social/" + pf, { page: "social", pf });
+  }
+  if (a === "settings" || a === "setup") {
+    const tab = a === "setup" ? "setup" : b === "publishing" ? "connections" : SET_TABS.includes(b) ? b : SET_TABS[0];
+    return to("#/settings/" + tab, { page: "settings", tab });
+  }
+  if (a === "guide" && GUIDES[b]) return { page: "guide", agent: b, way: c };
+  if (/^[a-z0-9]+(-[a-z0-9]+)+$/.test(a)) return to("#/shorts/" + a, { page: "short", slug: a, step: null });   // old links
   return { page: "overview" };
 }
 
@@ -565,7 +612,8 @@ const stale = (tok) => tok !== navToken;
 async function refresh(force = false) {
   const tok = navToken;
   const needPlan = route.page === "overview" || route.page === "plan" || force || !refresh.planLoaded;
-  const needSettings = !settings || (force && route.page === "settings" && !renderSettings.dirty);
+  const inForm = route.page === "settings" && ["user", "agent"].includes(route.tab);
+  const needSettings = !settings || (force && inForm && !settingsDirty.on);
   const soft = (p) => p.catch(() => null);
   const [vRes, pRes, rRes, planRes] = await Promise.all([
     api("/api/videos").catch((e) => ({ error: e })), soft(api("/api/posts")), soft(api("/api/ready")),
@@ -579,15 +627,24 @@ async function refresh(force = false) {
   if (pRes) posts = pRes.posts;
   if (rRes) { ready = rRes.items; pubInfo = rRes.publish || pubInfo; }
   if (planRes) { plan = planRes; refresh.planLoaded = true; }
+  if (route.page === "shorts" && videos.length) {                       // main menu "Shorts" = the first step
+    route = { page: "short", slug: lastShort(), step: STEPS[0][0] };
+    history.replaceState(null, "", `#/shorts/${encodeURIComponent(route.slug)}/${route.step}`);
+  }
   current = route.page === "short" ? route.slug : null;
-  renderList(data.job);
+  if (current && !route.step) {                                         // a link without a step opens where the Short is now
+    const v = videos.find((x) => x.slug === current);
+    if (v) { route.step = stepOf(v.stage); history.replaceState(null, "", `#/shorts/${encodeURIComponent(current)}/${route.step}`); }
+  }
+  if (current) try { localStorage.setItem("cs-short", current); } catch {}
+  renderList();
 
   if (route.page === "short") return refreshShort(data, force);
   if (route.page === "post") return refreshPost(data, force);
-  if (route.page === "settings") { if (force && !renderSettings.dirty) { pageSig = "settings"; renderSettings(); } return; }
-  if (route.page === "setup") { if (force) loadSetup(); return; }
+  if (route.page === "settings") { if (force && !settingsDirty.on) renderSettingsPage(); return; }
+  if (route.page === "guide") { if (force) renderGuide(); return; }
   const job = route.page === "plan" ? (plan.job || data.job) : data.job;
-  const sig = JSON.stringify([route, planFilter, planView, calMonth, videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, readyFilter, pubInfo, plan.items, plan.suggestions,
+  const sig = JSON.stringify([route, planFilter, planView, calMonth, videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions,
     job && [job.id, job.running, job.ok, route.page === "plan" ? (job.log || []).length : 0]]);
   if (!force && sig === pageSig) return;
   if (route.page === "plan" && job && job.running && !force && pageSig) {   // only the log moved
@@ -598,8 +655,7 @@ async function refresh(force = false) {
   else if (route.page === "plan") renderPlan(job);
   else if (route.page === "shorts") renderShortsHome();
   else if (route.page === "posts") renderPostsHome();
-  else if (route.page === "ready") renderReady();
-  else renderSoon(route.key);
+  else if (route.page === "social") renderSocial();
 }
 
 async function refreshShort(data, force) {
@@ -610,7 +666,7 @@ async function refreshShort(data, force) {
     $("#main").innerHTML = `<div class="empty">Video “${esc(current)}” not found.</div>`; return;
   }
   const v = videos.find((x) => x.slug === current);
-  const sig = [v.slug, v.stage, v.updated, v.job?.running, v.job?.ok, v.job?.id].join("|");
+  const sig = [v.slug, v.stage, v.updated, v.job?.running, v.job?.ok, v.job?.id, videos.length].join("|");
   if (!force && sig === detailSig) { if (v.job) updateJobOnly(v.job); return; }
   const tok = navToken;
   try { detail = await api(`/api/video/${encodeURIComponent(current)}`); } catch (e) { toast(e.message, true); return; }
@@ -628,7 +684,17 @@ function updateJobOnly(job) {
 }
 
 function go() { navToken++; route = parseRoute(); detailSig = ""; pageSig = ""; $("#main").scrollTop = 0; refresh(true); }
-window.addEventListener("hashchange", go);
+let lastHash = location.hash;
+window.addEventListener("hashchange", async () => {
+  if (settingsDirty.on) {                        // unsaved settings: ask before another page replaces the form
+    const want = location.hash;
+    history.replaceState(null, "", lastHash);
+    if (want === lastHash || !(await ask("Leave without saving?\n\nThe changes on this page are not saved yet.", { ok: "Leave", danger: true }))) return;
+    settingsDirty.on = false;
+    history.replaceState(null, "", want);
+  }
+  go(); lastHash = location.hash;
+});
 setInterval(() => refresh(false), 2000);
 
 /* ------------------------------------------------------------- actions */
@@ -709,17 +775,17 @@ function setPlatforms(list) {
   document.querySelectorAll("#platformChecks input").forEach((c) => (c.checked = list.includes(c.value)));
 }
 function openPlanDlg(it = {}, title = "Add topic") {
-  $("#platformChecks").innerHTML = PLATFORMS.filter(([k]) => pfOn(k) || (it.platforms || []).includes(k)).map(([k, l]) =>
+  $("#platformChecks").innerHTML = PLATFORMS.map(([k, l]) =>
     `<label class="check"><input type="checkbox" name="platforms" value="${k}"><span>${PF_SVG[k]}${l}</span></label>`).join("");
   const f = $("#planForm"); f.reset();
   $("#planDlgTitle").textContent = title;
   f.pid.value = it.id || ""; f.topic.value = it.topic || ""; f.type.value = it.type || "short";
   f.date.value = it.date || ""; f.url.value = it.url || ""; f.status.value = it.status || "idea"; f.notes.value = it.notes || "";
-  setPlatforms(it.platforms || DEFAULT_PLATFORMS[f.type.value].filter(pfOn));
+  setPlatforms(it.platforms || DEFAULT_PLATFORMS[f.type.value]);
   f.dataset.fromSuggestion = it._suggestion || "";
   $("#planDlg").showModal();
 }
-$("#planForm").type.addEventListener("change", (e) => { if (!$("#planForm").pid.value) setPlatforms(DEFAULT_PLATFORMS[e.target.value].filter(pfOn)); });
+$("#planForm").type.addEventListener("change", (e) => { if (!$("#planForm").pid.value) setPlatforms(DEFAULT_PLATFORMS[e.target.value]); });
 
 $("#planForm").addEventListener("submit", async (e) => {
   if (e.submitter?.value !== "ok") return;
@@ -753,7 +819,7 @@ $("#suggestForm").addEventListener("submit", async (e) => {
     const week = e.target.mode.value === "week" ? e.target.week.value : "";
     if (e.target.mode.value === "week" && !week) return toast("Choose the first day of the week.", true);
     await post("/api/suggest", { count: +e.target.count.value, notes: e.target.notes.value, week });
-    $("#suggestDlg").close(); toast(`${AGENT} is reading dreamsalesjobs.com…`); refresh(true);
+    $("#suggestDlg").close(); toast(`${AGENT} is reading the fact sources…`); refresh(true);
   } catch (err) { toast(err.message, true); }
 });
 
@@ -765,7 +831,7 @@ document.addEventListener("click", async (e) => {
     case "filter": planFilter = b.dataset.f; pageSig = ""; return refresh(false);
     case "view": planView = b.dataset.v; localStorage.setItem("cs-plan-view", planView); pageSig = ""; return refresh(false);
     case "cal-move": calMonth = b.dataset.m; pageSig = ""; return refresh(false);
-    case "cal-add": return openPlanDlg({ date: b.dataset.date, platforms: DEFAULT_PLATFORMS.short.filter(pfOn) }, "Add topic");
+    case "cal-add": return openPlanDlg({ date: b.dataset.date, platforms: DEFAULT_PLATFORMS.short }, "Add topic");
     case "cal-open": {
       const it = item(); if (!it) return;
       if (it.link) { location.hash = "#/" + it.link.route; return; }
@@ -802,7 +868,7 @@ document.addEventListener("click", async (e) => {
         for (const s of list) {
           const type = TYPES[s.type] ? s.type : "short";
           await post("/api/plan", { topic: s.topic, type, url: s.url, notes: s.why, date: s.date || "", status: "idea",
-                                    platforms: DEFAULT_PLATFORMS[type].filter(pfOn) });
+                                    platforms: DEFAULT_PLATFORMS[type] });
           await post("/api/suggestions/dismiss", { topic: s.topic });
         }
       }, `${list.length} topics added to the plan`);
@@ -900,7 +966,7 @@ function renderPost(d) {
         <span class="muted small">Edits are checked again after saving. Saving removes an approval.</span></div>
     </section>
     <section class="card"><h2><span class="n">2</span>Facts &amp; sources</h2>
-      <table><thead><tr><th>Claim</th><th>Source</th></tr></thead><tbody>${facts || `<tr><td colspan="2" class="muted">No facts listed.</td></tr>`}</tbody></table>
+      <table class="facts"><thead><tr><th>Claim</th><th>Source</th></tr></thead><tbody>${facts || `<tr><td colspan="2" class="muted">No facts listed.</td></tr>`}</tbody></table>
       <ul class="sources">${sources}</ul></section>
     <section class="card"><h2><span class="n">3</span>Revise &amp; approve</h2>
       <div class="subh" style="margin-top:0">Ask ${AGENT} for a revision</div>
@@ -977,10 +1043,9 @@ $("#postForm").addEventListener("submit", async (e) => {
 
 
 
-/* ------------------------------------------------------- ready to post */
+/* ------------------------------------------------- post to social media */
 let ready = [];
 let pubInfo = { connected: false, test: false };       // Instagram + Facebook connection (publish.py)
-let readyFilter = "all";
 const PF_NAME = Object.fromEntries(PLATFORMS.map(([k, l]) => [k, l]));
 const PF_HINT = {
   youtube: "Upload the video as a Short. Paste the title. Set “Altered or synthetic content” to Yes.",
@@ -990,15 +1055,20 @@ const PF_HINT = {
   x: "Post ONE of the options, then reply to it with the link reply.",
   linkedin: "Paste the post. Mention it was made with AI help if you add media.",
 };
-const pendingCount = () => ready.reduce((n, it) => n + Object.entries(it.platforms).filter(([k, p]) => pfOn(k) && !p.posted).length, 0);
+const pendingCount = (pf) => ready.reduce((n, it) => n + Object.entries(it.platforms).filter(([k, p]) => (!pf || k === pf) && !p.posted).length, 0);
 
 /* publishing a Short to Instagram / Facebook */
 const PUB_PF = ["instagram", "facebook"];
 const PUB_BUSY = { preparing: "Preparing…", uploading: "Uploading the video…", processing: "Meta is processing the video…", publishing: "Publishing…" };
-const canPublish = (it) => pubInfo.connected && it.kind === "short" && PUB_PF.some((k) => {
-  const v = it.platforms[k];
-  return v && pfOn(k) && !v.posted && !PUB_BUSY[v.publish?.status] && v.publish?.status !== "unknown";
-});
+/* The Publish button is on every platform; it works only where an API is connected. off = why it does not. */
+function pubState(pf, it) {
+  if (!PUB_PF.includes(pf)) return { off: `${PF_NAME[pf]} is not connected to an API yet` };
+  if (phoneInfo?.blocked) return { off: "Publishing works only on the computer itself" };
+  if (!pubInfo.connected) return { off: `${PF_NAME[pf]} is not connected yet`, link: `<a class="small" href="#/settings/connections">Connect it in Settings →</a>` };
+  if (it.kind !== "short") return { off: "Only Shorts can be published from here for now" };
+  const status = it.platforms[pf].publish?.status;
+  return PUB_BUSY[status] || status === "unknown" ? { off: "See the message below" } : {};
+}
 function pubRow(id, pf, v) {
   const p = v.publish;
   if (!p) return "";
@@ -1015,10 +1085,10 @@ function pubRow(id, pf, v) {
 /* green box on top of the page: what was published in the last 24 hours, until it is closed */
 const PUB_SEEN = "cs-pub-seen";
 const pubSeen = () => { try { return JSON.parse(localStorage.getItem(PUB_SEEN)) || []; } catch { return []; } };
-function pubDone() {
+function pubDone(pf) {
   const seen = pubSeen(), since = Date.now() - 864e5;
   return ready.map((it) => {
-    const pfs = it.kind !== "short" ? [] : PUB_PF.filter((k) => {
+    const pfs = it.kind !== "short" ? [] : PUB_PF.filter((k) => k === pf).filter((k) => {
       const v = it.platforms[k];
       return v?.posted && v.publish?.status === "published" && new Date(v.posted.replace(" ", "T")) > since
         && !seen.includes(`${it.slug}|${k}|${v.posted}`);
@@ -1028,12 +1098,12 @@ function pubDone() {
     return `<div class="auto-box ok pub-done" role="status">
       <span class="pub-done-tx"><b>✓ Published on ${pfs.map((k) => PF_NAME[k]).join(" and ")}.</b> ${esc(it.title)}${pubInfo.test ? " (test mode: nothing is really online)" : ""}</span>
       ${links.map(([k, l]) => `<a class="btn small" href="${esc(l)}" target="_blank" rel="noopener">See it on ${PF_NAME[k]} ↗</a>`).join("")}
-      <button class="btn small ghost" data-ract="pub-close" data-id="${esc(`short:${it.slug}`)}">Close</button></div>`;
+      <button class="btn small ghost" data-ract="pub-close" data-pf="${pf}" data-id="${esc(`short:${it.slug}`)}">Close</button></div>`;
   }).join("");
 }
 
 let pub = null;                     // the open publish window: {confirmId, platforms, problems, title}
-async function openPublish(it, btn) {
+async function openPublish(it, btn, only) {        // only: the platform whose page the button is on; the others can be ticked too
   const label = btn.textContent;
   btn.disabled = true; btn.textContent = "Checking the video…";
   try { pub = await post("/api/publish/prepare", { slug: it.slug }); }
@@ -1044,7 +1114,7 @@ async function openPublish(it, btn) {
     ${pub.problems.map((x) => `<p class="pub-bad">${esc(x)}</p>`).join("")}
     <div class="pub-grid"><video controls preload="metadata" src="/api/publish/preview/${esc(pub.confirmId)}.mp4"></video>
     <div>${Object.entries(pub.platforms).map(([k, p]) => `<fieldset class="pub-pf" data-pf="${k}">
-      <label class="pub-pick"><input type="checkbox" name="pf" value="${k}" ${p.blocked ? "disabled" : "checked"}>${pfIcon(k)}<b>${esc(PF_NAME[k])}</b><span class="muted">${esc(p.account)}</span></label>
+      <label class="pub-pick"><input type="checkbox" name="pf" value="${k}" ${p.blocked ? "disabled" : k === only ? "checked" : ""}>${pfIcon(k)}<b>${esc(PF_NAME[k])}</b><span class="muted">${esc(p.account)}</span></label>
       ${p.blocked ? `<p class="muted">${esc(p.blocked)}</p>` : `<textarea rows="6" aria-label="${esc(PF_NAME[k])} caption">${esc(p.caption)}</textarea>
       <div class="pub-notes">${p.problems.map((x) => `<p class="pub-bad">${esc(x)}</p>`).join("")}${p.warnings.map((x) => `<p class="muted">Check: ${esc(x)}</p>`).join("")}</div>`}
     </fieldset>`).join("")}</div></div>
@@ -1081,44 +1151,41 @@ $("#pubOk").addEventListener("click", async () => {
   }
 });
 
-function readyCard(it) {
-  const pfs = Object.entries(it.platforms).filter(([k]) => pfOn(k) && (readyFilter === "all" || k === readyFilter));
-  if (!pfs.length) return "";
-  const id = `${it.kind}:${it.slug}`;
-  return `<section class="card rcard ${it.done ? "done" : ""}">
+function readyCard(it, pf) {
+  const v = it.platforms[pf], id = `${it.kind}:${it.slug}`, st = pubState(pf, it), busy = PUB_BUSY[v.publish?.status];
+  const at = `data-id="${esc(id)}" data-pf="${pf}"`;
+  return `<section class="card rcard ${v.posted ? "done" : ""} ${justMarked === `${id}|${pf}` ? "just" : ""}">
     <div class="rhead"><div><span class="type">${esc(TYPES[it.type] || it.type)}</span>
         <h2>${esc(it.title)}</h2><a class="small" href="#/${esc(it.route)}">Open ${it.kind === "short" ? "Short" : "post"} →</a>
-        ${canPublish(it) ? `<div class="row" style="margin-top:12px"><button class="btn primary" data-ract="publish" data-id="${esc(id)}">Publish to Instagram / Facebook…</button></div>` : ""}</div>
+        <div class="row" style="margin-top:14px">
+          ${v.posted ? `<span class="done-note"><svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Posted ${esc(v.posted)}</span>
+              <button class="btn small ghost" data-ract="unmark" ${at}>Undo</button>`
+            : `<button class="btn primary" data-ract="publish" ${at} ${st.off ? "disabled" : ""}>Publish to ${esc(PF_NAME[pf])}…</button>
+              ${busy ? "" : `<button class="btn" data-ract="mark" ${at}>Mark as posted</button>`}`}</div>
+        ${!v.posted && st.off ? `<p class="hint muted">${esc(st.off)}. ${st.link || ""}</p>` : ""}</div>
       ${it.video ? `<div class="rvid"><video controls preload="metadata" src="${esc(it.video)}"></video>
         <a class="btn small" href="${esc(it.video)}" download="${esc(it.slug)}.mp4">Download video</a></div>` : ""}</div>
-    ${pfs.map(([pf, v]) => `<div class="rpf ${v.posted ? "posted" : ""} ${justMarked === `${id}|${pf}` ? "just" : ""}">
-      <div class="rpf-h">${pfIcon(pf)}<b>${esc(PF_NAME[pf])}</b>
-        <span class="hint">${esc(PF_HINT[pf])}</span>
-        ${v.posted ? `<span class="done-note"><svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Posted ${esc(v.posted)}</span><button class="btn small ghost" data-ract="unmark" data-id="${esc(id)}" data-pf="${pf}">Undo</button>`
-                   : PUB_BUSY[v.publish?.status] ? "" : `<button class="btn small ok" data-ract="mark" data-id="${esc(id)}" data-pf="${pf}">Mark as posted</button>`}</div>
-      ${pubRow(id, pf, v)}
-      <div class="rtexts">${v.texts.map((t, i) => `<div class="rtext"><div class="rtext-h">${esc(t.label)}
-          <button class="btn small" data-ract="copy" data-id="${esc(id)}" data-pf="${pf}" data-i="${i}">${copyLabel()}</button></div>
-          <pre>${esc(t.text)}</pre></div>`).join("")}</div></div>`).join("")}
+    ${pubRow(id, pf, v)}
+    <div class="rtexts">${v.texts.map((t, i) => `<div class="rtext"><div class="rtext-h">${esc(t.label)}
+        <button class="btn small" data-ract="copy" ${at} data-i="${i}">${copyLabel()}</button></div>
+        <pre>${esc(t.text)}</pre></div>`).join("")}</div>
   </section>`;
 }
 
 let justMarked = "";
-function renderReady() {
-  const counts = Object.fromEntries(PLATFORMS.map(([k]) => [k, ready.filter((it) => it.platforms[k] && !it.platforms[k].posted).length]));
-  const doneOn = (it) => Object.entries(it.platforms).every(([k, p]) => !pfOn(k) || p.posted);
-  const open = ready.filter((it) => !doneOn(it)), done = ready.filter(doneOn);
-  const tab = (k, l, n) => `<button class="tab ${readyFilter === k ? "on" : ""}" data-ract="filter" data-f="${k}">${l}<span>${n}</span></button>`;
-  const openHtml = open.map(readyCard).join("");
+function renderSocial() {
+  const pf = route.pf, here = ready.filter((it) => it.platforms[pf]);
+  const open = here.filter((it) => !it.platforms[pf].posted), done = here.filter((it) => it.platforms[pf].posted);
+  const auto = PUB_PF.includes(pf) && pubInfo.connected;
   $("#main").innerHTML = `
-    <div class="head"><div><div class="eyebrow">Ready to post</div><h1>Approved and waiting</h1>
-      <div class="sub">${pubInfo.connected ? "Publish Shorts to Instagram and Facebook from here. For the other platforms, copy the text, post it, then mark it as posted." : "Posting is by hand for now. Copy the text, post it, then mark the platform as posted."}</div></div></div>
-    ${pubDone()}
-    <div class="notice"><b>Every post:</b> turn on the AI / synthetic-content label on the platform. Instagram max 5 hashtags. On X the link goes only in the reply.</div>
-    <div class="card flush" style="margin-bottom:18px"><div class="tabs">${tab("all", "All platforms", pendingCount())}
-      ${PLATFORMS.filter(([k]) => pfOn(k)).map(([k, l]) => tab(k, PF_SVG[k] + l, counts[k])).join("")}</div></div>
-    ${openHtml || `<div class="empty small">${ready.length ? "Everything here is posted." : "Nothing approved yet. Approve a Short or a post and it shows up here."}</div>`}
-    ${done.length ? `<details class="done-list"><summary>Posted everywhere (${done.length})</summary>${done.map(readyCard).join("")}</details>` : ""}`;
+    <div class="head"><div><div class="eyebrow">Post to Social Media</div><h1 class="pf-title">${pfIcon(pf)}${esc(PF_NAME[pf])}</h1>
+      <div class="sub">${auto ? "Publish Shorts from here, or post by hand and mark them as posted." : "Copy the text, post it by hand, then mark it as posted."}</div></div>
+      <span class="badge ${auto ? "ready" : ""}">${auto ? "Connected" : "By hand"}</span></div>
+    ${pubDone(pf)}
+    <div class="notice"><b>By hand:</b> ${esc(PF_HINT[pf])}</div>
+    ${open.map((it) => readyCard(it, pf)).join("")
+      || `<div class="empty small">${done.length ? "Everything here is posted." : "Nothing for this platform yet. Approve a Short or a post and it shows up here."}</div>`}
+    ${done.length ? `<details class="done-list"><summary>Posted (${done.length})</summary>${done.map((it) => readyCard(it, pf)).join("")}</details>` : ""}`;
 }
 
 document.addEventListener("click", async (e) => {
@@ -1126,7 +1193,6 @@ document.addEventListener("click", async (e) => {
   const [kind, slug] = (b.dataset.id || ":").split(":");
   const it = ready.find((x) => x.kind === kind && x.slug === slug);
   switch (b.dataset.ract) {
-    case "filter": readyFilter = b.dataset.f; pageSig = ""; return refresh(false);
     case "copy": {
       const t = it?.platforms[b.dataset.pf]?.texts[+b.dataset.i]; if (!t) return;
       await navigator.clipboard.writeText(t.text); return copied(b);
@@ -1136,10 +1202,10 @@ document.addEventListener("click", async (e) => {
       justMarked = `${b.dataset.id}|${b.dataset.pf}`;
       setTimeout(() => { justMarked = ""; }, 2500);
       return act(() => post("/api/ready/mark", { kind, slug, platform: b.dataset.pf, posted: true }), `Marked as posted on ${PF_NAME[b.dataset.pf]}`);
-    case "publish": return openPublish(it, b);
+    case "publish": return openPublish(it, b, b.dataset.pf);
     case "pub-close":
       localStorage.setItem(PUB_SEEN, JSON.stringify([...pubSeen(),
-        ...PUB_PF.filter((k) => it.platforms[k]?.posted).map((k) => `${slug}|${k}|${it.platforms[k].posted}`)].slice(-100)));
+        `${slug}|${b.dataset.pf}|${it.platforms[b.dataset.pf].posted}`].slice(-100)));
       pageSig = ""; return refresh(false);
     case "pub-retry":
       if (!(await ask(`Try again: publish “${it.title}” on ${PF_NAME[b.dataset.pf]}?\n\nSame video, caption and account (${it.platforms[b.dataset.pf].publish.account}) as you confirmed before.`, { ok: "Publish" }))) return;
@@ -1157,67 +1223,61 @@ document.addEventListener("click", async (e) => {
 
 /* ------------------------------------------------------------ settings */
 let settings = null, settingsInfo = {};
-const pfOn = (k) => !settings || settings.platforms[k]?.on !== false;
-const BUILTIN_RULES = [
-  "Facts only from the source pages, each with a source and date",
-  "No earnings: OTE (USD 36k / 42k), commission, bonuses, the USD 1,000 advance, income promises",
-  "No invented stats, quotes, testimonials or stories",
-  "Prices only as “about / advertised / listed”",
-  "X: max 280 characters (X counting), link only in the first reply",
-  "Instagram: max 5 hashtags",
-  "Turn on the AI / synthetic-content label on every platform",
-];
+let builtinRules = [];            // [{id, text, auto, locked}] from the server (rules.py)
 
 async function loadSettings() {
   const r = await api("/api/settings");
-  settings = r.settings; settingsInfo = r.info;
+  settings = r.settings; settingsInfo = r.info; builtinRules = r.builtinRules;
+  $("#brandSub").textContent = settings.client.brand;
 }
 
-function renderSettings() {
+const SET_PAGES = {
+  user: ["User & rules", "Used in every AI prompt and in the automatic checks."],
+  agent: ["AI agent", "Which AI writes scripts, posts and topic ideas, and how it signs in."],
+  connections: ["Connections", "Accounts that Client Studio may publish to, after you confirm each post."],
+  mobile: ["Mobile access", "Open this dashboard on a phone at home."],
+};
+const saveBar = `<div class="savebar"><span class="muted small" id="setState">No changes</span>
+  <button type="button" class="btn ghost" data-sact="discard">Discard</button>
+  <button type="submit" class="btn primary">Save settings</button></div>`;
+
+function renderSettingsPage() {
+  if (route.tab === "setup") return loadSetup();
   if (!settings) { $("#main").innerHTML = skeletonHtml(); return; }
-  if (!agentsInfo) loadAgents();
-  loadModels();
+  const [title, sub] = SET_PAGES[route.tab];
+  const body = { user: userPage, agent: agentPage, connections: metaCard, mobile: phoneCard }[route.tab]();
+  $("#main").innerHTML = `<div class="head"><div><div class="eyebrow">Settings</div><h1>${esc(title)}</h1><div class="sub">${esc(sub)}</div></div></div>${body}`;
+  if (route.tab === "agent") { if (!agentsInfo) loadAgents(); loadModels(); }
+  if (route.tab === "connections") loadMeta();
+  if (route.tab === "mobile") loadPhone();
+}
+
+function userPage() {
   const st = settings;
-  $("#main").innerHTML = `
-    <div class="head"><div><div class="eyebrow">Settings</div><h1>Client &amp; rules</h1>
-      <div class="sub">Used in every AI prompt and in the automatic checks.</div></div></div>
-    <form id="setForm" autocomplete="off">
-    <section class="card"><h2><span class="n">1</span>Client</h2>
+  return `<form id="setForm" autocomplete="off">
+    <section class="card"><h2>User</h2>
       <div class="grid2">
         <label>Name<input name="cname" value="${esc(st.client.name)}" required></label>
         <label>Brand<input name="cbrand" value="${esc(st.client.brand)}" required></label>
       </div>
-      <label>About the client <span class="muted small">(the AI reads this before writing anything)</span>
+      <label>About the user <span class="muted small">(the AI reads this before writing anything)</span>
         <textarea name="cabout" rows="3" required>${esc(st.client.about)}</textarea></label>
     </section>
 
-    <section class="card"><h2><span class="n">2</span>Fact sources</h2>
-      <p class="muted" style="margin-top:0">The AI starts from these pages when it suggests topics or writes without a link. Only dreamsalesjobs.com pages are allowed.</p>
+    <section class="card"><h2>Fact sources</h2>
+      <p class="muted" style="margin-top:0">The AI starts from these pages when it suggests topics or writes without a link. Any public website works.
+        Pages below an address are read too: <code>https://example.com/blog/</code> also covers its articles.</p>
       <div id="srcList">${st.sources.map((u) => srcRow(u)).join("")}</div>
       <button type="button" class="btn small" data-sact="add-src">+ Add page</button>
     </section>
 
-    <section class="card"><h2><span class="n">3</span>Client rules</h2>
-      <div class="subh" style="margin-top:0">Always on</div>
-      <ul class="rules">${BUILTIN_RULES.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
-      <label>Extra blocked words <span class="muted small">(one per line · a post that uses one cannot be approved)</span>
+    <section class="card"><h2>Rules</h2>
+      <p class="muted" style="margin-top:0">Every script and post must follow the active rules.</p>
+      <ul class="rule-list" id="ruleList">${builtinRules.map((r) => ruleRow(r, st.rules.removed.includes(r.id))).join("")}${st.rules.own.map((t) => ownRow(t)).join("")}</ul>
+      <div class="rule-add"><input id="newRule" data-now maxlength="300" placeholder="e.g. Always mention that interviews are online" aria-label="New rule">
+        <button type="button" class="btn" data-sact="add-rule">+ Add rule</button></div>
+      <label style="margin-top:20px">Extra blocked words <span class="muted small">(one per line · checked automatically: a script or post that uses one is stopped)</span>
         <textarea name="blocked" rows="4" placeholder="e.g. guaranteed&#10;dream job&#10;get rich">${esc(st.blockedWords.join("\n"))}</textarea></label>
-    </section>
-
-    <section class="card"><h2><span class="n">4</span>Platforms</h2>
-      <p class="muted" style="margin-top:0">Turned-off platforms are hidden in the content plan and in Ready to post. Account: a handle or link only, <b>never a password or key</b>.</p>
-      <div class="pf-rows">${PLATFORMS.map(([k, l, ab]) => `<div class="pf-row">
-        <label class="switch"><input type="checkbox" name="on-${k}" ${st.platforms[k].on ? "checked" : ""}><span></span></label>
-        ${pfIcon(k)}<b>${esc(l)}</b>
-        <input name="acc-${k}" value="${esc(st.platforms[k].account)}" placeholder="@handle or profile link"></div>`).join("")}</div>
-    </section>
-
-    <section class="card" id="agentCard"><h2><span class="n">5</span>AI agent</h2>
-      <p class="muted" style="margin-top:0">Which AI writes scripts, posts and topic ideas. It uses the account you are already signed in with on this computer
-        (no keys are stored here). Every agent works in a separate folder; the dashboard keeps only the files it asked for, after checking them.</p>
-      <div id="agentList">${agentRows()}</div>
-      <div id="modelBox">${modelRow()}</div>
-      <div id="agentJob"></div>
     </section>
 
     <section class="card"><h2>System</h2>
@@ -1228,15 +1288,38 @@ function renderSettings() {
         <div><span>Data folder</span><code>${esc(settingsInfo.data)}</code></div>
       </div>
     </section>
+    ${saveBar}</form>`;
+}
+/* One rule. A built-in one that was removed stays in the list, struck through, so it can be put back. */
+const ruleTag = (auto) => `<span class="rule-tag ${auto ? "auto" : ""}">${auto ? "Checked automatically" : "Told to the AI"}</span>`;
+function ruleRow(r, removed) {
+  return `<li class="rule ${removed ? "off" : ""}" data-rule="${esc(r.id)}"><span class="rule-tx">${esc(r.text)}</span>
+    ${removed ? `<span class="rule-tag">Removed</span>` : r.id === "label" ? `<span class="rule-tag">Always on when publishing</span>` : ruleTag(r.auto)}
+    ${r.locked ? `<span class="rule-lock muted small">Locked</span>`
+      : `<button type="button" class="btn small ghost ${removed ? "" : "danger"}" data-sact="toggle-rule">${removed ? "Put back" : "Remove"}</button>`}</li>`;
+}
+const ownRow = (text) => `<li class="rule" data-own="${esc(text)}"><span class="rule-tx">${esc(text)}</span>${ruleTag(false)}
+    <button type="button" class="btn small ghost danger" data-sact="del-rule">Remove</button></li>`;
+function addRule() {
+  const f = $("#newRule"), text = f.value.trim().replace(/\s+/g, " ");
+  if (!text) { f.focus(); return; }
+  if ([...document.querySelectorAll("#ruleList .rule-tx")].some((x) => x.textContent.toLowerCase() === text.toLowerCase())) return toast("That rule is already in the list.", true);
+  $("#ruleList").insertAdjacentHTML("beforeend", ownRow(text));
+  f.value = ""; f.focus(); settingsDirty();
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "newRule") { e.preventDefault(); addRule(); } });
 
-    <div class="savebar"><span class="muted small" id="setState">No changes</span>
-      <button type="button" class="btn ghost" data-sact="discard">Discard</button>
-      <button type="submit" class="btn primary">Save settings</button></div>
-    </form>
-    ${metaCard()}
-    ${phoneCard()}`;
-  loadMeta();
-  loadPhone();
+function agentPage() {
+  keyEdit = null;
+  return `<form id="setForm" autocomplete="off">
+    <section class="card" id="agentCard"><h2>AI agents</h2>
+      <p class="muted" style="margin-top:0">Choose who writes. Each agent can sign in with the account on this computer (local agent) or with an API key.
+        Every agent works in a separate folder; the dashboard keeps only the files it asked for, after checking them.</p>
+      <div id="agentList">${agentRows()}</div>
+      <div id="modelBox">${modelRow()}</div>
+      <div id="agentJob"></div>
+    </section>
+    ${saveBar}</form>`;
 }
 
 // Connection to Instagram and Facebook (the server refuses /api/meta from a phone). Works at once, not with "Save settings".
@@ -1245,13 +1328,9 @@ function drawMeta() { const box = $("#metaCard"); if (box) box.outerHTML = metaC
 async function loadMeta() {
   try { metaInfo = await api("/api/meta"); } catch (e) { metaInfo = { blocked: true }; }
   drawMeta();
-  if (location.hash === "#/settings/publishing") {      // back from the Facebook login
-    $("#metaCard")?.scrollIntoView({ block: "center" });
-    history.replaceState(null, "", "#/settings");
-  }
 }
 function metaCard() {
-  const m = metaInfo, wrap = (html) => `<section class="card" id="metaCard"><h2>Publishing <span class="muted small">(Instagram + Facebook)</span></h2>${html}</section>`;
+  const m = metaInfo, wrap = (html) => `<section class="card" id="metaCard"><h2>Instagram + Facebook</h2>${html}</section>`;
   if (!m) return wrap(`<p class="muted">Loading…</p>`);
   if (m.blocked) return wrap(`<p class="muted" style="margin-top:0">The connection is managed on the computer.</p>`);
   const note = m.note ? `<p class="meta-note ${m.note.ok ? "ok" : "bad"}" role="status">${esc(m.note.text)}</p>` : "";
@@ -1262,7 +1341,7 @@ function metaCard() {
       <div><span>Instagram</span><b>${esc(m.instagram)}</b></div>
       ${m.since ? `<div><span>Connected since</span>${esc(m.since)}</div>` : ""}
     </div>
-    <p class="muted small">Nothing is posted by itself. Every Short needs your confirmation in Ready to post.</p>
+    <p class="muted small">Nothing is posted by itself. Every Short needs your confirmation in Post to Social Media.</p>
     <div class="row">${m.problem && m.app ? `<button type="button" class="btn primary" data-meta="connect">Reconnect</button>` : ""}
       <button type="button" class="btn" data-meta="test">Test connection</button>
       <button type="button" class="btn ghost danger" data-meta="disconnect">Disconnect</button></div>`);
@@ -1303,7 +1382,6 @@ document.addEventListener("click", async (e) => {
   if (what === "edit" || what === "cancel-edit") { metaEdit = what === "edit"; drawMeta(); return; }
   if (what === "disconnect" && !(await ask("Disconnect Instagram and Facebook?\n\nThe saved access is deleted from this computer and taken back at Meta. Posts that are already online stay online.", { ok: "Disconnect", danger: true }))) return;
   if (what === "forget" && !(await ask("Remove the app details?\n\nYou will need the App Secret again to connect.", { ok: "Remove", danger: true }))) return;
-  if (what === "connect" && renderSettings.dirty && !(await ask("Leave without saving?\n\nThe other settings on this page have changes that are not saved yet.", { ok: "Leave", danger: true }))) return;
   b.disabled = true;
   try {
     if (what === "connect") { const r = await post("/api/meta/connect"); location.href = r.url; return; }
@@ -1312,7 +1390,7 @@ document.addEventListener("click", async (e) => {
   } catch (err) { b.disabled = false; toast(err.message, true); }
 });
 
-// Phone access over the home Wi-Fi: switched on/off and the code shown only on the computer (the server refuses
+// Mobile access over the home Wi-Fi: switched on/off and the code shown only on the computer (the server refuses
 // /api/phone from a phone). Changes apply at once, not with "Save settings".
 let phoneInfo = null;
 async function loadPhone() {
@@ -1327,10 +1405,10 @@ function sideNet() {
 api("/api/phone").then((p) => { phoneInfo = p; sideNet(); }).catch(() => { phoneInfo = { blocked: true }; sideNet(); });
 function phoneCard() {
   const p = phoneInfo;
-  const head = `<h2>Phone access <span class="muted small">(home Wi-Fi)</span></h2>`;
+  const head = `<h2>Home Wi-Fi</h2>`;
   if (!p) return `<section class="card" id="phoneCard">${head}<p class="muted">Loading…</p></section>`;
   if (p.blocked) return `<section class="card" id="phoneCard">${head}<p class="muted" style="margin-top:0">You are on your phone.
-    Phone access and its code are managed on the computer.</p></section>`;
+    Mobile access and its code are managed on the computer.</p></section>`;
   const code = p.code.replace(/(\d{4})(\d{4})/, "$1 $2");
   return `<section class="card" id="phoneCard">${head}
     <p class="muted" style="margin-top:0">Open this dashboard on a phone that is on the <b>same Wi-Fi</b> as this computer.
@@ -1368,21 +1446,33 @@ document.addEventListener("click", async (e) => {
     const box = $("#phoneCard"); if (box) box.outerHTML = phoneCard();
   }
 });
-const srcRow = (u = "") => `<div class="src-row"><input name="src" type="url" value="${esc(u)}" placeholder="https://dreamsalesjobs.com/…">
+const srcRow = (u = "") => `<div class="src-row"><input name="src" type="url" value="${esc(u)}" placeholder="https://…">
   <button type="button" class="btn small ghost danger" data-sact="del-src" title="Remove">✕</button></div>`;
 
+async function toggleRule(row) {
+  const r = builtinRules.find((x) => x.id === row.dataset.rule), remove = !row.classList.contains("off");
+  if (remove && !(await ask(`Remove this rule?\n\n${r.text}\n\n${r.auto ? "Its automatic check stops too. " : ""}You can put it back here at any time.`, { ok: "Remove rule", danger: true }))) return;
+  row.outerHTML = ruleRow(r, remove);
+  settingsDirty();
+}
 function settingsDirty(on = true) {
   const s = $("#setState"); if (s) { s.textContent = on ? "Unsaved changes" : "No changes"; s.classList.toggle("dirty", on); }
-  renderSettings.dirty = on;
+  settingsDirty.on = on;
 }
-document.addEventListener("input", (e) => { if (e.target.closest("#setForm")) settingsDirty(); });
-document.addEventListener("change", (e) => { if (e.target.closest("#setForm")) settingsDirty(); });
+for (const type of ["input", "change"])          // fields marked data-now are not part of "Save settings"
+  document.addEventListener(type, (e) => { if (e.target.closest("#setForm") && !("now" in e.target.dataset)) settingsDirty(); });
 
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-sact]"); if (!b) return;
   if (b.dataset.sact === "add-src") { $("#srcList").insertAdjacentHTML("beforeend", srcRow()); settingsDirty(); }
   if (b.dataset.sact === "del-src") { b.closest(".src-row").remove(); settingsDirty(); }
-  if (b.dataset.sact === "discard") { renderSettings.dirty = false; renderSettings(); }
+  if (b.dataset.sact === "discard") { settingsDirty.on = false; renderSettingsPage(); }
+  if (b.dataset.sact === "add-rule") addRule();
+  if (b.dataset.sact === "del-rule") { b.closest(".rule").remove(); settingsDirty(); }
+  if (b.dataset.sact === "toggle-rule") toggleRule(b.closest(".rule"));
+  if (b.dataset.sact === "key-edit") { keyEdit = keyEdit === b.dataset.agent ? null : b.dataset.agent; drawAgents(); $("#keyInput")?.focus(); }
+  if (b.dataset.sact === "key-save") saveKey(b.dataset.agent, b);
+  if (b.dataset.sact === "key-remove") removeKey(b.dataset.agent);
   if (b.dataset.sact === "agent-recheck") { loadAgents(true); loadModels(true); }
   if (b.dataset.sact === "agent-test") testAgent(b.dataset.agent, b);
 });
@@ -1391,7 +1481,7 @@ document.addEventListener("click", (e) => {
 let agentsInfo = null, modelsInfo = null;
 // Model of the chosen agent: Antigravity lists what the signed-in account may use (`agy models`), Claude Code has fixed
 // aliases, Codex has no list (uses its own default). The list follows the agent picked above, before saving.
-const modelsCache = {};
+let modelsCache = {};
 const AGENT_NAME = { antigravity: "Antigravity", claude: "Claude", codex: "Codex" };
 const pickedAgent = () => $("#setForm input[name=agent]:checked")?.value || settings.agent || agentsInfo?.use || "antigravity";
 function modelRow() {
@@ -1408,7 +1498,7 @@ function modelRow() {
   const known = info.models.some((m) => m.id === cur);
   const note = aid === "antigravity"
     ? `${info.models.length ? `${info.models.length} models available on your account.` : "Could not read the model list (is Antigravity signed in?)."}
-       Uses the Gemini weekly quota (see <code>agy usage</code>).`
+       Uses the ${settings.agentAccess.antigravity === "key" ? "quota of your Gemini API key" : "Gemini weekly quota (see <code>agy usage</code>)"}.`
     : aid === "claude" ? "Each name is the latest model of that family on your Claude plan." : "";
   return `<label class="model-row"><b>${esc(name)} model</b>
       <select name="agentModel" data-agent="${esc(aid)}">
@@ -1428,46 +1518,85 @@ async function loadModels(fresh = false) {
   if (aid !== pickedAgent()) return;          // the person picked another agent meanwhile
   modelsInfo = modelsCache[aid];
   const box = $("#modelBox");
-  if (box && route.page === "settings") {
-    const sel = box.querySelector("select"), keep = sel && sel.dataset.agent === aid && renderSettings.dirty ? sel.value : null;
+  if (box) {
+    const sel = box.querySelector("select"), keep = sel && sel.dataset.agent === aid && settingsDirty.on ? sel.value : null;
     box.innerHTML = modelRow();
     if (keep !== null) { const s = box.querySelector("select"); if (s) s.value = keep; }
   }
 }
 document.addEventListener("change", (e) => { if (e.target.matches?.("#setForm input[name=agent]")) loadModels(); });
 const AGENT_NOTE = {
-  claude: "Claude Code CLI · paid Claude plan or API account",
-  codex: "OpenAI Codex CLI · ChatGPT plan or OpenAI API account",
-  antigravity: "Google Antigravity CLI (agy) · Google account (free or Pro plan), weekly quota",
+  claude: "Claude Code CLI",
+  codex: "OpenAI Codex CLI",
+  antigravity: "Google Antigravity CLI (agy)",
 };
+const AGENT_LOCAL = { claude: "paid Claude plan", codex: "ChatGPT plan", antigravity: "Google account, weekly quota" };
+const AGENT_KEY = { claude: "Anthropic API, paid per use", codex: "OpenAI API, paid per use", antigravity: "Gemini API, own quota" };
+let keyEdit = null;               // agent whose API key field is open
+const onPhone = () => !!phoneInfo?.blocked;
 function agentRows() {
   if (!agentsInfo) return `<div class="skel"><div class="sk" style="height:46px"></div><div class="sk" style="height:46px"></div></div>`;
   const use = settings.agent || agentsInfo.use;
   const last = agentsInfo.lastTest;
-  return `<div class="agent-rows">${agentsInfo.agents.map((a) => `<label class="agent-row ${a.installed ? "" : "missing"}">
-      <input type="radio" name="agent" value="${esc(a.id)}" ${a.id === use ? "checked" : ""} ${a.installed || a.id === use ? "" : "disabled"}>
-      <span class="agent-main"><b>${esc(a.name)}</b> <span class="muted small">by ${esc(a.maker)}</span>
-        <span class="muted small agent-note">${esc(AGENT_NOTE[a.id] || "")}</span></span>
-      <span class="agent-state">${a.installed
-        ? `<span class="badge ok">Installed</span> <span class="muted small">${esc(a.version || "")}</span>`
-        : `<span class="badge">Not installed</span> <a class="small" href="${esc(a.install)}" target="_blank" rel="noopener">How to install</a>`}
-        ${last && last.agent === a.id ? `<span class="muted small">· tested ${esc(last.at)} ✓</span>` : ""}</span>
-      ${a.installed ? `<button type="button" class="btn small" data-sact="agent-test" data-agent="${esc(a.id)}">Test</button>` : "<span></span>"}
-    </label>`).join("")}</div>
-    <p class="muted small" style="margin:8px 0 0">Changing the agent takes effect after <b>Save settings</b>.
+  return `<div class="agent-rows">${agentsInfo.agents.map((a) => {
+    const way = settings.agentAccess[a.id] || "local", name = `way-${a.id}`;
+    return `<div class="agent-row ${a.installed ? "" : "missing"}">
+      <div class="agent-top"><label class="agent-pickone"><input type="radio" name="agent" value="${esc(a.id)}" ${a.id === use ? "checked" : ""} ${a.installed || a.id === use ? "" : "disabled"}>
+          <span><b>${esc(a.name)}</b> <span class="muted small">by ${esc(a.maker)} · ${esc(AGENT_NOTE[a.id])}</span></span></label>
+        <span class="agent-state">${a.installed ? `<span class="badge ok">Installed</span> <span class="muted small">${esc(a.version || "")}</span>` : `<span class="badge">Not installed</span>`}
+          ${last && last.agent === a.id ? `<span class="muted small">· tested ${esc(last.at)} ✓</span>` : ""}</span>
+        ${a.installed ? `<button type="button" class="btn small" data-sact="agent-test" data-agent="${esc(a.id)}">Test</button>`
+          : `<a class="btn small" href="#/guide/${esc(a.id)}">How to install</a>`}</div>
+      <div class="agent-ways">
+        <label class="way"><input type="radio" name="${name}" value="local" ${way === "local" ? "checked" : ""}>
+          <span><b>Local agent</b><span class="muted small">Account signed in on this computer · ${esc(AGENT_LOCAL[a.id])}</span></span></label>
+        <div class="way"><label><input type="radio" name="${name}" value="key" ${way === "key" ? "checked" : ""} ${a.hasKey ? "" : "disabled"}>
+          <span><b>API key</b><span class="muted small">${a.hasKey ? "Saved and encrypted on this computer" : "No key saved"} · ${esc(AGENT_KEY[a.id])}</span></span></label>
+          ${onPhone() ? "" : keyEdit === a.id ? `<div class="key-row"><input id="keyInput" data-now type="password" autocomplete="new-password" spellcheck="false" placeholder="Paste the API key" aria-label="${esc(a.name)} API key">
+              <button type="button" class="btn small primary" data-sact="key-save" data-agent="${esc(a.id)}">Save key</button>
+              <button type="button" class="btn small ghost" data-sact="key-edit" data-agent="${esc(a.id)}">Cancel</button>
+              <a class="small" href="#/guide/${esc(a.id)}/key">How to get a key</a></div>`
+            : `<div class="key-row"><button type="button" class="btn small" data-sact="key-edit" data-agent="${esc(a.id)}">${a.hasKey ? "Replace key" : "+ Add API key"}</button>
+              ${a.hasKey ? `<button type="button" class="btn small ghost danger" data-sact="key-remove" data-agent="${esc(a.id)}">Delete key</button>` : ""}</div>`}</div>
+      </div></div>`;
+  }).join("")}</div>
+    <p class="muted small" style="margin:10px 0 0">A choice takes effect after <b>Save settings</b>. A key is saved at once and never shown again.
       <button type="button" class="btn small ghost" data-sact="agent-recheck">Check again</button></p>`;
 }
+/* Draw the list again without losing choices that are not saved yet. */
+function drawAgents() {
+  const box = $("#agentList"); if (!box) return;
+  const picked = settingsDirty.on ? [...box.querySelectorAll("input[type=radio]:checked")].map((r) => [r.name, r.value]) : [];
+  box.innerHTML = agentRows();
+  for (const [name, value] of picked) { const r = box.querySelector(`input[name="${name}"][value="${value}"]`); if (r && !r.disabled) r.checked = true; }
+}
+async function keyChanged(id, body, text) {
+  await post("/api/agents/key", { agent: id, ...body });
+  keyEdit = null;
+  { const st = (await api("/api/settings")).settings; settings.agentAccess = st.agentAccess; settings.agentModels = st.agentModels; }
+  modelsCache = {};
+  agentsInfo = await api("/api/agents");
+  const box = $(`#agentList input[name="way-${id}"][value="${settings.agentAccess[id] || "local"}"]`); if (box) { box.disabled = false; box.checked = true; }
+  drawAgents(); loadModels(true); toast(text);
+}
+async function saveKey(id, btn) {
+  const key = $("#keyInput").value.trim();
+  if (!key) return toast("Paste the API key first.", true);
+  btn.disabled = true;
+  try { await keyChanged(id, { key }, "API key saved. Click Test to try it."); } catch (e) { btn.disabled = false; toast(e.message, true); }
+}
+async function removeKey(id) {
+  if (!(await ask(`Delete the API key of ${AGENT_NAME[id]}?\n\nIt is removed from this computer and the local agent is used again. To make the key itself useless, also delete it on the website where you made it.`, { ok: "Delete key", danger: true }))) return;
+  try { await keyChanged(id, { remove: true }, "API key deleted"); } catch (e) { toast(e.message, true); }
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "keyInput") { e.preventDefault(); $('[data-sact="key-save"]').click(); } });
 async function loadAgents(fresh = false) {
   try { agentsInfo = await api("/api/agents" + (fresh ? "?fresh=1" : "")); } catch (e) { toast(e.message, true); return; }
-  const box = $("#agentList");
-  if (box && route.page === "settings") {
-    const picked = $("#setForm input[name=agent]:checked")?.value;
-    box.innerHTML = agentRows();
-    if (picked && renderSettings.dirty) { const r = box.querySelector(`input[value="${picked}"]`); if (r) r.checked = true; }
-  }
+  drawAgents();
   if (agentsInfo.job && agentsInfo.job.running) pollAgentTest();
 }
 async function testAgent(id, btn) {
+  if (settingsDirty.on) return toast("Save the settings first: the test uses the saved ones.", true);
   btn.disabled = true;
   try { await post("/api/agents/test", { agent: id }); } catch (e) { toast(e.message, true); btn.disabled = false; return; }
   pollAgentTest();
@@ -1475,13 +1604,11 @@ async function testAgent(id, btn) {
 async function pollAgentTest() {
   clearTimeout(pollAgentTest.t);
   let r; try { r = await api("/api/agents"); } catch { return; }
-  const box = $("#agentJob"); if (!box || route.page !== "settings") return;
+  const box = $("#agentJob"); if (!box) return;
   box.innerHTML = jobBox(r.job);
   if (r.job && r.job.running) { pollAgentTest.t = setTimeout(pollAgentTest, 1200); return; }
   agentsInfo = r;
-  const picked = $("#setForm input[name=agent]:checked")?.value;
-  $("#agentList").innerHTML = agentRows();
-  if (picked) { const x = $("#agentList").querySelector(`input[value="${picked}"]`); if (x) x.checked = true; }
+  drawAgents();
   if (r.job) toast(r.job.ok ? "The agent works ✓" : "The test failed. See the log below.", !r.job.ok);
 }
 
@@ -1489,24 +1616,28 @@ document.addEventListener("submit", async (e) => {
   if (e.target.id !== "setForm") return;
   e.preventDefault();
   const f = e.target;
-  const body = {
+  const list = (sel) => [...f.querySelectorAll(sel)];
+  const body = route.tab === "user" ? {
     client: { name: f.cname.value, brand: f.cbrand.value, about: f.cabout.value },
-    sources: [...f.querySelectorAll("input[name=src]")].map((i) => i.value.trim()).filter(Boolean),
+    sources: list("input[name=src]").map((i) => i.value.trim()).filter(Boolean),
     blockedWords: f.blocked.value.split("\n").map((w) => w.trim()).filter(Boolean),
-    platforms: Object.fromEntries(PLATFORMS.map(([k]) => [k, { on: f[`on-${k}`].checked, account: f[`acc-${k}`].value }])),
+    rules: { removed: list(".rule.off").map((x) => x.dataset.rule), own: list(".rule[data-own]").map((x) => x.dataset.own) },
+  } : {
+    agentAccess: Object.fromEntries(list(".agent-ways input[type=radio]:checked").map((r) => [r.name.slice(4), r.value])),
   };
   const chosen = f.querySelector("input[name=agent]:checked");
   if (chosen) body.agent = chosen.value;
   if (f.agentModel) body.agentModels = { [f.agentModel.dataset.agent]: f.agentModel.value };
+  const extra = $("#newRule")?.value.trim();
+  if (extra) body.rules.own.push(extra);              // typed but "Add rule" was not clicked
   try {
     const r = await post("/api/settings", body);
-    settings = r.settings; renderSettings.dirty = false; renderSettings(); toast("Settings saved");
-    listHtml = ""; refresh(true);
+    settings = r.settings; settingsDirty.on = false; toast("Settings saved");
+    if (route.tab === "agent") { modelsCache = {}; loadModels(); }       // an API key offers other models than the account
+    $("#brandSub").textContent = settings.client.brand; refresh(true);
   } catch (err) { toast(err.message, true); }
 });
 
-
-go();
 
 
 // ---------------------------------------------------------------- Setup & help ----
@@ -1516,17 +1647,17 @@ async function loadSetup() {
   if (!setupData) $("#main").innerHTML = skeletonHtml();
   try { setupData = await api("/api/setup"); } catch (e) { toast(e.message, true); return; }
   markSetupCount();
-  if (route.page === "setup") renderSetup();
+  if (route.page === "settings" && route.tab === "setup") renderSetup();
 }
 function markSetupCount() {
   const bad = (setupData?.checks || []).filter((c) => c.level === "bad").length;
-  const el = $("#setupCount"); if (el) { el.textContent = bad ? String(bad) : ""; el.title = bad ? `${bad} thing(s) to fix` : ""; }
+  for (const el of [$("#setupCount"), ...document.querySelectorAll('.snav[data-key="setup"] .count')]) { el.textContent = bad ? String(bad) : ""; el.title = bad ? `${bad} thing(s) to fix` : ""; }
 }
 function renderSetup() {
   const d = setupData, u = updateInfo || d.update;
   const bad = d.checks.filter((c) => c.level === "bad").length, warn = d.checks.filter((c) => c.level === "warn").length;
   $("#main").innerHTML = `
-    <div class="head"><div><div class="eyebrow">Setup &amp; help</div><h1>${bad ? "Some things need fixing" : "Everything is ready"}</h1>
+    <div class="head"><div><div class="eyebrow">Settings · Setup &amp; help</div><h1>${bad ? "Some things need fixing" : "Everything is ready"}</h1>
       <div class="sub">${esc(d.system.os)} · code in <code>${esc(d.system.studio)}</code> · your content in <code>${esc(d.system.work)}</code></div></div>
       <div class="row"><button class="btn" data-uact="recheck">Check again</button></div></div>
 
@@ -1677,3 +1808,4 @@ function labelTables(root = document) {
 }
 new MutationObserver(() => labelTables()).observe(document.getElementById("main"), { childList: true, subtree: true });
 labelTables();
+go();

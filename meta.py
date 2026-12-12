@@ -1,6 +1,6 @@
 """Meta (Instagram + Facebook) API calls. The only file that talks to Meta. Design: docs/publish-meta.md.
 
-Login: the person types the app's ids and secret in Settings > Publishing, logs in on facebook.com and comes back to
+Login: the person types the app's ids and secret in Settings > Connections, logs in on facebook.com and comes back to
 /auth/meta/callback with a one-time code. WORK/data/_meta.json keeps names and ids; the app secret and the tokens in it
 are sealed by the operating system (secretbox.py). Nothing here returns or prints a token.
 Tests and demos point this file at tests/fake_meta.py on this computer instead.

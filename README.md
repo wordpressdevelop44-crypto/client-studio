@@ -1,8 +1,9 @@
 # Client Studio — Dream Sales Jobs Shorts
 
 A local dashboard for the whole client Short workflow, separate from AgentOS.
-It runs on this computer (`127.0.0.1:3838`), is not reachable from the internet, and **never posts anything**.
-Optional: Settings > Phone access opens it to phones on the same home Wi-Fi, after an 8-digit access code (off by default).
+It runs on this computer (`127.0.0.1:3838`), is not reachable from the internet, and **posts nothing by itself**:
+publishing to Instagram and Facebook needs a connected account and your confirmation for every post.
+Optional: Settings > Mobile access opens it to phones on the same home Wi-Fi, after an 8-digit access code (off by default).
 
 ## Starting it
 - **Windows:** double-click **`Start Client Studio.bat`**. The black window is the server; close it to stop the dashboard.
@@ -11,9 +12,12 @@ Optional: Settings > Phone access opens it to phones on the same home Wi-Fi, aft
 
 The browser opens at http://127.0.0.1:3838.
 
-Something wrong? Open **Setup & help** in the dashboard: a readiness checklist, the update button, and a button to save a diagnostics file.
+Something wrong? Open **Settings → Setup & help** in the dashboard: a readiness checklist, the update button, and a button to save a diagnostics file.
 
 ## Workflow
+The **Shorts** menu has one page per step: Script → Background photos → Render → Review → Captions. The list at the top of each page
+chooses the Short you are working on; it stays chosen when you change step.
+
 1. **+ New Short**: enter a topic and a source link (e.g. a dreamsalesjobs.com page). The AI reads the source and drafts a script.
    You can watch it work in the dark log box.
    Under **Written by** you can tick more than one AI to compare drafts (see below).
@@ -31,7 +35,9 @@ Something wrong? Open **Setup & help** in the dashboard: a readiness checklist, 
 An approved video is never overwritten: before a re-render, a copy is saved as `out/<slug>-approved-vN.mp4`.
 
 Text posts (**X & text posts**) work the same way: AI draft → automatic client-rule check → edit or revise → approve.
-Everything approved is collected under **Ready to post**, where each platform is marked as posted by hand.
+Everything approved is collected under **Post to Social Media**, with one page per platform. **Publish** works on platforms that are
+connected in Settings → Connections (Instagram and Facebook); on the others it is switched off and you copy the text, post by hand and
+click **Mark as posted**.
 
 ## Where the files are
 Code and content are kept apart: updating the code never touches the content.
@@ -46,7 +52,9 @@ Code and content are kept apart: updating the code never touches the content.
 | Dashboard state, plan, posts, logs | `ClientStudio/data/` |
 
 ## The AI that writes (Antigravity, Claude or Codex)
-Choose it in **Settings → AI agent**. The dashboard uses the account already signed in on this computer (no API key is stored).
+Choose it in **Settings → AI agent**. Each agent signs in with the account on this computer (*local agent*) or with an *API key*. A key is
+encrypted on this computer, never shown again, and given only to that agent while it works; API use is billed separately by its maker.
+**How to install** opens a step-by-step page for both ways.
 The **Test** button checks that the agent works.
 
 - **Claude** (Anthropic): paid Claude plan.
@@ -63,5 +71,10 @@ rules, the template, the source pages (already downloaded by the dashboard) and 
 done, the dashboard takes only the requested files, checks them, and saves them itself. The temporary folder is then deleted.
 The agent cannot render, download, post, install or delete anything. Those only happen through buttons you click.
 
+## Rules and fact sources
+**Settings → User & rules** lists the fact sources (any public website) and the active rules. Add your own rules or remove the ones you
+do not need; the rule about pay and the AI-content label are locked. *Checked automatically* = the dashboard stops a text that breaks
+it. *Told to the AI* = the AI gets the instruction, so read the result. For words that must never appear, use *Extra blocked words*.
+
 ## Not built yet
-- Automatic posting. Waiting for the choice of service (Upload-Post / Blotato / official APIs); every post will always ask for confirmation.
+- Publishing to YouTube, TikTok, X and LinkedIn from the dashboard.

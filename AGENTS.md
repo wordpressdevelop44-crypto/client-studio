@@ -46,14 +46,14 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   `npm ci` + `npx remotion browser ensure`, writes `engine/node_modules/.cs-lock-hash`. Downloads checked against published SHA-256.
   Re-run is safe (skips what is there). Launcher `Start Client Studio.command`: puts that Node first in PATH, uses `.venv/bin/python`,
   `caffeinate` while running, opens the browser, detects an already running copy.
-- Setup & help page (`maintenance.py`): `GET /api/setup` (checks with fixes), `GET /api/update` (git fetch + behind count),
+- Settings > Setup & help (`maintenance.py`): `GET /api/setup` (checks with fixes), `GET /api/update` (git fetch + behind count),
   `POST /api/update` (fast-forward only; refused if tracked files were changed by hand or a job runs; reports if engine
   packages / requirements changed → run the installer again; restart needed), `GET /api/diagnostics.zip` (report + last 5 logs,
   home folder → "~", no media/briefs/posts/handles). Updates never touch WORK.
 - Code and content are separate: code in this repo, content in WORK (`data/`, `briefs/`, `public/images|audio/`, `out/`).
   Old layout → `python tools/migrate_data.py --engine <old engine> [--apply]` (copies only, never overwrites).
   On this PC the old engine `C:\Ghatfan\Coba\short-explainer` is left untouched; `engine/node_modules` is a junction to its node_modules.
-- Phone access (`phone.py`, Settings > Phone access, switched on/off only from the computer): a second listener on this
+- Mobile access (`phone.py`, Settings > Mobile access, switched on/off only from the computer): a second listener on this
   computer's home-network address, same port (`lan_ip()`; env `CLIENT_STUDIO_PHONE_HOST/PORT` for tests). `Handler.phone_gate()`:
   private client address + Host header = that address (DNS rebinding) + session cookie `cs_phone` (HttpOnly, SameSite=Strict,
   30 days, max 10) given after the 8-digit code at `POST /phone/login`; 5 wrong codes per address / 30 overall per 15 min lock it.
@@ -65,7 +65,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   (brief template + format), `sources/` (pages the server downloaded as text: the link, or Settings sources + up to 8-12 blog posts)
   and copies of the files to change. Afterwards the server reads back only the task's output files, checks them
   (`check_brief` forces `status: draft`, `check_photo_search`, `check_post_content` drops unknown blocks, `check_suggestions`
-  drops non-dreamsalesjobs links) and writes them to WORK itself; the job folder is deleted. Agent env has `CLIENT_STUDIO_HOME=<job folder>`
+  drops links outside the fact-source sites) and writes them to WORK itself; the job folder is deleted. Agent env has `CLIENT_STUDIO_HOME=<job folder>`
   so the check commands (`make_video.py --check`, `server.py --check-post`) run against the job folder.
   Commands: Claude `-p --output-format stream-json --allowedTools` (Read/Edit job folder, Read engine, the 2 check commands,
   WebSearch, WebFetch dreamsalesjobs.com + link host); Codex `exec --json --sandbox workspace-write --skip-git-repo-check -C <job> -`;
@@ -94,6 +94,17 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   Output → readable lines by `agents.Parser`. Settings `agent` (default antigravity: user decision 2026-12-11, the dashboard workflow uses Antigravity; Claude is only for development and chat with Agus); `GET /api/agents` detects installs (`--version`),
   `POST /api/agents/test` runs a tiny job (writes `data/_agent-test.json`).
   Codex event field names are from docs, not yet tried with the real CLI.
+- **API keys** (2026-12-12): Settings `agentAccess` {agent: "key"} (missing = local sign-in). `POST /api/agents/key` saves a key sealed by
+  `secretbox.py` in `data/_agent-keys.json`; no route returns it, the diagnostics zip leaves it out, `run_process` replaces it in the log
+  (`job["secret"]`). `agents.agent_env()` removes every known key variable from the child environment and sets only this agent's
+  (`KEY_ENV`: GEMINI_API_KEY / ANTHROPIC_API_KEY / CODEX_API_KEY). Antigravity also needs `--settings '{"modelProvider":"gemini"}'`
+  (`key_args`; per run, the user's own agy settings are not touched). An unreadable key stops the run. Not yet tried with a real key,
+  also not the picture making.
+- **Rules** (`rules.py`, 2026-12-12): `BUILTIN` (id, text, auto, locked), Settings `rules` {removed: [ids], own: [texts]}. `pay` and `label` are
+  locked. `rules.lines()` fills `{{RULES}}` in RULES.md and the post/suggest prompts; `rule_on(id)` switches the matching check off.
+  Own rules are only told to the AI; blocked words are checked. The 280-character limit of X is a platform limit, not a rule.
+- **Fact sources**: any public http(s) website (`check_source` refuses local and private addresses). `source_hosts()` = sites whose pages may be
+  captured, suggested or fetched; `make_video.py` reads the same list from Settings.
 - Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).
 - The agent **never** renders, downloads, posts, installs or deletes. Those are done by the server (automatic run) or from button clicks.
 - **Automatic run (always on, user decision 2026-12-11: no human step until the video is made)**: after a script is written
@@ -143,7 +154,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 | `POST /api/pictures/<slug>[?file=bg-N.jpg]` | job: find or make the missing pictures, or another one for that file |
 | `POST /api/photo/<slug>?file=bg-N.jpg` `{source}` | downloads from images.unsplash.com only (user clicked approve) |
 | `POST /api/photo/<slug>?file=bg-N.jpg&mode=upload` | raw image body; all photos fitted to 1080×1920 JPEG |
-| `POST /api/page/<slug>?file=page-N.jpg` | the person clicked "Capture page": `engine/scripts/capture_page.mjs` (Remotion's headless Chrome over DevTools, Node built-in WebSocket) saves a 1080 px wide picture of the brief's `bg.section` on `bg.url` (dreamsalesjobs.com only). It stops above the first pay/bonus/commission/advance/money text (`capture_stop()`), is refused when < 820 CSS px are left, and the server re-checks the captured text with `EARN_BLOCK_RE`/`MONEY_RE`/`EARN_WARN_RE` before keeping it |
+| `POST /api/page/<slug>?file=page-N.jpg` | the person clicked "Capture page": `engine/scripts/capture_page.mjs` (Remotion's headless Chrome over DevTools, Node built-in WebSocket) saves a 1080 px wide picture of the brief's `bg.section` on `bg.url` (fact-source sites only). It stops above the first pay/bonus/commission/advance/money text (`capture_stop()`), is refused when < 820 CSS px are left, and the server re-checks the captured text with `EARN_BLOCK_RE`/`MONEY_RE`/`EARN_WARN_RE` before keeping it |
 | `POST /api/render/<slug>` | sets brief `status: approved`, runs full pipeline; copies an approved video to `out/<slug>-approved-vN.mp4` first |
 | `POST /api/approve-video/<slug>`, `/api/open-folder/<slug>`, `/api/stop` | — |
 | `GET /api/plan` | content plan items (+ linked Short stage), Claude's topic suggestions, suggest job |
@@ -155,16 +166,17 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 | `POST /api/post/<slug>/save\|revise\|redraft\|approve\|unapprove` | hand edits (remove approval), Claude revision, approve only with 0 problems |
 | `GET /api/ready` · `POST /api/ready/mark` `{kind short\|post, slug, platform, posted}` | approved Shorts (from `-posting.md`) and posts grouped per platform; the user marks each platform as posted by hand (plan row → *posted* when all are done) |
 | `POST /api/publish/prepare\|start\|retry\|check\|not-there` · `GET /api/publish/preview/<id>.mp4` | Publish a ready Short to Instagram + Facebook after a person confirmed it (`publish.py`; design and rules: `docs/publish-meta.md`). `Origin` header required, refused from a phone |
-| `GET /api/meta` · `POST /api/meta/app\|connect\|choose\|test\|disconnect` · `GET /auth/meta/callback` | Settings > Publishing: connect a Facebook Page + its Instagram account by Facebook login (`meta.py`). Never returns a secret; `Origin` required, refused from a phone |
-| `GET /api/settings` · `POST /api/settings` | client profile (used in post/suggest prompts), fact sources (dreamsalesjobs.com only), extra blocked words (block post approval), platforms on/off + handle (never passwords) |
-| `POST /api/suggest` `{count, notes, week?}` · `/api/suggestions/dismiss` `{topic}` | Claude reads dreamsalesjobs.com and writes `data/_suggestions.json`; nothing enters the plan until the user adds it. `week: "YYYY-MM-DD"` = week plan: one topic per day for 7 days (~4 Shorts, 2 X, 1 text), topics without a date in that week are dropped; UI "Add all N to plan" |
+| `POST /api/agents/key` `{agent, key}` or `{agent, remove: true}` | save / delete an API key. `Origin` required, refused from a phone and while a job runs |
+| `GET /api/meta` · `POST /api/meta/app\|connect\|choose\|test\|disconnect` · `GET /auth/meta/callback` | Settings > Connections: connect a Facebook Page + its Instagram account by Facebook login (`meta.py`). Never returns a secret; `Origin` required, refused from a phone |
+| `GET /api/settings` · `POST /api/settings` | user profile (`client` in the file; used in prompts), fact sources (any public website), rules, extra blocked words, agent + model + `agentAccess`. GET also returns `builtinRules`. All platforms are always on |
+| `POST /api/suggest` `{count, notes, week?}` · `/api/suggestions/dismiss` `{topic}` | The agent reads the fact sources and writes `data/_suggestions.json`; nothing enters the plan until the user adds it. `week: "YYYY-MM-DD"` = week plan: one topic per day for 7 days (~4 Shorts, 2 X, 1 text), topics without a date in that week are dropped; UI "Add all N to plan" |
 
 ### Files
 | What | Where |
 |---|---|
 | Dashboard code | `server.py`, `static/` |
 | Pop-ups | Never the browser's `confirm()` / `alert()`: use `ask(message, {ok, cancel, danger})` (Promise → true on OK; Esc, Cancel or a click outside → false) and `notice(message)` in `app.js`, dialog `#askDlg` in `index.html`. First paragraph (before a blank line) = title. `danger: true` = red button and Cancel gets the focus |
-| Look & themes | Fonts IBM Plex Sans/Mono (`static/plex-*.woff2`, local). Light/dark toggle in the sidebar (`localStorage cs-theme`, default follows the OS). Dark = `static/theme-dark.css` (tokens + hand fixes) + the generated `DARK-AUTO` block at the end of `style.css`. Motions (copy check, rolling counts, X character ring, sliding menu/tab highlight, stage line fill, job progress bar, loading skeleton, dialog/toast entry): `static/motion.js` + `motion.css`, loaded before `app.js`, off under prefers-reduced-motion. Text contrast must pass WCAG AA (4.5:1, large text 3:1) in both themes (checked 2026-12-11): white text on orange uses `--accent-strong` (#C94F26), not `--accent`/`--orange`; only disabled buttons and locked cards may be dimmer. Phones (≤ 820 px, checked at 375 px 2026-12-11): the sidebar becomes a sticky top bar with one sideways-scrolling menu row (brand scrolls away), tables stack as labelled cards (`labelTables()` in app.js sets `td[data-label]`), the calendar shows dots plus a month list under it (`.cal-agenda`), touch screens get ≥ 36 px buttons and 16 px inputs (`pointer: coarse`). After changing colours in `style.css`, rerun `python tools/make_dark.py static/style.css` or add the dark rule to `theme-dark.css`. |
+| Look & themes | Fonts IBM Plex Sans/Mono (`static/plex-*.woff2`, local). Light/dark toggle in the sidebar (`localStorage cs-theme`, default follows the OS). Dark = `static/theme-dark.css` (tokens + hand fixes) + the generated `DARK-AUTO` block at the end of `style.css`. Motions (copy check, rolling counts, X character ring, sliding menu/tab highlight, stage line fill, job progress bar, loading skeleton, dialog/toast entry): `static/motion.js` + `motion.css`, loaded before `app.js`, off under prefers-reduced-motion. Text contrast must pass WCAG AA (4.5:1, large text 3:1) in both themes (checked 2026-12-11): white text on orange uses `--accent-strong` (#C94F26), not `--accent`/`--orange`; only disabled buttons and locked cards may be dimmer. Phones (≤ 820 px, checked at 375 px 2026-12-11): the sidebar becomes a sticky top bar with a menu button; the menu slides in from the right (`.drawer`), tables stack as labelled cards up to 1240 px (`labelTables()` in app.js sets `td[data-label]`), the calendar shows dots plus a month list under it (`.cal-agenda`), touch screens get ≥ 36 px buttons and 16 px inputs (`pointer: coarse`). After changing colours in `style.css`, rerun `python tools/make_dark.py static/style.css` or add the dark rule to `theme-dark.css`. |
 | Content plan / suggestions | `data/_plan.json`, `data/_suggestions.json` |
 | Settings | `data/_settings.json` (missing file = defaults in `DEFAULT_SETTINGS`) |
 | Posted record (manual) | `data/_posted.json` (`"<kind>:<slug>": {platform: date}`) |
@@ -173,6 +185,8 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 | Text posts | `data/posts/<slug>.json` (state) + `<slug>.content.json` (blocks, facts, sources). X set = x1, x2, x3 + reply (link only in reply); text = linkedin + facebook |
 | Post rule check | `python server.py --check-post <slug>` (same `check_post` the dashboard uses) |
 | Dashboard state per video | `data/<slug>.json` (`scriptApproved`, `videoApproved`, `photoSearch`, `request`, `history`) |
+| API keys | `data/_agent-keys.json`, sealed by `secretbox.py` (useless on another computer) |
+| "How to install" pages | `static/guides.js`: two ways per agent with the official links: Local agent = install + sign in (terminal), API key = browser steps only (which page and button), with a line that says whether the program is on this computer; `#/guide/<agent>/key` scrolls to the key way; the button shows only for an agent that is not installed (else: "How to get a key" in the open key field); check them again when a CLI changes |
 | Agent instructions | `agent/` (`CLAUDE.md` + `RULES.md`, copied into every job folder) · adapters `agents.py` |
 | Briefs | `WORK/briefs/<slug>.json` — schema in `engine/briefs/README.md`, template `engine/briefs/_template.json` |
 | Composition | `engine/src/orange/OrangeShort.tsx` (data-driven "Editorial Orange"), registered in `engine/src/Root.tsx`. Keep text out of the lowest 470 px: the platforms put their own name and caption there |
@@ -200,10 +214,10 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 272 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 319 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_publish.py     # 114 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
-python tests\demo_publish.py     # try the Publish window by hand: http://127.0.0.1:3940/#/ready, nothing is posted
-                                 #   (add --login to try Settings > Publishing; stop the demo before test_server.py: both use port 3940)
+python tests\demo_publish.py     # try the Publish window by hand: http://127.0.0.1:3940/#/social, nothing is posted
+                                 #   (add --login to try Settings > Connections; stop the demo before test_server.py: both use port 3940)
 python tests\test_update.py      # update mechanism on throw-away git repos
 python tests\render_smoke.py     # full voice -> render -> QC -> pack of a sample Short (~4 min, needs internet for the voice)
 ```
@@ -220,15 +234,23 @@ Test switches: `CLIENT_STUDIO_PORT` (server port), `CLIENT_STUDIO_TEST=1` (engin
 - `applying-through-dream-sales-jobs-is-free` — X post draft, waiting for approval.
 - Week plan 14–20 Dec 2026 suggested by Claude (`data/_suggestions.json`), not added to the plan yet.
 
-## Dashboard menu (agreed with the user 2026-12-10)
-Overview · Content plan · Shorts · X & text posts · Ready to post · Settings. (YouTube long-form was dropped by the user on 2026-12-10: not used.)
-Built: Overview, Content plan (list sorted by date, or a month calendar — List/Calendar switch remembered in `localStorage cs-plan-view`; Monday first, coloured dot per type, overdue outlined red, posted struck through, "+" on a day adds a topic with that date, clicking a topic opens its Short/post or the edit form, "No date yet" list underneath — Claude topic suggestions), Shorts, X & text posts, Ready to post (manual posting + "Mark as posted"), Settings. All menus are built.
+## Dashboard menu (changed by the user 2026-12-12)
+Overview · Content plan · **Shorts** (Script, Background photos, Render, Review, Captions) · X & text posts · **Post to Social Media** (YouTube, TikTok,
+Instagram, Facebook, X, LinkedIn) · **Settings** (User & rules, AI agent, Connections, Mobile access, Setup & help). A click on a main item opens its first
+sub page (a second click hides the sub menu); only the open item shows its sub menu; on phones the whole menu is a sidebar
+that slides in from the right (`setDrawer()` in app.js, button `#menuToggle` next to the theme button, user decision 2026-12-12). Every sub page has an icon (inline SVG in
+`index.html`; platform logos from `PF_SVG`); opening a sub menu unfolds it with the items coming in one by one (`showSub()` in `motion.js`), a second click on
+the open main item folds it away without leaving the page (`subClosed`). The Short is chosen at the
+top of each step page and remembered (`localStorage cs-short`). "Publish to …" is on every platform page, switched off where no API is connected.
+Say "User" in the UI, not "Client" (the app name stays Client Studio), and "Mobile", not "Phone". (YouTube long-form was dropped by the user on 2026-12-10: not used.)
+Built: Overview, Content plan (list sorted by date, or a month calendar — List/Calendar switch remembered in `localStorage cs-plan-view`; Monday first, coloured dot per type, overdue outlined red, posted struck through, "+" on a day adds a topic with that date, clicking a topic opens its Short/post or the edit form, "No date yet" list underneath — Claude topic suggestions), Shorts, X & text posts, Post to Social Media, Settings. All menus are built.
 Build order agreed: Overview + Content plan → X & text posts → Ready to post → Settings. Calendar view built 2026-12-11.
 Client (Jeff) wants everything fully automatic; automation and the posting method are decided later (posting still needs the user's OK).
-UI routes: `#/overview`, `#/plan`, `#/shorts`, `#/shorts/<slug>`, `#/posts`, `#/posts/<slug>`, `#/ready`, `#/settings`, `#/setup` (old `#<slug>` links redirect).
+UI routes: `#/overview`, `#/plan`, `#/shorts/<slug>/<script|photos|render|review|captions>`, `#/posts`, `#/posts/<slug>`, `#/social/<platform>`,
+`#/settings/<user|agent|connections|mobile|setup>`, `#/guide/<agent>` (not in the menu). Old links (`#/ready`, `#/setup`, `#/shorts/<slug>`, `#<slug>`) redirect.
 
 ## Open items
-1. **Posting**: Instagram + Facebook through Meta's official API (chosen by the user 2026-12-12, `docs/publish-meta.md`). Built and tested with a pretend Meta: `publish.py`, `meta.py`, `secretbox.py`, Publish window, Connect in Settings. Agus's test accounts + app exist (Development mode). Login and a test video worked with the real Meta on 2026-12-12 (`tests/trial_meta.py`: own folder `~/ClientStudio-trial`, port 3942, real connection). Open: Jeff's accounts + app (Live mode needs another login), first real post, then the "never posts" texts. The button is hidden until an account is connected. Every post needs a person's confirmation. Other platforms stay manual. Options researched earlier: Upload-Post (free 10 uploads/mo, no TikTok on free; paid ~USD 16–24/mo), Blotato (~USD 29/mo), official APIs (YouTube/TikTok unaudited apps post private only; Meta Graph works for own accounts; X pay-per-use; LinkedIn page posting needs approval). User must choose; every post needs confirmation; set the AI label correctly.
+1. **Posting**: Instagram + Facebook through Meta's official API (chosen by the user 2026-12-12, `docs/publish-meta.md`). Built and tested with a pretend Meta: `publish.py`, `meta.py`, `secretbox.py`, Publish window, Connect in Settings > Connections. Agus's test accounts + app exist (Development mode). Login and a test video worked with the real Meta on 2026-12-12 (`tests/trial_meta.py`: own folder `~/ClientStudio-trial`, port 3942, real connection). Open: Jeff's accounts + app (Live mode needs another login), first real post, then the "never posts" texts. The button is switched off until an account is connected. Every post needs a person's confirmation. Other platforms stay manual. Options researched earlier: Upload-Post (free 10 uploads/mo, no TikTok on free; paid ~USD 16–24/mo), Blotato (~USD 29/mo), official APIs (YouTube/TikTok unaudited apps post private only; Meta Graph works for own accounts; X pay-per-use; LinkedIn page posting needs approval). User must choose; every post needs confirmation; set the AI label correctly.
 2. Pictures are found or made automatically (`pictures.py`). Choosing one by hand still works: Unsplash address (the server downloads only from images.unsplash.com) or upload. A free Pexels key would give more real photos (needs an account; not built).
 3. Ideas not started: more styles beyond Editorial Orange.
 

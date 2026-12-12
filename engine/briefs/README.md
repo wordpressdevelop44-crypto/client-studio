@@ -44,7 +44,7 @@ Every scene has `type`, `pill` (orange tag at the top), `bg`, `voiceover`, `head
   The dashboard's **Capture page** button saves a phone-width picture of that section (`scripts/capture_page.mjs`, Remotion's own
   headless Chrome, 1000 CSS px = 1080×2500 px). It stops just above the first pay / bonus / commission / advance / money text and
   refuses the capture if less than one phone screen is left, or if the captured text still has such words. `url` must be in
-  `sources` and on dreamsalesjobs.com. In the video the page is shown lightly dimmed, then darkens under the text while it scrolls
+  `sources` and on one of the fact-source sites in Settings. In the video the page is shown lightly dimmed, then darkens under the text while it scrolls
   (3 px per frame) with an address label (`dreamsalesjobs.com/...`) under the pill. At most one website scene per Short, not the hook.
 - `headline`: list of lines `{ "text": "...", "accent": true, "size": 136, "cue": "covered" }` — `accent` = peach/orange line, `size` optional (keep long lines ≤ ~12 characters at default size)
 

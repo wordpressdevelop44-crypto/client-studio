@@ -51,14 +51,24 @@ def texts_of(obj, key=""):
             yield from texts_of(v, key)
 
 
+def settings():
+    try:
+        st = json.loads((WORK / "data" / "_settings.json").read_text(encoding="utf-8-sig"))
+        return st if isinstance(st, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def source_hosts():
+    """Websites of the fact sources in Settings, with and without www (same as source_hosts in server.py)."""
+    hosts = {(urllib.parse.urlparse(str(u)).hostname or "").removeprefix("www.")
+             for u in settings().get("sources") or ["https://dreamsalesjobs.com/"]} - {""}
+    return hosts | {"www." + h for h in hosts}
+
+
 def blocked_words(brief):
     """Pay words from the client rule plus the extra blocked words the person set in Settings."""
-    extra = []
-    try:
-        extra = [w for w in json.loads((WORK / "data" / "_settings.json").read_text(encoding="utf-8-sig")).get("blockedWords", [])
-                 if str(w).strip()]
-    except (OSError, ValueError, AttributeError):
-        pass
+    extra = [w for w in settings().get("blockedWords") or [] if str(w).strip()]
     hits = set()
     for text in texts_of(brief):
         hits |= {m.group(0) for m in EARN_BLOCK_RE.finditer(text)}
@@ -156,8 +166,8 @@ def validate(brief):
             if not re.fullmatch(r"page-\d{1,2}\.jpg", str(bg["page"])):
                 problems.append(f'scene {i}: "page" must be named page-1.jpg, page-2.jpg ...')
             host = urllib.parse.urlparse(str(bg.get("url") or "")).hostname or ""
-            if host not in ("dreamsalesjobs.com", "www.dreamsalesjobs.com"):
-                problems.append(f'scene {i}: a page background needs "url" on dreamsalesjobs.com')
+            if host not in source_hosts():
+                problems.append(f'scene {i}: a page background needs "url" on a fact-source site from Settings')
             elif not any(str(s.get("url", "")).split("#")[0].rstrip("/") == str(bg["url"]).split("#")[0].rstrip("/")
                          for s in brief.get("sources", [])):
                 problems.append(f'scene {i}: the page "url" must also be listed in "sources"')

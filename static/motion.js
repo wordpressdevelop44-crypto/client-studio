@@ -51,6 +51,27 @@ function updateCnt(el, n, lim) {
   if (n > lim && !was && !calmMotion()) { el.classList.add("shake"); setTimeout(() => el.classList.remove("shake"), 400); }
 }
 
+/* Sub menu: unfolds with its items (and icons) coming in one after another, folds away when its main item is clicked
+   again (motion.css, .opening / .closing). Does nothing when the box is already in the wanted state. */
+function showSub(box, open) {
+  if (open === (!box.hidden && !box.classList.contains("closing"))) return;
+  const from = box.hidden ? 0 : box.offsetHeight;          // also right when clicked again halfway
+  box.subAnim?.cancel(); box.classList.remove("opening", "closing");
+  box.hidden = false;
+  const full = box.offsetHeight;
+  if (calmMotion() || !full) { box.hidden = !open; return; }                 // !full: not shown at this screen size
+  void box.offsetWidth; box.classList.add(open ? "opening" : "closing");
+  const cs = getComputedStyle(box), flat = { marginTop: "0px", marginBottom: "0px", paddingTop: "0px", paddingBottom: "0px" };
+  const size = { marginTop: cs.marginTop, marginBottom: cs.marginBottom, paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom };
+  const at = (h, rest) => ({ height: h + "px", overflow: "hidden", ...rest });
+  const anim = box.subAnim = box.animate(open ? [at(from, flat), at(full, size)] : [at(from || full, size), at(0, flat)],
+    { duration: open ? 260 : 220, easing: open ? "cubic-bezier(.2, .8, .2, 1)" : "cubic-bezier(.4, 0, .2, 1)" });
+  anim.onfinish = () => {
+    if (!open) { box.hidden = true; box.classList.remove("closing"); }
+    else setTimeout(() => { if (box.subAnim === anim) box.classList.remove("opening"); }, 440);      // the last items are still coming in
+  };
+}
+
 /* 4. Sliding highlight: one pill that glides to the active menu item / filter tab */
 function placeInd(box, activeSel, indClass, from) {
   const act = box.querySelector(activeSel);
@@ -68,7 +89,7 @@ function placeInd(box, activeSel, indClass, from) {
 (function () {
   const menu = document.getElementById("menu"), main = document.getElementById("main");
   const navNow = () => placeInd(menu, ".nav.active", "nav-ind");
-  new MutationObserver(navNow).observe(menu, { attributes: true, attributeFilter: ["class"], subtree: true });
+  new MutationObserver(navNow).observe(menu, { attributes: true, attributeFilter: ["class", "hidden"], subtree: true });
   window.addEventListener("resize", () => { navNow(); tabsNow(); });
 
   let lastTab = null;   // where the pill was when a tab was clicked, so the new render can glide from there

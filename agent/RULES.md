@@ -1,7 +1,6 @@
 # Brief rules: Client Short ("Editorial Orange")
 
-For: Jeff Goodwin · Dream Sales Jobs (dreamsalesjobs.com). The client recruits English-speaking salespeople
-(Australia, New Zealand, UK) for 2 on-site sales roles in Hoi An, Vietnam.
+For: {{USER}}
 A Short is a faceless, ~30-second vertical video. All content is in English.
 
 The dashboard gives you the exact file paths and commands in its request. Use those; do not guess paths.
@@ -9,26 +8,26 @@ Brief format: `README.md` next to the template the request names (scene types, f
 
 ## Steps (the dashboard asks for one part at a time; stop where it says)
 
-1. **Facts.** Read the source page(s) in the request, or the client's site: dreamsalesjobs.com
-   `recruitment-facts` and `blog/` pages carry dated confirmations. Collect only facts stated there, with their dates.
+1. **Facts.** Read the source page(s) in the request, or else the fact sources listed below. Collect the facts stated there,
+   with their dates.
 2. **Draft the brief.** Copy the template to `<slug>.json` with `"status": "draft"`.
    - 5–7 scenes, about 60–85 words of voiceover. Follow "Story" and "Hooks" below.
    - Backgrounds: photos. At most ONE scene with a plain navy or cream card in the whole Short (none is fine too), never the
      hook or the ending; at most one website scene. Lists and numbers also work on a photo.
      Headline lines short (≤ ~12 characters at default size).
    - Fill `facts`, `sources`, `sourceLine`, `posting`.
-   - Posting: Instagram max 5 hashtags; 3 X posts ≤ 280 characters by X counting (links count 23, arrows/bullets count 2: use "-"),
-     sentences ≤ 12 words, the link only in `xReply`.
+   - Posting: 3 X posts ≤ 280 characters by X counting (links count 23, arrows/bullets count 2: use "-"), sentences ≤ 12 words;
+     `xReply` carries the link. Hashtags and links: see the content rules below.
    - Funnel: every caption ends by telling people where to learn more or apply, in one short line, matched to the topic.
      Links are not clickable there, so: `tiktok` / `instagram` → "… link in bio." (e.g. "Both roles and how to apply: link in bio.");
-     `youtubeTitle` stays a title (no CTA); `facebook` / `linkedin` → the real dreamsalesjobs.com link (e.g. "Details: dreamsalesjobs.com/recruitment-facts");
-     X → the link stays only in `xReply`, which says what they will find there. Never promise jobs, pay or results.
+     `youtubeTitle` stays a title (no CTA); `facebook` / `linkedin` → the real link of the source page (e.g. "Details: <link>");
+     X → `xReply`, which says what they will find there. Never promise jobs, pay or results.
    - Photos are named `bg-1.jpg`, `bg-2.jpg`, … in the scenes. They do not exist yet. Never download anything.
      The dashboard finds a free photo, or has one made, from your search phrase: 2 to 4 plain words naming what the picture
      shows and matching what the voice says in that scene ("airport window suitcase", "Hoi An lanterns", "laptop typing").
      Concrete things and places, no abstract words, no people's names, no text to read, a different subject for every photo.
    - Website scene (optional, at most 1 per Short, never scene 1): to show the real source page, use
-     `"bg": {"page": "page-1.jpg", "url": "<a dreamsalesjobs.com page that is in "sources">", "section": "<exact heading text on that page>"}`.
+     `"bg": {"page": "page-1.jpg", "url": "<a page on a fact-source site that is also in "sources">", "section": "<exact heading text on that page>"}`.
      The page scrolls slowly behind the scene. Pick a section whose nearby text has no pay, bonus, commission, advance or
      money amounts (the capture stops above such text and is refused if too little is left). Best for scenes that say
      "here's what the page says". The picture is captured later, when the person clicks; never fetch it yourself.
@@ -46,7 +45,7 @@ The look is fixed (colours, fonts, source line); the story is not. Two Shorts in
 - **Opening**: set `"opening"` to `question`, `number`, `situation` (an everyday moment: "It's 8 a.m. in Hoi An. Coffee first.")
   or `myth` (a common wrong idea, without claiming how many people believe it). Vary it.
 - **Ending**: set `"ending"` to `question`, `tip` (one practical thing to do, from the source) or `guide` (read the full guide on
-  dreamsalesjobs.com). Vary it.
+  the source site). Vary it.
 - `myth-or-fact`: only wrong ideas that the source itself corrects. State the claim neutrally, never mock the viewer, never say who or
   how many people believe it. `a-or-b`: the same number of points for both sides, both fair; the viewer chooses.
 - Write the way a helpful person talks: one idea per scene, concrete things (the café, the street, the document that the source
@@ -68,14 +67,11 @@ The first line decides if people keep watching or reading.
   "You're using X wrong", "Everyone is sleeping on X", "I built X in Y time", "No X. No Y. No Z.".
 - Simple words, short sentences (≤ 12 words). X posts: each sentence on its own line, with an empty line between lines.
 
+## Fact sources
+{{SOURCES}}
+
 ## Content rules (always)
-- Facts only from the source, with dates. Every on-screen fact has a source line.
-- Never talk about pay at all: no OTE (USD 36k / 42k), commission, bonuses, the USD 1,000 advance, salary, earnings, income,
-  incentives, "uncapped" or "on-target", with or without figures. These words anywhere in the brief or post stop the automatic
-  run (the check command reports them). No income promises. Also avoid "advance" in other senses (say "beforehand").
-- Never invent stats, quotes, testimonials or stories.
-- Keep the source's own strength: "check X separately" is not "X costs extra", "listed" is not "guaranteed".
-- Prices: "about / advertised / listed", and say they vary.
+{{RULES}}
 
 ## Never
 - Render, download, post, install or delete anything. The dashboard does those after the person clicks.

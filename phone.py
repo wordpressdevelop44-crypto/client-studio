@@ -1,6 +1,6 @@
-"""Phone access over the home Wi-Fi (user decision 2026-12-11). Off by default.
+"""Mobile access over the home Wi-Fi (user decision 2026-12-11). Off by default.
 
-When switched on (Settings > Phone access, only from this computer) a second listener opens on this computer's
+When switched on (Settings > Mobile access, only from this computer) a second listener opens on this computer's
 home-network address (for example http://192.168.1.7:3838). Every request through it must:
   - come from a private (home-network) address,
   - name that address in its Host header (blocks DNS-rebinding tricks),
@@ -137,7 +137,7 @@ class Phone:
             code = "".join(ch for ch in str(code) if ch.isdigit())
             if not (d["enabled"] and hmac.compare_digest(code.encode(), d["code"].encode())):
                 _fails.setdefault(ip, []).append(now)
-                return None, "That code is not right. The code is shown on the computer: Settings > Phone access."
+                return None, "That code is not right. The code is shown on the computer: Settings > Mobile access."
             tok = secrets.token_urlsafe(32)
             ss = d["sessions"]
             ss[_hash(tok)] = {"until": now + SESSION_DAYS * 86400, "since": int(now), "device": agent[:80]}
@@ -196,7 +196,7 @@ def lan_ip():
 def login_page(error=""):
     err = f'<p class="err">{error}</p>' if error else ""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Client Studio · Phone access</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Client Studio · Mobile access</title>
 <style>
  body{{margin:0;min-height:100vh;display:grid;place-items:center;font:16px/1.5 system-ui,sans-serif;background:#F2F4F7;color:#16242F}}
  @media (prefers-color-scheme:dark){{body{{background:#0F1318;color:#E6EBF0}} .box{{background:#161B22!important;border-color:#2A323C!important}} input{{background:#0F1318;color:#E6EBF0;border-color:#2A323C!important}}}}
@@ -207,6 +207,6 @@ def login_page(error=""):
  button{{width:100%;margin-top:12px;font:600 16px system-ui,sans-serif;padding:13px;border:0;border-radius:10px;background:#C94F26;color:#fff}}
 </style></head><body><form class="box" method="post" action="/phone/login">
 <div class="mark">CS</div><h1>Client Studio</h1>
-<p>Type the 8-digit access code shown on the computer (Settings &gt; Phone access).</p>{err}
+<p>Type the 8-digit access code shown on the computer (Settings &gt; Mobile access).</p>{err}
 <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" required autofocus aria-label="Access code">
 <button type="submit">Open the dashboard</button></form></body></html>"""

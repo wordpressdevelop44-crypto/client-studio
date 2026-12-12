@@ -169,8 +169,10 @@ def diagnostics_zip(studio, engine, work, logs, checks, agents_info, settings, j
     lines += [f"[{c['level'].upper():4}] {c['label']}: {c['value']}" for c in checks]
     lines += ["", "== AI agents"]
     lines += [f"- {a['name']}: {'installed ' + (a.get('version') or '') if a['installed'] else 'not installed'}" for a in agents_info]
-    on = [k for k, v in settings.get("platforms", {}).items() if v.get("on")]
-    lines += ["", "== Settings (no account handles)", f"Platforms on: {', '.join(on)}",
+    access = settings.get("agentAccess", {})
+    removed = settings.get("rules", {}).get("removed", [])
+    lines += ["", "== Settings (no keys, no accounts)", f"AI agents used with an API key: {', '.join(access) or 'none'}",
+              f"Built-in rules removed: {', '.join(removed) or 'none'}",
               f"Fact sources: {len(settings.get('sources', []))} · extra blocked words: {len(settings.get('blockedWords', []))}"]
     if job:
         lines += ["", f"== Current/last job: {job.get('label')} ({job.get('slug')}) running={job.get('running')} ok={job.get('ok')}"]
