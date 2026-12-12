@@ -58,6 +58,20 @@ def write(rel, obj):
     emit("tool", rel)
 
 
+if "Choose the background pictures" in prompt:      # pictures.py: "makes" one picture per scene in the job folder
+    from PIL import Image
+    made = [{"name": "bg-99.jpg", "choice": 0, "path": str(job / "x.jpg")}]          # not asked for: must be ignored
+    for name in re.findall(r"^- (bg-\d+\.jpg): wanted", prompt, re.M):
+        if "[nopics]" in prompt:          # claims a file that is not its own
+            made.append({"name": name, "choice": 0, "path": str(Path(__file__).resolve())})
+            continue
+        Image.new("RGB", (756, 1344), (200, 90, 40)).save(job / f"made-{name}")
+        made.append({"name": name, "choice": 0, "path": str(job / f"made-{name}")})
+    print(json.dumps({"event": "step_update", "step_update": {"step_type": "subagent", "state": "ACTIVE",
+                      "subagent_info": {"subagents": [{"type_name": "image-generator"}]}}}))
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "structured_output": {"pictures": made}}}))
+    sys.exit(0)
+
 if agent == "codex":
     print(json.dumps({"type": "item.started", "item": {"type": "command_execution", "command": "python make_video.py --check"}}))
 emit("text", "Reading the sources.")
@@ -84,7 +98,8 @@ if "[silent]" not in prompt:
                                        "Every fact here comes from the recruitment facts page on the official website today.")
             write(rel, b)
         elif rel.endswith(".photos.json"):
-            write(rel, {"bg-1.jpg": "hoi an lantern night", "bg-2.jpg": "beach", "../evil.jpg": "x"})
+            write(rel, {f"bg-{i}.jpg": "hoi an lantern night" + (" [nopics]" if "[nopics]" in prompt else "") for i in range(1, 7)}
+                  | {"../evil.jpg": "x"})
         elif rel.startswith("data/posts/"):
             if (job / "reference" / "short-brief.json").exists():   # "posts from this Short": the approved brief is given
                 emit("tool", "reference/short-brief.json")

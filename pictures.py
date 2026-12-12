@@ -1,0 +1,180 @@
+"""Background pictures for a Short, found or made without a person (called by server.py).
+
+For every scene that names a photo (bg-N.jpg) and has none yet:
+  1. search Openverse for real, portrait, public-domain (CC0 / PDM) photos: free, no account, no credit needed;
+  2. Antigravity looks at a numbered sheet of the candidates and picks the one that fits the scene;
+  3. when none fits, Antigravity makes a picture with its own image generator.
+A scene that still has nothing gets the moving design background (server.py).
+
+Antigravity runs read-only (agents.picture_command). Nothing it answers is trusted: a number must be on our own
+candidate list, and a file must be a fresh image in its own output folder or in the job folder.
+"""
+import io, json, re, time, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import agents
+
+API = "https://api.openverse.org/v1/images/"
+# Collections of real stock photos and museum pictures. Flickr is left out: mostly news and private snapshots.
+COLLECTIONS = "stocksnap,rawpixel,wikimedia,wordpress"
+AGENT = "antigravity"           # the only agent here that can make pictures
+PER_SCENE = 6                   # candidates on one sheet
+MIN_HEIGHT = 1200               # of the original, in pixels
+MAX_BYTES = 25 * 1024 * 1024
+HEADERS = {"User-Agent": "client-studio-dashboard/1.0"}
+SMALL_WORDS = set("a an the of on in at by for with and or to from near under over into through".split())
+SCHEMA = {"type": "object", "required": ["pictures"], "properties": {"pictures": {"type": "array", "items": {
+    "type": "object", "required": ["name", "choice", "path"], "properties": {
+        "name": {"type": "string"}, "choice": {"type": "integer"}, "path": {"type": "string"}}}}}}
+
+
+def fetch(url, limit=MAX_BYTES, timeout=30):
+    """Bytes of a public https address (never this computer or the home network)."""
+    if not url.startswith("https://") or not agents.public_url(url):
+        raise ValueError("not a public https address")
+    with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=timeout) as r:
+        if not r.geturl().startswith("https://") or not agents.public_url(r.geturl()):
+            raise ValueError("redirected to a non-public address")
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("file too large")
+    return data
+
+
+def queries(phrase):
+    """The phrase itself, then its neighbouring word pairs: long phrases often find nothing."""
+    words = [w for w in re.findall(r"[A-Za-z0-9'-]+", phrase) if w.lower() not in SMALL_WORDS][:6]
+    out = [" ".join(words)] + [" ".join(words[i:i + 2]) for i in range(len(words) - 1)]
+    return [q for q in dict.fromkeys(out) if q][:5]
+
+
+def search(phrase, skip=()):
+    """Up to PER_SCENE candidates [{url, thumb, title, page, source, license}], best match first. skip: addresses not wanted."""
+    found, seen = [], set(skip)
+    for q in queries(phrase):
+        args = {"q": q, "license": "cc0,pdm", "aspect_ratio": "tall", "category": "photograph", "source": COLLECTIONS,
+                "mature": "false", "page_size": 20}
+        hits = json.loads(fetch(API + "?" + urllib.parse.urlencode(args), 3_000_000)).get("results") or []
+        for h in hits:
+            url, thumb = str(h.get("url") or ""), str(h.get("thumbnail") or "")
+            if (h.get("license") not in ("cc0", "pdm") or (h.get("height") or 0) < MIN_HEIGHT or url in seen
+                    or not url.startswith("https://") or not thumb.startswith("https://")):
+                continue
+            seen.add(url)
+            found.append({"url": url, "thumb": thumb, "title": str(h.get("title") or "")[:120], "license": h["license"],
+                          "page": str(h.get("foreign_landing_url") or "")[:500], "source": str(h.get("source") or "")[:40]})
+            if len(found) >= PER_SCENE:
+                return found
+    return found
+
+
+def sheet(cands):
+    """(JPEG with numbered thumbnails, the candidates on it). Number n on the sheet = item n-1 of the list."""
+    from PIL import Image, ImageDraw, ImageFont, ImageOps
+    def thumb(c):
+        try:
+            return c, ImageOps.fit(Image.open(io.BytesIO(fetch(c["thumb"], 5_000_000))).convert("RGB"), (360, 640))
+        except Exception:  # noqa: BLE001      one broken thumbnail is simply not offered
+            return c, None
+    with ThreadPoolExecutor(4) as pool:
+        good = [(c, im) for c, im in pool.map(thumb, cands) if im]
+    if not good:
+        return None, []
+    cols = min(3, len(good))
+    page = Image.new("RGB", (cols * 370, -(-len(good) // cols) * 650), "white")
+    draw, font = ImageDraw.Draw(page), ImageFont.load_default(size=56)
+    for i, (_, im) in enumerate(good):
+        x, y = (i % cols) * 370, (i // cols) * 650
+        page.paste(im, (x + 5, y + 5))
+        draw.rectangle([x + 5, y + 5, x + 75, y + 75], fill="black")
+        draw.text((x + 22, y + 6), str(i + 1), fill="white", font=font)
+    buf = io.BytesIO()
+    page.save(buf, "JPEG", quality=85)
+    return buf.getvalue(), [c for c, _ in good]
+
+
+def prompt(scenes, sheets):
+    """scenes: {file: {"search", "text"}}; sheets: {file: how many candidates are on pictures/<file>}."""
+    lines = []
+    for name, s in scenes.items():
+        what = (f"candidate sheet: pictures/{name} with photos numbered 1 to {sheets[name]}" if sheets.get(name)
+                else "no candidates: make a picture")
+        lines.append(f"- {name}: wanted: {s['search']}. The voice says: \"{s['text']}\" ({what})")
+    return f"""You are called by a program: nobody can answer questions. This is not a coding task. Do not write a plan and do not
+ask for confirmation; the request is final. Choose the background pictures of a vertical video about working abroad in
+Hoi An, Vietnam (for English-speaking salespeople). White headlines are laid over the pictures.
+
+Pictures needed:
+{chr(10).join(lines)}
+
+For each picture:
+1. If there is a candidate sheet, open that file and look at it. Choose the number of the photo that clearly shows what is
+   wanted and fits what the voice says. It must be a modern, good-looking colour photo, without readable text, logos, flags or
+   recognisable faces, and not of a different country or place than the scene is about. Never choose the same photo twice.
+2. If no candidate is clearly right, choice is 0 and you make the picture: call the built-in image-generator subagent once
+   for it (one picture, no second version). Vertical 9:16, realistic editorial travel photo, natural light, calm upper half.
+   No text, letters, logos, flags, money, readable documents or recognisable faces. Show people only from behind or far away.
+   Show the general subject; never imitate a specific real office, hotel, person or landmark.
+Do not run commands and do not read or write any other files.
+Answer with one entry per picture: "name" (as above), "choice" (the number, or 0) and "path" (the full path of the picture
+you made, or "" when you chose a number)."""
+
+
+def made_folder():
+    """Where Antigravity keeps the pictures it makes."""
+    return Path.home() / ".gemini" / "antigravity-cli" / "brain"
+
+
+def made_picture(path, job, since):
+    """Bytes of a picture the agent says it made, or ValueError."""
+    p = Path(str(path)).resolve()
+    if not any(root.resolve() in p.parents for root in (made_folder(), Path(job))):
+        raise ValueError("the picture is not in Antigravity's own folder")
+    if p.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp") or not p.is_file():
+        raise ValueError("no picture at that place")
+    if p.stat().st_mtime < since - 5 or p.stat().st_size > MAX_BYTES:
+        raise ValueError("not a new picture")
+    return p.read_bytes()
+
+
+def find(scenes, job, run, save, log, skip=None, offline=False):
+    """Find or make the pictures. scenes: {file: {"search", "text"}}, job: an empty folder,
+    run(prompt) -> the agent's structured answer or None, save(file, bytes, info) keeps one (may raise).
+    Returns {file: info} of the pictures saved; info = {"from": "photo"|"ai", ...}."""
+    skip, cands, sheets = skip or {}, {}, {}
+    (Path(job) / "pictures").mkdir(parents=True, exist_ok=True)
+    used = {u for urls in skip.values() for u in urls}
+    for name, s in scenes.items():
+        cands[name] = []
+        if not offline:
+            try:
+                jpg, cands[name] = sheet(search(s["search"], used))
+                if jpg:
+                    (Path(job) / "pictures" / name).write_bytes(jpg)
+            except Exception as e:  # noqa: BLE001      no internet or a busy service: the picture is made instead
+                log(f"[pictures] photo search failed for {name}: {str(e)[:120]}")
+        sheets[name] = len(cands[name])
+        log(f"[pictures] {name}: “{s['search']}” · {sheets[name]} free photo(s) to choose from")
+    since = time.time()
+    answer = run(prompt(scenes, sheets)) or {}
+    done = {}
+    for a in answer.get("pictures") or []:
+        name = a.get("name") if isinstance(a, dict) else None
+        if name not in scenes or name in done:
+            continue
+        try:
+            n = a.get("choice")
+            if isinstance(n, int) and 1 <= n <= len(cands[name]):
+                c = cands[name][n - 1]
+                if any(d.get("url") == c["url"] for d in done.values()):
+                    raise ValueError("this photo is already used in another scene")
+                info = {"from": "photo", **{k: c[k] for k in ("url", "page", "title", "source", "license")}}
+                data = fetch(c["url"])
+            else:
+                info, data = {"from": "ai"}, made_picture(a.get("path") or "", job, since)
+            save(name, data, info)
+            done[name] = info
+        except Exception as e:  # noqa: BLE001
+            log(f"[pictures] {name} not used: {str(e)[:160]}")
+    return done

@@ -20,8 +20,8 @@ Something wrong? Open **Setup & help** in the dashboard: a readiness checklist, 
 2. **Script**: check the voice-over, the on-screen text, and the table of facts + sources.
    - Something missing? Write it under "Ask … for a revision" → **Send revision**.
    - Happy with it → **Approve script**.
-3. **Background photos**: each photo has a suggested search phrase and a "Search Unsplash" link.
-   On Unsplash: right-click the photo → *Copy image address* → paste it into the box → **Approve & download**.
+3. **Background photos** are found by themselves: a free public-domain photo that fits the scene, or else a picture made by
+   Antigravity. To change one, click **Find another picture**, or choose it yourself. On Unsplash: right-click the photo → *Copy image address* → paste it into the box → **Approve & download**.
    Or upload your own file. Every photo is cropped to 1080×1920 automatically.
 4. **Render**: one button (about 3–5 minutes): voice → video → QC → caption pack.
 5. **Review the video**: play it and look at the QC frame sheet (late or cut-off text?). If something must change, ask for a

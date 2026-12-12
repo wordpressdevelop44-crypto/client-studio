@@ -98,13 +98,24 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 - The agent **never** renders, downloads, posts, installs or deletes. Those are done by the server (automatic run) or from button clicks.
 - **Automatic run (always on, user decision 2026-12-11: no human step until the video is made)**: after a script is written
   (draft, revision, or a compare draft picked) `auto_short()` → `make_video.py --check` (any PROBLEM other than photos/captures
-  stops the run: `state.auto.error`) → script approved → `auto_pictures()` (captures website scenes; scenes still without a
-  picture get `{"color": "navy"}` = the moving design background `DesignBg` in OrangeShort.tsx, nothing downloaded) →
+  stops the run: `state.auto.error`) → script approved → `auto_pictures()` (captures website scenes; finds or makes the
+  photos, see "Background pictures"; scenes still without a picture get `{"color": "navy"}` = the moving design background
+  `DesignBg` in OrangeShort.tsx) →
   `render(auto=True)` → if render + all QC checks pass, `videoApproved` (stage *ready*); a QC failure stays in *review* for a person.
   Post drafts with 0 rule problems are approved automatically (`auto_approve_post`). Posting itself stays manual. The approve
   buttons remain as the fallback when a run stops. `state.auto = {step: checking|pictures|render|done|stopped, error}` shows on the
   Short page (`autoBox` in app.js). Tests use `tests/fake_render.py` (`CLIENT_STUDIO_FAKE_RENDER`). State writes from threads
   go through `STATE_LOCK`; `read_json`/`write_json` retry on Windows sharing errors.
+
+- **Background pictures** (`pictures.py`, user decision 2026-12-12: found or made inside the automatic run, no person): per
+  scene a search on Openverse (CC0/PDM, portrait, only stocksnap/rawpixel/wikimedia/wordpress; no key, 1000 requests a day) →
+  numbered sheet of up to 6 → one Antigravity run picks a number per scene, or makes the picture with its built-in
+  `image-generator` subagent → saved through `save_photo()`. Also read-only (`--mode plan`, `agents.picture_command`): the
+  prompt must say "not a coding task, no plan", otherwise plan mode only writes a plan. Made pictures land in
+  `~/.gemini/antigravity-cli/brain/<conversation>/`; `made_picture()` accepts only new images from there or the job folder.
+  About 1–2 minutes for 4 scenes, uses the Antigravity quota. Origin in `state.pictures` (photo + page link / ai / person), shown on
+  the Short page. `state.designScenes` remembers which photo a fallback scene wanted; "Find pictures" tries again.
+  Needs Antigravity installed, also when another agent writes the script.
 
 ### Stages (per slug, `stage_of`)
 `script` (script awaiting approval) → `photos` (photos missing) → `render` (ready to render) → `review` (video made, not approved yet) → `ready` (ready to post).
@@ -118,6 +129,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 | `POST /api/draft` `{topic, url, slug?, notes}` | Claude writes `briefs/<slug>.json` (draft) + `data/<slug>.photos.json` |
 | `POST /api/revise/<slug>` `{feedback}` | Claude revises; resets script approval |
 | `POST /api/approve-script/<slug>` | runs `--check`, sets `scriptApproved` |
+| `POST /api/pictures/<slug>[?file=bg-N.jpg]` | job: find or make the missing pictures, or another one for that file |
 | `POST /api/photo/<slug>?file=bg-N.jpg` `{source}` | downloads from images.unsplash.com only (user clicked approve) |
 | `POST /api/photo/<slug>?file=bg-N.jpg&mode=upload` | raw image body; all photos fitted to 1080×1920 JPEG |
 | `POST /api/page/<slug>?file=page-N.jpg` | the person clicked "Capture page": `engine/scripts/capture_page.mjs` (Remotion's headless Chrome over DevTools, Node built-in WebSocket) saves a 1080 px wide picture of the brief's `bg.section` on `bg.url` (dreamsalesjobs.com only). It stops above the first pay/bonus/commission/advance/money text (`capture_stop()`), is refused when < 820 CSS px are left, and the server re-checks the captured text with `EARN_BLOCK_RE`/`MONEY_RE`/`EARN_WARN_RE` before keeping it |
@@ -177,7 +189,7 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 228 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 246 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_publish.py     # 112 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
 python tests\demo_publish.py     # try the Publish window by hand: http://127.0.0.1:3940/#/ready, nothing is posted
                                  #   (add --login to try Settings > Publishing; stop the demo before test_server.py: both use port 3940)
@@ -206,7 +218,7 @@ UI routes: `#/overview`, `#/plan`, `#/shorts`, `#/shorts/<slug>`, `#/posts`, `#/
 
 ## Open items
 1. **Posting**: Instagram + Facebook through Meta's official API (chosen by the user 2026-12-12, `docs/publish-meta.md`). Built and tested with a pretend Meta: `publish.py`, `meta.py`, `secretbox.py`, Publish window, Connect in Settings. Agus's test accounts + app exist (Development mode). Login and a test video worked with the real Meta on 2026-12-12 (`tests/trial_meta.py`: own folder `~/ClientStudio-trial`, port 3942, real connection). Open: Jeff's accounts + app (Live mode needs another login), first real post, then the "never posts" texts. The button is hidden until an account is connected. Every post needs a person's confirmation. Other platforms stay manual. Options researched earlier: Upload-Post (free 10 uploads/mo, no TikTok on free; paid ~USD 16–24/mo), Blotato (~USD 29/mo), official APIs (YouTube/TikTok unaudited apps post private only; Meta Graph works for own accounts; X pay-per-use; LinkedIn page posting needs approval). User must choose; every post needs confirmation; set the AI label correctly.
-2. Photo search is manual (Unsplash blocks scripted page fetches): user copies the image address; the server downloads only from images.unsplash.com.
+2. Pictures are found or made automatically (`pictures.py`). Choosing one by hand still works: Unsplash address (the server downloads only from images.unsplash.com) or upload. A free Pexels key would give more real photos (needs an account; not built).
 3. Ideas not started: more styles beyond Editorial Orange.
 
 ## Reference course (Skool)

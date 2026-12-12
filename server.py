@@ -9,13 +9,14 @@ Client content (plan, posts, briefs, photos, audio, videos) lives in the work fo
 It uses an AI agent CLI (Antigravity by default, or Claude Code / Codex; see agents.py) for writing.
 Publishing (publish.py, meta.py) happens only after a person confirmed that exact video, caption and account.
 """
-import io, json, os, re, shutil, signal, subprocess, sys, threading, time, urllib.parse, urllib.request
+import io, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
 import agents
 import maintenance
 import phone
+import pictures
 import publish
 
 HOST = "127.0.0.1"                                   # never anything else: local only
@@ -171,7 +172,8 @@ def detail(slug):
         f = IMAGES / slug / name
         photos.append({"file": name, "exists": f.exists(),
                        "kb": round(f.stat().st_size / 1024) if f.exists() else None,
-                       "search": (st.get("photoSearch") or {}).get(name, "")})
+                       "search": (st.get("photoSearch") or {}).get(name, ""),
+                       "origin": (st.get("pictures") or {}).get(name)})
     text = lambda p: p.read_text(encoding="utf-8") if p.exists() else ""
     pages = [x | {"exists": (IMAGES / slug / x["file"]).exists(),
                   "kb": round((IMAGES / slug / x["file"]).stat().st_size / 1024) if (IMAGES / slug / x["file"]).exists() else None}
@@ -574,7 +576,7 @@ Do ONLY steps 1 and 2 of RULES.md for a new Short, then stop:
    with "status": "draft" and "slug": "{slug}".
    Photos: name them bg-1.jpg, bg-2.jpg, ... in the scenes (they do not exist yet; do NOT download anything).
 3. {check_step(f"{MAKE_VIDEO} {slug} --check")}
-4. Write data/{slug}.photos.json as {{"bg-1.jpg": "<short Unsplash search phrase for a vertical photo>", ...}}.
+4. Write data/{slug}.photos.json as {{"bg-1.jpg": "<2 to 4 plain words: what the photo shows, e.g. airport window suitcase>", ...}}.
 {files_note([f"briefs/{slug}.json", f"data/{slug}.photos.json"])}
 End with a 2-line summary in English."""
 
@@ -630,6 +632,8 @@ def after_agent(slug, name=None):
             st = get_state(slug)
             if isinstance(search, dict):
                 st["photoSearch"] = {k: str(v) for k, v in search.items()}
+            if ok:
+                st.pop("designScenes", None)          # belonged to the previous script
             st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
                                                  "text": f"{who} finished the script" if ok else f"{who} failed or was stopped"})
             save_state(slug, st)
@@ -674,13 +678,21 @@ def download_photo(slug, name, source):
     return save_photo(slug, name, data, f"Unsplash {pid}")
 
 
-def save_photo(slug, name, data, origin):
+def save_photo(slug, name, data, origin, info=None):
+    """info: where it came from, shown on the Short page ({"from": "photo"|"ai", ...}); a person's own choice has none."""
     if not re.fullmatch(r"bg-\d+\.jpg", name):
         raise ValueError("Invalid photo name.")
     folder = IMAGES / slug
     folder.mkdir(parents=True, exist_ok=True)
     jpg = fit_jpeg(data)
     (folder / name).write_bytes(jpg)
+    with STATE_LOCK:
+        st = get_state(slug)
+        st.setdefault("pictures", {})[name] = info or {"from": "person"}
+        if info and info.get("url"):           # "Find another" must not bring the same photo back
+            tried = st.setdefault("pictureTried", {}).setdefault(name, [])
+            tried[:] = ([u for u in tried if u != info["url"]] + [info["url"]])[-30:]
+        save_state(slug, st)
     log_event(slug, f"Photo {name} saved ({origin}, {round(len(jpg) / 1024)} KB)")
     return round(len(jpg) / 1024)
 
@@ -782,7 +794,7 @@ def render(slug, auto=False):
 
 # ------------------------------------------------------------ automatic run ----
 # Everything after the AI writes a script runs by itself: rule check -> script approved -> pictures (scenes without a
-# photo get the moving design background, website scenes are captured) -> voice, render, QC -> video approved.
+# photo get a free photo or an AI picture, website scenes are captured) -> voice, render, QC -> video approved.
 # Any failed check stops the run and leaves the Short for a person (st["auto"]["error"] says why). Posting stays manual.
 def wait_free(limit=3600):
     t0 = time.time()
@@ -810,25 +822,105 @@ def brief_problems(slug):
             and "capture not found" not in l]
 
 
+def wanted_pictures(slug, names):
+    """{file: {"search", "text"}} for pictures.py: the agent's search phrase and what the voice says in that scene."""
+    brief, search = read_json(BRIEFS / f"{slug}.json", {}) or {}, get_state(slug).get("photoSearch") or {}
+    out = {}
+    for sc in brief.get("scenes", []):
+        name = (sc.get("bg") or {}).get("photo")
+        if name in names and name not in out and re.fullmatch(r"bg-\d+\.jpg", str(name)):
+            text = re.sub(r"\s+", " ", str(sc.get("voiceover") or ""))[:300]
+            out[name] = {"search": re.sub(r"\s+", " ", str(search.get(name) or ""))[:200] or text[:100], "text": text}
+    return out
+
+
+def find_pictures(slug, names, again=False, on_done=None):
+    """Job: free photos from the internet, else pictures made by Antigravity, for these files. again = not the same photo."""
+    scenes = wanted_pictures(slug, names)
+    if not scenes:
+        return False, "No scene uses this picture."
+    tried = {n: list(v) for n, v in (get_state(slug).get("pictureTried") or {}).items()}
+
+    def work(log):
+        job = Path(tempfile.mkdtemp(prefix="cs-agent-")).resolve()
+        def run(text):
+            parser = agents.Parser(pictures.AGENT)
+            cmd = agents.picture_command(job, text, pictures.SCHEMA, get_settings()["agentModels"].get(pictures.AGENT, ""))
+            if cmd is None:
+                log("[pictures] Antigravity is not installed: no pictures can be chosen or made")
+                return None
+            if JOB.get("stopped"):
+                return None
+            run_process({"cmd": cmd, "cwd": str(job), "env": {**ENV, "CLIENT_STUDIO_HOME": str(job)}, "parser": parser}, log)
+            return None if JOB.get("stopped") else parser.structured
+        def save(name, data, info):
+            kb = save_photo(slug, name, data, "free photo, " + info["source"] if info["from"] == "photo" else "made by AI", info)
+            log(f"[saved] {name} ({'free photo: ' + info['title'] if info['from'] == 'photo' else 'made by AI'}, {kb} KB)")
+        try:
+            offline = agents.TESTING and os.environ.get("CLIENT_STUDIO_OFFLINE") == "1"
+            done = pictures.find(scenes, job, run, save, log, tried if again else None, offline)
+            return len(done) == len(scenes)
+        finally:
+            shutil.rmtree(job, ignore_errors=True)
+    return start_job(slug, "pictures", "Finding background pictures", None, None, work=work, on_done=on_done)
+
+
 def auto_pictures(slug):
-    """Capture website scenes; any scene still without its picture gets the moving design background."""
+    """Capture website scenes and find or make the photos; a scene still without its picture gets the moving design
+    background. False = the person pressed Stop."""
     brief = read_json(BRIEFS / f"{slug}.json")
+    missing = [n for n in photo_names(brief) if not (IMAGES / slug / n).exists()]
+    if missing:
+        stopped = []
+        ok, msg = find_pictures(slug, missing, on_done=lambda ok: stopped.append(bool(JOB.get("stopped"))))
+        if ok:
+            wait_free()
+            if any(stopped):
+                return False
+        else:
+            log_event(slug, f"Pictures were not searched: {msg}")
     for pg in page_scenes(brief):
         if not (IMAGES / slug / pg["file"]).exists():
             try:
                 capture_page(slug, pg["file"])
             except ValueError as e:
                 log_event(slug, f"Website capture {pg['file']} skipped ({e}); a design background is used instead")
-    changed = 0
-    for sc in brief.get("scenes", []):
-        bg = sc.get("bg") or {}
-        name = bg.get("photo") or bg.get("page")
-        if name and not (IMAGES / slug / str(name)).exists():
-            sc["bg"] = {"color": "navy"}
-            changed += 1
-    if changed:
+    design_fallback(slug)
+
+
+def design_fallback(slug):
+    """Scenes whose picture is still missing get the moving design background. state.designScenes remembers which
+    picture they wanted, so "Find pictures" can try again later."""
+    with STATE_LOCK:
+        brief, st = read_json(BRIEFS / f"{slug}.json"), get_state(slug)
+        changed, wanted = 0, st.get("designScenes") or {}
+        for i, sc in enumerate(brief.get("scenes", [])):
+            bg = sc.get("bg") or {}
+            name = bg.get("photo") or bg.get("page")
+            if name and not (IMAGES / slug / str(name)).exists():
+                if bg.get("photo"):
+                    wanted[str(i)] = bg
+                sc["bg"] = {"color": "navy"}
+                changed += 1
+        if not changed:
+            return
         write_json(BRIEFS / f"{slug}.json", brief)
-        log_event(slug, f"{changed} scene(s) without a photo use the moving design background")
+        st["designScenes"] = wanted
+        save_state(slug, st)
+    log_event(slug, f"{changed} scene(s) without a photo use the moving design background")
+
+
+def restore_wanted(slug):
+    """Undo design_fallback for the scenes that wanted a photo."""
+    with STATE_LOCK:
+        brief, st = read_json(BRIEFS / f"{slug}.json"), get_state(slug)
+        wanted = st.pop("designScenes", None) or {}
+        for i, sc in enumerate(brief.get("scenes", [])):
+            if str(i) in wanted and sc.get("bg") == {"color": "navy"}:
+                sc["bg"] = wanted[str(i)]
+        if wanted:
+            write_json(BRIEFS / f"{slug}.json", brief)
+            save_state(slug, st)
 
 
 def run_auto_short(slug):
@@ -844,7 +936,8 @@ def run_auto_short(slug):
             st["scriptApproved"] = True
             save_state(slug, st)
         auto_set(slug, "pictures", note="Script approved automatically (all rule checks passed)")
-        auto_pictures(slug)
+        if auto_pictures(slug) is False:
+            return auto_set(slug, "stopped", "stopped from the dashboard while looking for pictures")
         if not wait_free():
             return auto_set(slug, "stopped", "another job took too long")
         auto_set(slug, "render")
@@ -2168,6 +2261,22 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 return self.fail(f"Could not save the photo: {e}")
             return self.send_json({"ok": True, "kb": kb})
+
+        if action == "pictures":                # find or make them: one file, or every missing one
+            one = q.get("file", "")
+            if not st.get("scriptApproved"):
+                return self.fail("The script is not approved yet.")
+            if busy():
+                return self.fail("Another job is already running.", 409)
+            if one:
+                ok, msg = find_pictures(slug, [one], again=True)
+            else:
+                restore_wanted(slug)
+                names = [n for n in photo_names(read_json(brief_path)) if not (IMAGES / slug / n).exists()]
+                ok, msg = find_pictures(slug, names, on_done=lambda ok: design_fallback(slug))
+                if not ok:
+                    design_fallback(slug)
+            return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
 
         if action == "page":
             if busy() and JOB.get("slug") == slug:

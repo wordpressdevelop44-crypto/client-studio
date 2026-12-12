@@ -308,6 +308,18 @@ def command(agent_id, job, engine, commands=(), domains=(), prompt="", model="")
     raise KeyError(agent_id)
 
 
+def picture_command(job, prompt, schema, model=""):
+    """Antigravity choosing or making background pictures (pictures.py). Read-only like every other run: its image
+    generator still works in plan mode and keeps the pictures in Antigravity's own folder. None = not installed."""
+    cmd = base_cmd("antigravity")
+    if cmd is None:
+        return None
+    path = Path(job) / ".picture-schema.json"
+    path.write_text(json.dumps(schema), encoding="utf-8")
+    extra = ["--model", model] if model and MODEL_RE.fullmatch(model) else []
+    return cmd + ["-p", prompt, "--output-format", "stream-json", "--mode", "plan", "--json-schema", str(path), *extra]
+
+
 # --------------------------------------------------------- output parsing ----
 TOOL_LABEL = {"Read": "reads", "Edit": "edits", "Write": "writes", "Bash": "runs", "PowerShell": "runs",
               "WebFetch": "opens", "WebSearch": "searches", "Glob": "finds files", "Grep": "searches text",
@@ -401,6 +413,10 @@ class Parser:
                     return []
                 text, self.buf = self.buf.strip(), ""
                 return [text[:2000]] if text and not text.startswith("{") else []
+            if stype == "subagent" and state == "ACTIVE":
+                subs = (su.get("subagent_info") or {}).get("subagents") or [{}]
+                return ["› Antigravity makes a picture" if subs[0].get("type_name") == "image-generator"
+                        else f"› Antigravity starts a helper ({str(subs[0].get('type_name'))[:60]})"]
             if stype == "tool":
                 info = su.get("tool_info") or {}
                 name = su.get("tool_name") or info.get("name")

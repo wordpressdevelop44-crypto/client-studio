@@ -14,7 +14,8 @@ Brief format: `README.md` next to the template the request names (scene types, f
 2. **Draft the brief.** Copy the template to `<slug>.json` with `"status": "draft"`.
    - 5–6 scenes, about 60–85 words of voiceover: hook (scene 1) → secondary hook (start of scene 2) → 2–3 sourced facts →
      "check first" checklist → soft closing question. Follow "Hooks" below.
-   - Use the 4 scene types; vary backgrounds (photo, navy card, cream card, at most one website scene). Headline lines short (≤ ~12 characters at default size).
+   - Use the 4 scene types. Backgrounds: a photo in at least 4 scenes (always the hook and the closing question), a navy or cream
+     card only for the checklist or a big-number scene, at most one website scene. Headline lines short (≤ ~12 characters at default size).
    - Fill `facts`, `sources`, `sourceLine`, `posting`.
    - Posting: Instagram max 5 hashtags; 3 X posts ≤ 280 characters by X counting (links count 23, arrows/bullets count 2: use "-"),
      sentences ≤ 12 words, the link only in `xReply`.
@@ -23,6 +24,9 @@ Brief format: `README.md` next to the template the request names (scene types, f
      `youtubeTitle` stays a title (no CTA); `facebook` / `linkedin` → the real dreamsalesjobs.com link (e.g. "Details: dreamsalesjobs.com/recruitment-facts");
      X → the link stays only in `xReply`, which says what they will find there. Never promise jobs, pay or results.
    - Photos are named `bg-1.jpg`, `bg-2.jpg`, … in the scenes. They do not exist yet. Never download anything.
+     The dashboard finds a free photo, or has one made, from your search phrase: 2 to 4 plain words naming what the picture
+     shows and matching what the voice says in that scene ("airport window suitcase", "Hoi An lanterns", "laptop typing").
+     Concrete things and places, no abstract words, no people's names, no text to read, a different subject for every photo.
    - Website scene (optional, at most 1 per Short, never scene 1): to show the real source page, use
      `"bg": {"page": "page-1.jpg", "url": "<a dreamsalesjobs.com page that is in "sources">", "section": "<exact heading text on that page>"}`.
      The page scrolls slowly behind the scene. Pick a section whose nearby text has no pay, bonus, commission, advance or
@@ -30,7 +34,7 @@ Brief format: `README.md` next to the template the request names (scene types, f
      "here's what the page says". The picture is captured later, when the person clicks; never fetch it yourself.
    - Run the check command from the request and fix every PROBLEM except missing photos and missing website captures.
 3. After you finish, the dashboard checks the script and makes the video by itself, with no person in between: scenes
-   without a photo get a moving design background, so every scene must read well on a navy or cream card. Your check
+   for which no picture can be found or made get a moving design background, so every scene must read well on a navy or cream card. Your check
    command must therefore pass with no PROBLEM (other than missing photos/captures), or the video is not made. Rendering is not your job.
 
 ## Hooks (Shorts and posts)

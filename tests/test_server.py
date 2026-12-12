@@ -268,7 +268,7 @@ def agent_tests():
             b = json.loads((WORK / "briefs" / f"{slug}.json").read_text(encoding="utf-8"))
             check(f"{name}: brief forced back to draft", b["status"] == "draft" and b["slug"] == slug, b.get("status"))
             st = call(f"/api/video/{slug}")[1]
-            check(f"{name}: photo search kept, bad names dropped", st.get("state", {}).get("photoSearch") == {"bg-1.jpg": "hoi an lantern night", "bg-2.jpg": "beach"},
+            check(f"{name}: photo search kept, bad names dropped", st.get("state", {}).get("photoSearch") == {f"bg-{i}.jpg": "hoi an lantern night" for i in range(1, 7)},
                   st.get("state", {}).get("photoSearch"))
             for f in (WORK / "briefs" / f"{slug}.json", DATA / f"{slug}.json", DATA / f"{slug}.photos.json"):
                 f.unlink(missing_ok=True)
@@ -494,18 +494,98 @@ def auto_tests():
     st = (dt or {}).get("state") or {}
     hist = [h["text"] for h in st.get("history", [])]
     check("auto: script approved without a click", st.get("scriptApproved") and any("Script approved automatically" in h for h in hist), err or hist)
-    check("auto: photo scenes got the design background", dt and dt.get("brief") and all("photo" not in s["bg"] for s in dt["brief"]["scenes"]),
-          dt and dt.get("brief") and [s["bg"] for s in dt["brief"]["scenes"]])
+    pics = (dt or {}).get("photos") or []
+    check("auto: photo scenes got their pictures without a click", pics and all(p["exists"] and p["origin"] == {"from": "ai"} for p in pics), pics)
+    check("auto: only the pictures asked for are kept", "bg-99.jpg" not in (st.get("pictures") or {})
+          and not (WORK / "public" / "images" / "zz-auto-ok" / "bg-99.jpg").exists())
     check("auto: video made and approved -> ready to post", dt and dt.get("stage") == "ready" and st.get("videoApproved")
           and (st.get("auto") or {}).get("step") == "done", err or (dt or {}).get("stage"))
+    s, d, _ = call("/api/pictures/zz-auto-ok?file=bg-99.jpg", {}, origin=B)
+    check("pictures: a file no scene uses is refused", s == 409 and not d.get("ok"), d)
+    s, d, _ = call("/api/pictures/zz-auto-ok?file=bg-1.jpg", {}, origin="https://evil.example")
+    check("pictures: foreign origin refused", s == 403, s)
+    old = (WORK / "public" / "images" / "zz-auto-ok" / "bg-1.jpg").stat().st_mtime_ns
+    s, d, _ = call("/api/pictures/zz-auto-ok?file=bg-1.jpg", {}, origin=B)
+    wait_job(60)
+    check("pictures: Find another replaces that picture", s == 200
+          and (WORK / "public" / "images" / "zz-auto-ok" / "bg-1.jpg").stat().st_mtime_ns != old, d)
+    dt, err = run("zz-auto-nopics", "[full] [nopics]")
+    st = (dt or {}).get("state") or {}
+    check("auto: no picture -> design background, video still made", dt and dt.get("stage") == "ready"
+          and all("photo" not in s["bg"] for s in dt["brief"]["scenes"]) and st.get("designScenes"), err or (dt or {}).get("stage"))
+    sp = DATA / "zz-auto-nopics.json"
+    x = json.loads(sp.read_text(encoding="utf-8"))
+    x["photoSearch"] = {k: "beach" for k in x["photoSearch"]}
+    sp.write_text(json.dumps(x), encoding="utf-8")
+    call("/api/pictures/zz-auto-nopics", {}, origin=B)
+    wait_job(60)
+    dt = call("/api/video/zz-auto-nopics")[1]
+    check("pictures: Find pictures fills those scenes later", dt["photos"] and all(p["exists"] for p in dt["photos"])
+          and not dt["state"].get("designScenes"), dt["photos"])
     dt, err = run("zz-auto-qcfail", "[full] QCFAIL")
     st = (dt or {}).get("state") or {}
     check("auto: failed QC is NOT approved, waits for a person", dt and dt.get("stage") == "review" and not st.get("videoApproved"),
           err or (dt or {}).get("stage"))
     wait_job(60)
-    for sl in ("zz-auto-short", "zz-auto-ok", "zz-auto-qcfail"):
+    for sl in ("zz-auto-short", "zz-auto-ok", "zz-auto-nopics", "zz-auto-qcfail"):
+        shutil.rmtree(WORK / "public" / "images" / sl, ignore_errors=True)
         for f in (WORK / "briefs" / f"{sl}.json", DATA / f"{sl}.json", DATA / f"{sl}.photos.json", out / f"{sl}.mp4"):
             f.unlink(missing_ok=True)
+
+
+def picture_tests():
+    print("\n== H2. Background pictures: search, choice and safety (no internet)")
+    import io as _io
+    from PIL import Image
+    sys.path.insert(0, str(STUDIO))
+    import pictures as px
+    jpg = lambda c=(10, 90, 60): (lambda b: (Image.new("RGB", (800, 1400), c).save(b, "JPEG"), b.getvalue())[1])(_io.BytesIO())
+    hit = lambda n, **kw: {"url": f"https://cdn.example/{n}.jpg", "thumbnail": f"https://t.example/{n}", "title": f"P{n}", "height": 3000,
+                           "license": "cc0", "source": "stocksnap", "foreign_landing_url": f"https://p.example/{n}", **kw}
+    asked, real = [], px.fetch
+    def fake(url, *a, **k):
+        asked.append(url)
+        if url.startswith(px.API):
+            return json.dumps({"results": [hit(1), hit(2, license="by"), hit(3, height=600), hit(4), hit(1),
+                                           hit(5, url="http://plain.example/5.jpg")]}).encode()
+        return jpg()
+    check("pictures: long phrase also tried in pairs", px.queries("traveler with suitcase at the airport")
+          == ["traveler suitcase airport", "traveler suitcase", "suitcase airport"], px.queries("traveler with suitcase at the airport"))
+    for bad in ("http://example.com/a.jpg", "https://127.0.0.1/a.jpg", "file:///c:/x.jpg"):
+        try:
+            real(bad)
+            check(f"pictures: refuses {bad}", False)
+        except ValueError:
+            check(f"pictures: refuses {bad}", True)
+    px.fetch = fake
+    job = Path(tempfile.mkdtemp(prefix="cs-test-pics-"))
+    try:
+        check("pictures: only large public-domain https photos", [c["title"] for c in px.search("beach")] == ["P1", "P4"])
+        check("pictures: a photo used before is not offered again", [c["title"] for c in px.search("beach", {"https://cdn.example/1.jpg"})] == ["P4"])
+        scenes = {f"bg-{i}.jpg": {"search": "beach", "text": "Hello."} for i in (1, 2, 3, 4)}
+        own, old = job / "new.jpg", job / "old.jpg"
+        def run(text):
+            own.write_bytes(jpg())
+            old.write_bytes(jpg())
+            os.utime(old, (1, 1))
+            return {"pictures": [{"name": "bg-1.jpg", "choice": 2, "path": ""}, {"name": "bg-2.jpg", "choice": 2, "path": ""},
+                                 {"name": "bg-3.jpg", "choice": 0, "path": str(own)}, {"name": "bg-4.jpg", "choice": 9, "path": str(old)},
+                                 {"name": "../x.jpg", "choice": 1, "path": ""}, "junk"]}
+        saved, lines = {}, []
+        done = px.find(scenes, job, run, lambda n, data, info: saved.update({n: data}), lines.append)
+        check("pictures: chosen photo is saved with its origin", done.get("bg-1.jpg", {}).get("page") == "https://p.example/4", done)
+        check("pictures: same photo never in two scenes", "bg-2.jpg" not in done)
+        check("pictures: picture made by AI is saved", done.get("bg-3.jpg") == {"from": "ai"} and "bg-3.jpg" in saved)
+        check("pictures: wrong number + old file is refused", set(done) == {"bg-1.jpg", "bg-3.jpg"}, done)
+        try:
+            px.made_picture(str(STUDIO / "static" / "app.js"), job, 0)
+            check("pictures: files outside its folder are refused", False)
+        except ValueError:
+            check("pictures: files outside its folder are refused", True)
+        check("pictures: no answer -> nothing saved", px.find(scenes, job, lambda t: None, None, lines.append) == {})
+    finally:
+        px.fetch = real
+        shutil.rmtree(job, ignore_errors=True)
 
 
 def pay_word_tests():
@@ -660,6 +740,7 @@ if __name__ == "__main__":
         setup_tests()
         page_tests()
         auto_tests()
+        picture_tests()
         pay_word_tests()
         model_tests()
         phone_tests()

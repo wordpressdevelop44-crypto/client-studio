@@ -205,7 +205,7 @@ const Background: React.FC<{ bg: Bg; slug: string; punchIn: boolean; seed: strin
       <AbsoluteFill
         style={{
           background:
-            "linear-gradient(180deg, rgba(10,18,24,0.35) 0%, rgba(10,18,24,0.15) 30%, rgba(10,18,24,0.45) 60%, rgba(10,18,24,0.82) 76%, rgba(10,18,24,0.92) 100%)",
+            "linear-gradient(180deg, rgba(10,18,24,0.35) 0%, rgba(10,18,24,0.30) 18%, rgba(10,18,24,0.56) 30%, rgba(10,18,24,0.56) 60%, rgba(10,18,24,0.82) 76%, rgba(10,18,24,0.92) 100%)",
         }}
       />
     </AbsoluteFill>

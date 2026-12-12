@@ -192,8 +192,18 @@ function scriptCard(d) {
     </div></section>`;
 }
 
+/* Where a background came from: a free photo (with its page), made by AI, or chosen by a person. */
+function pictureOrigin(o) {
+  if (!o) return "";
+  if (o.from === "ai") return `<div class="hint">Made by AI</div>`;
+  if (o.from !== "photo") return "";
+  const label = `Free photo${o.source ? " · " + esc(o.source) : ""}`;
+  return `<div class="hint">${/^https:\/\//.test(o.page || "") ? `<a href="${esc(o.page)}" target="_blank" rel="noopener noreferrer">${label} ↗</a>` : label}</div>`;
+}
+
 function photoCard(d) {
   const locked = !d.state.scriptApproved;
+  const design = Object.keys(d.state.designScenes || {}).length + d.photos.filter((p) => !p.exists).length;
   const cards = d.photos.map((p) => {
     const k = "src-" + p.file, val = keep[k] || "";
     const q = encodeURIComponent(p.search || d.brief.title || "");
@@ -205,7 +215,9 @@ function photoCard(d) {
       ${p.search ? `<div class="hint">Suggested search: “${esc(p.search)}”</div>` : ""}
       <a class="hint" href="https://unsplash.com/s/photos/${q}?orientation=portrait&license=free" target="_blank" rel="noopener noreferrer">Search Unsplash (free) ↗</a>
       <input data-keep="${esc(k)}" placeholder="Paste image address (images.unsplash.com/…)" value="${esc(val)}">
-      <button class="btn small primary" data-act="download" data-file="${esc(p.file)}">${p.exists ? "Replace &" : "Approve &"} download</button>
+      ${pictureOrigin(p.origin)}
+      <button class="btn small" data-act="find-picture" data-file="${esc(p.file)}" ${d.job?.running ? "disabled" : ""}>${p.exists ? "Find another picture" : "Find a picture"}</button>
+      <button class="btn small" data-act="download" data-file="${esc(p.file)}">${p.exists ? "Replace &" : "Approve &"} download</button>
       <label class="upload">or upload your own file<input type="file" accept="image/jpeg,image/png,image/webp" data-upload="${esc(p.file)}"></label>
     </div>`;
   }).join("");
@@ -220,7 +232,8 @@ function photoCard(d) {
     </div>`;
   }).join("");
   return `<section class="card ${locked ? "locked" : ""}"><h2><span class="n">2</span>Background photos${pages ? " &amp; website" : ""}</h2>
-    ${locked ? `<p class="lock-note">Approve the script first.</p>` : `<p class="muted" style="margin-top:0">Photos are only downloaded when you click “Approve & download”. Source: Unsplash (free license, not Unsplash+). Every photo is cropped to 1080×1920 automatically.</p>`}
+    ${locked ? `<p class="lock-note">Approve the script first.</p>` : `<p class="muted" style="margin-top:0">Pictures are found by themselves: a free public-domain photo that fits the scene, or else one made by Antigravity. Not happy with one? Find another, paste an Unsplash address, or upload your own. Then render again.</p>
+      ${design ? `<p><button class="btn small primary" data-act="find-picture" ${d.job?.running ? "disabled" : ""}>Find pictures for ${design} scene${design > 1 ? "s" : ""} without one</button></p>` : ""}`}
     <div class="photos">${cards + pages || "<p class='muted'>This script uses no photos.</p>"}</div></section>`;
 }
 
@@ -311,7 +324,7 @@ function renderDetail(d) {
 }
 
 /* The Short runs by itself after the script is written; this says where it is, or why it stopped. */
-const AUTO_STEP = { checking: "checking the script against the client rules", pictures: "preparing the backgrounds",
+const AUTO_STEP = { checking: "checking the script against the client rules", pictures: "finding or making the background pictures",
   render: "making the voice, video and quality check" };
 function autoBox(d) {
   const a = d.state.auto;
@@ -652,6 +665,10 @@ document.addEventListener("click", async (e) => {
       if (!src) return toast("Paste an Unsplash image address first.", true);
       if (!(await ask(`Download this photo from Unsplash and save it as ${file}?\n\n${src}\n\nSize about 300–600 KB.`, { ok: "Download" }))) return;
       return act(async () => { const r = await post(`/api/photo/${s}?file=${encodeURIComponent(file)}`, { source: src }); delete keep["src-" + file]; toast(`${file} saved (${r.kb} KB)`); });
+    }
+    case "find-picture": {
+      const file = b.dataset.file;
+      return act(() => post(`/api/pictures/${s}${file ? "?file=" + encodeURIComponent(file) : ""}`), "Looking for pictures (1–3 minutes)");
     }
     case "capture": {
       const file = b.dataset.file, pg = (detail.pages || []).find((x) => x.file === file);
