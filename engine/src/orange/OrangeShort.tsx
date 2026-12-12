@@ -44,6 +44,12 @@ export const ORANGE = {
 export const ORANGE_FPS = 30;
 export const ORANGE_TRANSITION = 16;
 
+// Instagram, Facebook, TikTok and YouTube lay the account name, caption and buttons over the video: seen on Facebook
+// 2026-12-12 over the lowest ~330 px, and buttons along the right edge. No text of ours goes there.
+const SOURCE_BOTTOM = 380;
+const CAPTION_BOTTOM = 430;
+const CAPTION_SIDE = 120;
+
 /* ================================================================== */
 /* Timing helpers                                                      */
 /* ================================================================== */
@@ -199,7 +205,7 @@ const Background: React.FC<{ bg: Bg; slug: string; punchIn: boolean; seed: strin
       <AbsoluteFill
         style={{
           background:
-            "linear-gradient(180deg, rgba(10,18,24,0.35) 0%, rgba(10,18,24,0.15) 30%, rgba(10,18,24,0.45) 62%, rgba(10,18,24,0.92) 100%)",
+            "linear-gradient(180deg, rgba(10,18,24,0.35) 0%, rgba(10,18,24,0.15) 30%, rgba(10,18,24,0.45) 60%, rgba(10,18,24,0.82) 76%, rgba(10,18,24,0.92) 100%)",
         }}
       />
     </AbsoluteFill>
@@ -427,7 +433,7 @@ const Captions: React.FC<{ captions: Caption[]; keys: KeyTiers; mark: MarkStyle 
   });
   if (!page) return null;
   return (
-    <div style={{ position: "absolute", left: 72, right: 72, bottom: 150, display: "flex", justifyContent: "center" }}>
+    <div style={{ position: "absolute", left: CAPTION_SIDE, right: CAPTION_SIDE, bottom: CAPTION_BOTTOM, display: "flex", justifyContent: "center" }}>
       <div
         style={{
           backgroundColor: "rgba(22,30,38,0.92)",
@@ -635,8 +641,8 @@ const Scene: React.FC<{ scene: ResolvedScene; slug: string; sourceLine: string; 
         style={{
           position: "absolute",
           left: 72,
-          right: 72,
-          bottom: 70,
+          right: CAPTION_SIDE,
+          bottom: SOURCE_BOTTOM,
           fontFamily: SANS,
           fontSize: 22,
           fontWeight: 500,

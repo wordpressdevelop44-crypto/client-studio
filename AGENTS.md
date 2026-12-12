@@ -152,7 +152,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 | Dashboard state per video | `data/<slug>.json` (`scriptApproved`, `videoApproved`, `photoSearch`, `request`, `history`) |
 | Agent instructions | `agent/` (`CLAUDE.md` + `RULES.md`, copied into every job folder) · adapters `agents.py` |
 | Briefs | `WORK/briefs/<slug>.json` — schema in `engine/briefs/README.md`, template `engine/briefs/_template.json` |
-| Composition | `engine/src/orange/OrangeShort.tsx` (data-driven "Editorial Orange"), registered in `engine/src/Root.tsx` |
+| Composition | `engine/src/orange/OrangeShort.tsx` (data-driven "Editorial Orange"), registered in `engine/src/Root.tsx`. Keep text out of the lowest 380 px: the platforms put their own name and caption there |
 | Pipeline | `engine/scripts/make_video.py <slug> [--check] [--step voice\|render\|qc\|pack] [--force-voice] [--allow-draft]` |
 | Outputs | `WORK/out/<slug>.mp4`, `-qc.jpg`, `-qc.md`, `-posting.md` |
 | Photos | `WORK/public/images/<slug>/bg-N.jpg` (Remotion gets `--public-dir=WORK/public`) |

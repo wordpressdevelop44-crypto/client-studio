@@ -7,7 +7,8 @@ Development mode. Steps 4 (Jeff's accounts, Live mode) and 5 (texts) are open.
 **Result of the trial** (`tests/trial_meta.py`, 16.8 s video): both platforms published at the first try, about 1 minute for
 Instagram and 2 for Facebook. Caption, picture and the "AI content" label are visible on both; both links work. The upload copy
 was accepted as it is. Not checked: what someone without a role in the app sees, and a full-length Short.
-Facebook's own name and caption lie over the bottom of the video and cover our word captions and source line there.
+Facebook's own name and caption lie over the lowest ~330 px of the video and covered our word captions and source line. Fixed
+the same day in `OrangeShort.tsx` (`SOURCE_BOTTOM`, `CAPTION_BOTTOM`); videos made before that need a new render.
 
 **Test set-up (Agus's own, not Jeff's):** Page `TestingPost` linked to Instagram `@6ud8.oy`; Meta app `Testing`, App ID
 `1811161043296182`, Configuration ID `1170665232484361`, Development mode, no business portfolio, user access token, the five
