@@ -1,0 +1,93 @@
+{
+  "format": "myth-or-fact",
+  "name": "Myth or fact",
+  "useFor": "wrong ideas the source clears up: about applying, visas, the roles, life there",
+  "story": "A wrong idea is stated, crossed out (\"Not quite\"), then the fact from the source takes its place.",
+  "must": "At least 2 \"myth\" scenes. No \"checklist\" scene. Every fact that corrects a claim is in \"facts\" with its source; never say how many people believe the claim.",
+  "scenes": [
+    {
+      "type": "title",
+      "pill": "<topic>",
+      "bg": {
+        "photo": "bg-1.jpg"
+      },
+      "voiceover": "<hook: there is more than one wrong idea about this>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<hook>",
+          "accent": true
+        }
+      ]
+    },
+    {
+      "type": "myth",
+      "pill": "<subject>",
+      "bg": {
+        "photo": "bg-2.jpg"
+      },
+      "voiceover": "<the claim as a short sentence>. Not quite. <the fact from the source>",
+      "claim": "<the claim, at most 70 characters>",
+      "verdict": "Not quite",
+      "verdictCue": "Not",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<fact>",
+          "accent": true
+        }
+      ],
+      "sub": {
+        "text": "<detail from the source>"
+      }
+    },
+    {
+      "type": "myth",
+      "pill": "<subject>",
+      "bg": {
+        "photo": "bg-3.jpg"
+      },
+      "voiceover": "<the claim as a short sentence>. Not quite. <the fact from the source>",
+      "claim": "<the claim, at most 70 characters>",
+      "verdict": "Not quite",
+      "verdictCue": "Not",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<fact>",
+          "accent": true
+        }
+      ],
+      "sub": {
+        "text": "<detail from the source>"
+      }
+    },
+    {
+      "type": "title",
+      "pill": "<closing>",
+      "bg": {
+        "photo": "bg-4.jpg"
+      },
+      "voiceover": "<closing line>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<closing>",
+          "accent": true
+        }
+      ],
+      "place": "low",
+      "sub": {
+        "text": "dreamsalesjobs.com"
+      }
+    }
+  ]
+}

@@ -145,8 +145,15 @@ function renderList(job) {
 function onscreen(sc) {
   const parts = [];
   if (sc.kicker?.text) parts.push(esc(sc.kicker.text));
+  if (sc.n && sc.of) parts.push(`Step ${esc(sc.n)} of ${esc(sc.of)}`);
+  if (sc.question) parts.push(`<span class="muted">${esc(sc.question)}</span>`);
+  if (sc.claim) parts.push(`<s>${esc(sc.claim)}</s> ${esc(sc.verdict || "Not quite")}`);
   if (sc.headline) parts.push(sc.headline.map((h) => h.accent ? `<span class="acc">${esc(h.text)}</span>` : esc(h.text)).join(" "));
+  if (sc.value) parts.push(`<span class="acc">${esc(sc.value)} ${esc(sc.unit || "")}</span>`);
   if (sc.sub?.text) parts.push(esc(sc.sub.text));
+  if (sc.type === "versus") [["a", sc.a], ["b", sc.b]].filter(([k, x]) => x && (!sc.focus || sc.focus === k))
+    .forEach(([, x]) => parts.push(`${esc(x.label)}: ${(x.points || []).map((p) => esc(p.text)).join(" · ")}`));
+  (sc.parts || []).forEach((p) => parts.push("✓ " + esc(p.text)));
   (sc.steps || []).forEach((s) => parts.push(`${esc(s.n)} ${esc(s.text)}`));
   (sc.chips || []).forEach((c) => parts.push("• " + esc(c.label)));
   (sc.items || []).forEach((c) => parts.push("✓ " + esc(c.text)));
@@ -172,13 +179,13 @@ function scriptCard(d) {
   const b = d.brief, approved = d.state.scriptApproved, running = d.job?.running;
   const scenes = (b.scenes || []).map((sc, i) => `<tr>
       <td>${i + 1}</td>
-      <td><span class="pill">${esc(sc.pill)}</span><div class="bg-tag">${esc(sc.type)} · ${sc.bg?.photo ? esc(sc.bg.photo) : esc(sc.bg?.color || "")}</div></td>
+      <td><span class="pill">${esc(sc.pill)}</span><div class="bg-tag">${esc(sc.type)} · ${esc([sc.bg?.photo || sc.bg?.color, sc.bg?.photoB].filter(Boolean).join(" + "))}</div></td>
       <td class="vo">${esc(sc.voiceover)}</td>
       <td class="onscreen">${onscreen(sc)}</td></tr>`).join("");
   const facts = (b.facts || []).map((f) => `<tr><td>${esc(f.claim)}</td><td class="muted">${esc(f.source)}</td></tr>`).join("");
   const sources = (b.sources || []).map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.name)}</a> <span class="muted">(checked ${esc(s.checked)})</span></li>`).join("");
   return `<section class="card"><h2><span class="n">1</span>Script</h2>
-    <div class="meta"><span class="chip">${(b.scenes || []).length} scenes</span><span class="chip">${words(b)} words · ~${Math.round(words(b) / 2.6)} s</span><span class="chip">Voice: ${esc(b.voice)}</span></div>
+    <div class="meta">${FORMAT_NAME[b.format] ? `<span class="chip">Format: ${FORMAT_NAME[b.format]}</span>` : ""}<span class="chip">${(b.scenes || []).length} scenes</span><span class="chip">${words(b)} words · ~${Math.round(words(b) / 2.6)} s</span><span class="chip">Voice: ${esc(b.voice)}</span></div>
     <table><thead><tr><th>#</th><th>Label</th><th>Voiceover</th><th>On-screen text</th></tr></thead><tbody>${scenes}</tbody></table>
     <div class="subh">Facts & sources (must match the source)</div>
     <table><thead><tr><th>Claim</th><th>Source</th></tr></thead><tbody>${facts}</tbody></table>
@@ -324,7 +331,9 @@ function renderDetail(d) {
 }
 
 /* The Short runs by itself after the script is written; this says where it is, or why it stopped. */
-const AUTO_STEP = { checking: "checking the script against the client rules", pictures: "finding or making the background pictures",
+const FORMAT_NAME = { "price-tour": "Price tour", "one-question": "One question", "step-by-step": "Step by step", "check-first": "Check first",
+  "myth-or-fact": "Myth or fact", "a-or-b": "A or B" };
+const AUTO_STEP = { checking: "checking the script against the client rules", fixing: "correcting the script, so it does not look like the last Shorts", pictures: "finding or making the background pictures",
   render: "making the voice, video and quality check" };
 function autoBox(d) {
   const a = d.state.auto;

@@ -1,0 +1,119 @@
+{
+  "format": "price-tour",
+  "name": "Price tour",
+  "useFor": "what things cost: rent, food, transport, phone",
+  "story": "One real place or thing after another, each with its own full photo and one very large listed price.",
+  "must": "At least 2 \"number\" scenes. No \"checklist\" scene.",
+  "scenes": [
+    {
+      "type": "title",
+      "pill": "<topic>",
+      "bg": {
+        "photo": "bg-1.jpg"
+      },
+      "voiceover": "<hook: a situation, a number or a question>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<hook>",
+          "accent": true
+        }
+      ],
+      "place": "low"
+    },
+    {
+      "type": "number",
+      "pill": "<thing>",
+      "bg": {
+        "photo": "bg-2.jpg"
+      },
+      "voiceover": "<name the place or thing, then its listed price>",
+      "headline": [
+        {
+          "text": "<what it is>"
+        }
+      ],
+      "value": "<35,000>",
+      "unit": "<VND>",
+      "sub": {
+        "text": "<place> · checked <date>"
+      }
+    },
+    {
+      "type": "number",
+      "pill": "<thing>",
+      "bg": {
+        "photo": "bg-3.jpg"
+      },
+      "voiceover": "<name the place or thing, then its listed price>",
+      "headline": [
+        {
+          "text": "<what it is>"
+        }
+      ],
+      "value": "<35,000>",
+      "unit": "<VND>",
+      "sub": {
+        "text": "<place> · checked <date>"
+      }
+    },
+    {
+      "type": "number",
+      "pill": "<thing>",
+      "bg": {
+        "photo": "bg-4.jpg"
+      },
+      "voiceover": "<name the place or thing, then its listed price>",
+      "headline": [
+        {
+          "text": "<what it is>"
+        }
+      ],
+      "value": "<35,000>",
+      "unit": "<VND>",
+      "sub": {
+        "text": "<place> · checked <date>"
+      }
+    },
+    {
+      "type": "title",
+      "pill": "<what to remember>",
+      "bg": {
+        "photo": "bg-5.jpg"
+      },
+      "voiceover": "<one practical tip about these prices from the source>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<tip>",
+          "accent": true
+        }
+      ]
+    },
+    {
+      "type": "title",
+      "pill": "<closing>",
+      "bg": {
+        "photo": "bg-6.jpg"
+      },
+      "voiceover": "<closing line>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<closing>",
+          "accent": true
+        }
+      ],
+      "place": "low",
+      "sub": {
+        "text": "dreamsalesjobs.com"
+      }
+    }
+  ]
+}

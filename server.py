@@ -14,6 +14,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
 import agents
+import formats
 import maintenance
 import phone
 import pictures
@@ -92,12 +93,18 @@ def log_event(slug, text):
         save_state(slug, st)
 
 
+def bg_photos(scene):
+    """The photo of a scene, or the two of a split screen ("photo" left, "photoB" right)."""
+    bg = scene.get("bg") or {}
+    return [p for p in (bg.get("photo"), bg.get("photoB")) if p]
+
+
 def photo_names(brief):
     names = []
     for sc in brief.get("scenes", []):
-        p = (sc.get("bg") or {}).get("photo")
-        if p and p not in names:
-            names.append(p)
+        for p in bg_photos(sc):
+            if p not in names:
+                names.append(p)
     return names
 
 
@@ -570,6 +577,8 @@ Do ONLY steps 1 and 2 of RULES.md for a new Short, then stop:
 - source link: {url or "(none given: use the dreamsalesjobs.com pages in sources/)"}
 - notes from the person: {notes or "(none)"}
 
+{formats.prompt(get_state(slug).get("variety") or formats.rules_for(previous_briefs(slug)))}
+
 {SOURCES_NOTE}
 1. Read the source pages. Collect only facts stated there, with dates. No earnings/OTE/bonus/advance figures, no invented stats or stories.
 2. Create briefs/{slug}.json from reference/brief-template.json (format: reference/brief-format.md)
@@ -595,6 +604,19 @@ If you add or rename photos, update data/{slug}.photos.json with a search phrase
 End with a 2-line summary in English of what changed."""
 
 
+def previous_briefs(slug):
+    """Briefs of the other Shorts, newest first (by the first line of their history, else the file date)."""
+    found = []
+    for p in BRIEFS.glob("*.json"):
+        b = read_json(p, None)
+        if p.stem == slug or not SLUG_RE.match(p.stem) or not isinstance(b, dict):
+            continue
+        hist = (read_json(state_path(p.stem), {}) or {}).get("history") or []
+        made = time.strftime("%Y-%m-%d %H:%M", time.localtime(p.stat().st_mtime))
+        found.append((str(hist[0].get("at") or made) if hist else made, p.stem, b))
+    return [b for _, _, b in sorted(found, key=lambda x: x[:2], reverse=True)]
+
+
 def brief_job(slug, kind, label, prompt, src_url, compare=None):
     """Draft or revise a Short's brief with the chosen agent (or several agents at once: compare)."""
     urls = [src_url] if src_url else get_settings()["sources"]
@@ -603,7 +625,9 @@ def brief_job(slug, kind, label, prompt, src_url, compare=None):
         slug, kind, label, prompt,
         outputs=[(f"briefs/{slug}.json", check_brief(slug), BRIEFS / f"{slug}.json", True),
                  (f"data/{slug}.photos.json", check_photo_search, DATA / f"{slug}.photos.json", False)],
-        inputs={f"briefs/{slug}.json": BRIEFS / f"{slug}.json", f"data/{slug}.photos.json": DATA / f"{slug}.photos.json"},
+        inputs={f"briefs/{slug}.json": BRIEFS / f"{slug}.json", f"data/{slug}.photos.json": DATA / f"{slug}.photos.json"}
+               | {f"reference/format-{f}.json": x["path"] for f, x in formats.FORMATS.items()
+                  if f in (get_state(slug).get("variety") or {}).get("formats", formats.FORMATS)},
         urls=urls, follow_max=0 if src_url else 8, commands=[MAKE_VIDEO],
         domains=[urllib.parse.urlparse(src_url).hostname] if src_url else [],
         on_done=after_compare(slug) if multi else after_agent(slug, compare and agents.AGENTS[compare[0]]["name"]),
@@ -639,6 +663,8 @@ def after_agent(slug, name=None):
             save_state(slug, st)
         if ok:
             auto_short(slug)
+        elif (st.get("auto") or {}).get("step") == "fixing":
+            auto_set(slug, "stopped", f"{who} could not finish the correction")
     return done
 
 
@@ -827,9 +853,13 @@ def wanted_pictures(slug, names):
     brief, search = read_json(BRIEFS / f"{slug}.json", {}) or {}, get_state(slug).get("photoSearch") or {}
     out = {}
     for sc in brief.get("scenes", []):
-        name = (sc.get("bg") or {}).get("photo")
-        if name in names and name not in out and re.fullmatch(r"bg-\d+\.jpg", str(name)):
+        for name in bg_photos(sc):
+            if name not in names or name in out or not re.fullmatch(r"bg-\d+\.jpg", str(name)):
+                continue
             text = re.sub(r"\s+", " ", str(sc.get("voiceover") or ""))[:300]
+            if sc.get("type") == "versus":      # each half shows its own side
+                side = sc.get("b" if name == (sc.get("bg") or {}).get("photoB") else "a")
+                text = f"{text} (this picture stands only for: {str(side.get('label'))[:40] if isinstance(side, dict) else ''})"
             out[name] = {"search": re.sub(r"\s+", " ", str(search.get(name) or ""))[:200] or text[:100], "text": text}
     return out
 
@@ -865,12 +895,19 @@ def find_pictures(slug, names, again=False, on_done=None):
     return start_job(slug, "pictures", "Finding background pictures", None, None, work=work, on_done=on_done)
 
 
+PICTURE_PAUSE = 45         # seconds before the second try
+
+
 def auto_pictures(slug):
     """Capture website scenes and find or make the photos; a scene still without its picture gets the moving design
     background. False = the person pressed Stop."""
     brief = read_json(BRIEFS / f"{slug}.json")
-    missing = [n for n in photo_names(brief) if not (IMAGES / slug / n).exists()]
-    if missing:
+    for n_try in range(2):              # what is still missing after the first time gets one more try
+        missing = [n for n in photo_names(brief) if not (IMAGES / slug / n).exists()]
+        if not missing:
+            break
+        if n_try and not agents.TESTING:
+            time.sleep(PICTURE_PAUSE)   # "capacity" errors of the picture maker pass quickly
         stopped = []
         ok, msg = find_pictures(slug, missing, on_done=lambda ok: stopped.append(bool(JOB.get("stopped"))))
         if ok:
@@ -879,6 +916,7 @@ def auto_pictures(slug):
                 return False
         else:
             log_event(slug, f"Pictures were not searched: {msg}")
+            break
     for pg in page_scenes(brief):
         if not (IMAGES / slug / pg["file"]).exists():
             try:
@@ -894,20 +932,27 @@ def design_fallback(slug):
     with STATE_LOCK:
         brief, st = read_json(BRIEFS / f"{slug}.json"), get_state(slug)
         changed, wanted = 0, st.get("designScenes") or {}
+        have = [n for n in photo_names(brief) if (IMAGES / slug / n).exists()]
         for i, sc in enumerate(brief.get("scenes", [])):
             bg = sc.get("bg") or {}
-            name = bg.get("photo") or bg.get("page")
-            if name and not (IMAGES / slug / str(name)).exists():
-                if bg.get("photo"):
+            gone = [n for n in (*bg_photos(sc), bg.get("page")) if n and not (IMAGES / slug / str(n)).exists()]
+            if gone:
+                if bg_photos(sc):
                     wanted[str(i)] = bg
-                sc["bg"] = {"color": "navy"}
+                if sc.get("type") == "versus":       # only the half without a picture becomes plain
+                    sc["bg"] = ({"color": "navy"} if bg.get("photo") in gone or not bg.get("photo") else {"photo": bg["photo"]}) | (
+                        {"photoB": bg["photoB"]} if bg.get("photoB") and bg["photoB"] not in gone else {})
+                    changed += 1
+                    continue
+                # the hook is never a plain card while the Short has any photo: it borrows the last one
+                sc["bg"] = {"photo": have[-1], "zoom": [1.22, 1.12]} if i == 0 and have else {"color": "navy"}
                 changed += 1
         if not changed:
             return
         write_json(BRIEFS / f"{slug}.json", brief)
         st["designScenes"] = wanted
         save_state(slug, st)
-    log_event(slug, f"{changed} scene(s) without a photo use the moving design background")
+    log_event(slug, f"{changed} scene(s) without a photo use the moving design background (the hook: another photo of this Short)")
 
 
 def restore_wanted(slug):
@@ -916,11 +961,40 @@ def restore_wanted(slug):
         brief, st = read_json(BRIEFS / f"{slug}.json"), get_state(slug)
         wanted = st.pop("designScenes", None) or {}
         for i, sc in enumerate(brief.get("scenes", [])):
-            if str(i) in wanted and sc.get("bg") == {"color": "navy"}:
+            if str(i) in wanted:
                 sc["bg"] = wanted[str(i)]
         if wanted:
             write_json(BRIEFS / f"{slug}.json", brief)
             save_state(slug, st)
+
+
+VARIETY_FIXES = 2         # times the agent may correct a script that looks like the last Shorts
+
+
+def variety_problems(slug):
+    rules = get_state(slug).get("variety")
+    return formats.problems(read_json(BRIEFS / f"{slug}.json", {}), rules) if rules else []
+
+
+def fix_variety(slug, problems):
+    """Let the agent correct its own draft. False = no tries left (or it could not start): the run stops with the reason."""
+    with STATE_LOCK:
+        st = get_state(slug)
+        done = st["variety"].get("fixes", 0)
+        if done >= VARIETY_FIXES:
+            return False
+        st["variety"]["fixes"] = done + 1
+        save_state(slug, st)
+    auto_set(slug, "fixing", note="Script sent back by the variety check: " + "; ".join(problems)[:400])
+    req = st.get("request") or {}
+    feedback = ("The dashboard's check refused this script. Fix every point and keep what is good:\n- " + "\n- ".join(problems)
+                + "\n\n" + formats.prompt(st["variety"])
+                + f"\nThe original request: {req.get('topic', '')}. Notes: {req.get('notes') or '(none)'}")
+    ok, msg = brief_job(slug, "revise", "{agent} is correcting the script", lambda: revise_prompt(slug, feedback),
+                        req.get("url", ""))
+    if not ok:
+        log_event(slug, f"The correction did not start: {msg}")
+    return ok
 
 
 def run_auto_short(slug):
@@ -929,11 +1003,16 @@ def run_auto_short(slug):
             return auto_set(slug, "stopped", "another job took too long")
         auto_set(slug, "checking")
         problems = brief_problems(slug)
+        same = variety_problems(slug)
+        if same and fix_variety(slug, same + [p.split("PROBLEM:", 1)[-1].strip() for p in problems]):
+            return None             # the corrected script starts this run again
+        problems = same + problems
         if problems:
             return auto_set(slug, "stopped", "the script has problems: " + "; ".join(problems)[:600])
         with STATE_LOCK:
             st = get_state(slug)
             st["scriptApproved"] = True
+            st.pop("variety", None)         # passed once: later revisions by a person are free
             save_state(slug, st)
         auto_set(slug, "pictures", note="Script approved automatically (all rule checks passed)")
         if auto_pictures(slug) is False:
@@ -976,6 +1055,7 @@ def start_draft(slug, topic, link, notes, compare=None):
         return False, f"Another job is already running: {JOB['label']} ({JOB['slug']})."
     save_state(slug, {"scriptApproved": False, "videoApproved": False, "photoSearch": {},
                       "request": {"topic": topic, "url": link, "notes": notes},
+                      "variety": formats.rules_for(previous_briefs(slug)),
                       "history": [{"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Draft requested: " + topic}]})
     return brief_job(slug, "draft", "{agent} is writing the script", lambda: draft_prompt(slug, topic, link, notes), link,
                      compare=compare)
@@ -2222,6 +2302,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail("Describe what should change first.")
             if st.get("scriptApproved"):
                 st["scriptApproved"] = False
+            st.pop("variety", None)             # what the person asks for wins over the variety check
             brief = read_json(brief_path)
             if brief.get("status") != "draft":
                 brief["status"] = "draft"

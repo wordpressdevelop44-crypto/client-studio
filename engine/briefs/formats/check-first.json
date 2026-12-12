@@ -1,0 +1,95 @@
+{
+  "format": "check-first",
+  "name": "Check first",
+  "useFor": "preparation only: what to confirm before you accept, sign, book or fly",
+  "story": "Facts first, then a short list of things to confirm.",
+  "must": "Exactly 1 \"checklist\" scene.",
+  "scenes": [
+    {
+      "type": "title",
+      "pill": "<topic>",
+      "bg": {
+        "photo": "bg-1.jpg"
+      },
+      "voiceover": "<hook>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<hook>",
+          "accent": true
+        }
+      ]
+    },
+    {
+      "type": "chips",
+      "pill": "<topic>",
+      "bg": {
+        "photo": "bg-2.jpg"
+      },
+      "voiceover": "<three short items>",
+      "headline": [
+        {
+          "text": "<short>"
+        }
+      ],
+      "chips": [
+        {
+          "label": "<item>"
+        },
+        {
+          "label": "<item>"
+        },
+        {
+          "label": "<item>",
+          "hot": true
+        }
+      ]
+    },
+    {
+      "type": "checklist",
+      "pill": "<before you ...>",
+      "bg": {
+        "color": "cream"
+      },
+      "voiceover": "<what to confirm>",
+      "headline": [
+        {
+          "text": "<short>"
+        }
+      ],
+      "items": [
+        {
+          "text": "<thing>"
+        },
+        {
+          "text": "<thing>"
+        },
+        {
+          "text": "<thing>"
+        }
+      ]
+    },
+    {
+      "type": "title",
+      "pill": "<closing>",
+      "bg": {
+        "photo": "bg-3.jpg"
+      },
+      "voiceover": "<closing line>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<closing>",
+          "accent": true
+        }
+      ],
+      "sub": {
+        "text": "dreamsalesjobs.com"
+      }
+    }
+  ]
+}

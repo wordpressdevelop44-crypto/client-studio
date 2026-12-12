@@ -467,6 +467,33 @@ def page_tests():
         shutil.rmtree(WORK / "public" / "images" / slug, ignore_errors=True)
 
 
+def format_tests():
+    print("\n== Story formats (no server)")
+    sys.path.insert(0, str(STUDIO))
+    import formats
+    everything = {"formats": list(formats.FORMATS)}
+    for f, x in formats.FORMATS.items():
+        check(f"format {f}: its own example passes", formats.problems(x, everything) == [], formats.problems(x, everything))
+    tour, quest = formats.FORMATS["price-tour"], formats.FORMATS["one-question"]
+    old = {"scenes": [{"type": "checklist", "bg": {"color": "cream"}}]}
+    r = formats.rules_for([tour, old, quest])
+    check("format: those of the last 2 Shorts are not offered (older ones are)", sorted(r["formats"]) == ["a-or-b", "myth-or-fact", "one-question", "step-by-step"], r)
+    check("format: the last background order is refused", any("same order" in p for p in formats.problems(
+        {"format": "one-question", "scenes": [{"type": "answer", "question": "q", "bg": {"photo": "x"}}] * 6}, r)))
+    ab = json.loads(json.dumps(formats.FORMATS["a-or-b"], default=str))
+    ab["scenes"][2]["a"]["label"] = "Other"
+    ab["scenes"][3]["bg"] = {"photo": "bg-2.jpg"}
+    got = " ".join(formats.problems(ab, everything))
+    check("format a-or-b: other labels or a missing half are refused", "same two labels" in got and "same two different pictures" in got, got)
+    ab["scenes"] = [s for s in ab["scenes"] if s.get("focus") != "b"]
+    check("format a-or-b: both sides need their turn", any("focus" in p for p in formats.problems(ab, everything)))
+    check("format a-or-b: broken scenes give problems, no crash",
+          formats.problems({"format": "a-or-b", "scenes": [{"type": "versus", "a": 1, "bg": 2, "focus": []}]}, everything) != [])
+    check("format: nothing made yet -> all formats", sorted(formats.rules_for([])["formats"]) == sorted(formats.FORMATS))
+    check("format: broken script gives problems, no crash", formats.problems({"format": ["x"], "scenes": [None, {"bg": 3}]}, r) != []
+          and formats.problems({}, r) != [])
+
+
 def auto_tests():
     print("\n== H. Automatic run: script -> pictures -> render -> QC -> ready, no clicks")
     out = WORK / "out"
@@ -509,6 +536,26 @@ def auto_tests():
     wait_job(60)
     check("pictures: Find another replaces that picture", s == 200
           and (WORK / "public" / "images" / "zz-auto-ok" / "bg-1.jpg").stat().st_mtime_ns != old, d)
+    first = dt["brief"]["format"]
+    check("variety: the new Short does not repeat the format of the older ones", first and first != "check-first", first)
+    check("variety: rules are dropped once the script passed", "variety" not in st, st.get("variety"))
+    time.sleep(0.2)
+    dt, err = run("zz-auto-samey", "[full] [samey]")
+    st = (dt or {}).get("state") or {}
+    hist = [h["text"] for h in st.get("history", [])]
+    check("variety: a script like the last ones is sent back once, then the video is made", dt and dt.get("stage") == "ready"
+          and sum("sent back by the variety check" in h for h in hist) == 1 and dt["brief"]["format"] != first, err or hist)
+    dt, err = run("zz-auto-same2", "[full] [samey-always]")
+    st = (dt or {}).get("state") or {}
+    check("variety: stops after 2 corrections and says why", st["variety"]["fixes"] == 2 and not st.get("scriptApproved")
+          and "plain" in (st["auto"].get("error") or ""), err or st.get("auto"))
+    s, d, _ = call("/api/revise/zz-auto-same2", {"feedback": "Keep the cards. [samey-always] [full]"}, origin=B)
+    wait_job(60)
+    st = call("/api/video/zz-auto-same2")[1]["state"]
+    check("variety: a person's own revision is not checked for variety", s == 200 and "variety" not in st, st.get("variety"))
+    end = time.time() + 60
+    while time.time() < end and (call("/api/video/zz-auto-same2")[1]["state"].get("auto") or {}).get("step") not in ("done", "stopped"):
+        time.sleep(0.3)
     dt, err = run("zz-auto-nopics", "[full] [nopics]")
     st = (dt or {}).get("state") or {}
     check("auto: no picture -> design background, video still made", dt and dt.get("stage") == "ready"
@@ -516,6 +563,39 @@ def auto_tests():
     sp = DATA / "zz-auto-nopics.json"
     x = json.loads(sp.read_text(encoding="utf-8"))
     x["photoSearch"] = {k: "beach" for k in x["photoSearch"]}
+    # a Short with one photo left and no photo for the hook: the hook borrows it
+    import importlib
+    os.environ.setdefault("CLIENT_STUDIO_HOME", str(WORK))
+    srv = importlib.import_module("server")
+    if str(srv.WORK.resolve()) == str(Path(WORK).resolve()):
+        import fixtures as fx
+        b = {"slug": "zz-borrow", "scenes": [{"bg": {"photo": "bg-1.jpg"}}, {"bg": {"photo": "bg-2.jpg"}}, {"bg": {"photo": "bg-3.jpg"}}]}
+        fx.write(WORK / "briefs" / "zz-borrow.json", b)
+        fx.photo(WORK / "public" / "images" / "zz-borrow" / "bg-3.jpg", 90)
+        srv.design_fallback("zz-borrow")
+        got = [s["bg"] for s in json.loads((WORK / "briefs" / "zz-borrow.json").read_text(encoding="utf-8"))["scenes"]]
+        check("pictures: the hook borrows a photo, other scenes get the design background",
+              got[0].get("photo") == "bg-3.jpg" and got[1] == {"color": "navy"}, got)
+        two = {"type": "versus", "bg": {"photo": "bg-2.jpg", "photoB": "bg-3.jpg"}, "a": {"label": "A"}, "b": {"label": "B"}}
+        check("pictures: a split screen asks for both halves, each for its own side", [(k, v["text"][-30:]) for k, v in
+              (fx.write(WORK / "briefs" / "zz-split.json", {"slug": "zz-split", "scenes": [two]}) or
+               srv.wanted_pictures("zz-split", ["bg-2.jpg", "bg-3.jpg"])).items()]
+              == [("bg-2.jpg", "this picture stands only for: A)"[-30:]), ("bg-3.jpg", "this picture stands only for: B)"[-30:])])
+        fx.photo(WORK / "public" / "images" / "zz-split" / "bg-3.jpg", 90)
+        srv.design_fallback("zz-split")
+        half = json.loads((WORK / "briefs" / "zz-split.json").read_text(encoding="utf-8"))["scenes"][0]["bg"]
+        check("pictures: only the half without a picture becomes plain", half == {"color": "navy", "photoB": "bg-3.jpg"}, half)
+        for f in (WORK / "briefs" / "zz-split.json", DATA / "zz-split.json"):
+            f.unlink(missing_ok=True)
+        shutil.rmtree(WORK / "public" / "images" / "zz-split", ignore_errors=True)
+        srv.restore_wanted("zz-borrow")
+        check("pictures: both wanted photos come back for another try",
+              json.loads((WORK / "briefs" / "zz-borrow.json").read_text(encoding="utf-8"))["scenes"] == b["scenes"])
+        for f in (WORK / "briefs" / "zz-borrow.json", DATA / "zz-borrow.json"):
+            f.unlink(missing_ok=True)
+        shutil.rmtree(WORK / "public" / "images" / "zz-borrow", ignore_errors=True)
+    else:
+        check("pictures: borrow test could run in the test work folder", False, srv.WORK)
     sp.write_text(json.dumps(x), encoding="utf-8")
     call("/api/pictures/zz-auto-nopics", {}, origin=B)
     wait_job(60)
@@ -527,7 +607,7 @@ def auto_tests():
     check("auto: failed QC is NOT approved, waits for a person", dt and dt.get("stage") == "review" and not st.get("videoApproved"),
           err or (dt or {}).get("stage"))
     wait_job(60)
-    for sl in ("zz-auto-short", "zz-auto-ok", "zz-auto-nopics", "zz-auto-qcfail"):
+    for sl in ("zz-auto-short", "zz-auto-ok", "zz-auto-samey", "zz-auto-same2", "zz-auto-nopics", "zz-auto-qcfail"):
         shutil.rmtree(WORK / "public" / "images" / sl, ignore_errors=True)
         for f in (WORK / "briefs" / f"{sl}.json", DATA / f"{sl}.json", DATA / f"{sl}.photos.json", out / f"{sl}.mp4"):
             f.unlink(missing_ok=True)
@@ -582,6 +662,26 @@ def picture_tests():
             check("pictures: files outside its folder are refused", False)
         except ValueError:
             check("pictures: files outside its folder are refused", True)
+        brain, real_made = job / "brain", px.made_folder
+        (brain / "real-id").mkdir(parents=True)
+        (brain / "real-id" / "hoi_an_street_1797.jpg").write_bytes(b"right")
+        (brain / "real-id" / "old_street_1797.jpg").write_bytes(b"old")
+        os.utime(brain / "real-id" / "old_street_1797.jpg", (1, 1))
+        px.made_folder = lambda: brain
+        try:
+            since = time.time() - 60
+            check("pictures: wrong folder name in the answer -> found by its file name",
+                  px.made_picture(str(brain / "other-id" / "hoi_an_street_1797.jpg"), job, since) == b"right")
+            check("pictures: wrong time stamp in the answer -> found by its name",
+                  px.made_picture(str(brain / "real-id" / "hoi_an_street_final_1800.jpg"), job, since) == b"right")
+            for bad in ("old_street_18.jpg", "unknown_1797.jpg"):
+                try:
+                    px.made_picture(str(brain / "other-id" / bad), job, since)
+                    check(f"pictures: {bad} is not replaced by another picture", False)
+                except ValueError:
+                    check(f"pictures: {bad} is not replaced by another picture", True)
+        finally:
+            px.made_folder = real_made
         check("pictures: no answer -> nothing saved", px.find(scenes, job, lambda t: None, None, lines.append) == {})
     finally:
         px.fetch = real
@@ -739,6 +839,7 @@ if __name__ == "__main__":
         agent_tests()
         setup_tests()
         page_tests()
+        format_tests()
         auto_tests()
         picture_tests()
         pay_word_tests()

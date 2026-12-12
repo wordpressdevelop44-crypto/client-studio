@@ -27,14 +27,14 @@ PUBLIC = WORK / "public"
 # Automated tests set CLIENT_STUDIO_TEST=1: no copies into AgentOS or the Obsidian vault.
 TESTING = os.environ.get("CLIENT_STUDIO_TEST") == "1"
 FPS, TRANSITION, BUFFER, LAST_HOLD = 30, 16, 22, 18
-SCENE_TYPES = {"title", "steps", "chips", "checklist"}
+SCENE_TYPES = {"title", "steps", "chips", "checklist", "number", "step", "answer", "myth", "versus"}
 
 # Client rule: never talk about pay. Any of these words anywhere in the brief (script, on-screen text, captions, facts)
 # stops the run, figure or not, because no person reads the script before the video is made.
 # Keep in step with EARN_BLOCK_RE in server.py (tests compare the two).
 EARN_BLOCK_RE = re.compile(r"\bOTE\b|on[- ]target|commission|\bbonus(?:es)?\b|\badvance[sd]?\b|\bincentives?\b|\buncapped\b"
                            r"|\bsalar(?:y|ies)\b|\bearnings?\b|\bincome\b|\b(?:36|42)\s?k\b|(?:USD|US\$|\$)\s?1,?000\b", re.I)
-SKIP_KEYS = {"url", "slug", "vaultNote", "page", "photo", "audioFile"}
+SKIP_KEYS = {"url", "slug", "vaultNote", "page", "photo", "photoB", "audioFile"}
 
 
 def texts_of(obj, key=""):
@@ -88,6 +88,43 @@ def load_brief(slug):
     return brief
 
 
+def scene_problems(s):
+    """What the newer scene types need before they can be drawn."""
+    out, kind = [], s.get("type")
+    if kind == "number":
+        if not isinstance(s.get("value"), str) or not 1 <= len(s["value"]) <= 11:
+            out.append('a number scene needs "value": the number as text, at most 11 characters ("2,200,000")')
+        if s.get("unit") is not None and (not isinstance(s["unit"], str) or len(s["unit"]) > 5):
+            out.append('"unit" must be short text, at most 5 characters ("VND")')
+    elif kind == "step":
+        n, of = s.get("n"), s.get("of")
+        if type(n) is not int or type(of) is not int or not 2 <= of <= 5 or not 1 <= n <= of:
+            out.append('a step scene needs whole numbers "n" and "of" (2-5 stops, n not above of)')
+    elif kind == "answer":
+        if not isinstance(s.get("question"), str) or not 5 <= len(s["question"]) <= 80:
+            out.append('an answer scene needs "question": the same short question, at most 80 characters')
+        parts = s.get("parts") or []
+        if not isinstance(parts, list) or len(parts) > 3 or not all(isinstance(p, dict) and p.get("text") for p in parts):
+            out.append('"parts" is a list of at most 3 {"text": ...}')
+    elif kind == "myth":
+        if not isinstance(s.get("claim"), str) or not 8 <= len(s["claim"]) <= 80:
+            out.append('a myth scene needs "claim": the wrong idea in one sentence, at most 80 characters')
+        if s.get("verdict") is not None and (not isinstance(s["verdict"], str) or not 1 <= len(s["verdict"]) <= 16):
+            out.append('"verdict" must be short text, at most 16 characters ("Not quite")')
+    elif kind == "versus":
+        for k in ("a", "b"):
+            side = s.get(k) if isinstance(s.get(k), dict) else {}
+            label, points = side.get("label"), side.get("points") or []
+            if not isinstance(label, str) or not 1 <= len(label) <= 24 or max(map(len, label.split() or [""])) > 14:
+                out.append(f'"{k}" needs a "label": at most 24 characters, no word longer than 14')
+            if not isinstance(points, list) or len(points) > 3 or not all(
+                    isinstance(p, dict) and isinstance(p.get("text"), str) and 1 <= len(p["text"]) <= 40 for p in points):
+                out.append(f'"{k}.points" is a list of at most 3 {{"text": ...}}, each at most 40 characters')
+        if s.get("focus") not in (None, "a", "b"):
+            out.append('"focus" is "a", "b" or left out')
+    return out
+
+
 def validate(brief):
     problems = []
     for key in ("title", "sourceLine", "sources", "facts", "scenes"):
@@ -108,10 +145,13 @@ def validate(brief):
             problems.append(f'scene {i}: missing "pill"')
         if not s.get("headline"):
             problems.append(f'scene {i}: missing "headline"')
+        problems += [f"scene {i}: {p}" for p in scene_problems(s)]
         bg = s.get("bg", {})
         if "photo" in bg:
             if not (PUBLIC / "images" / brief["slug"] / bg["photo"]).exists():
                 problems.append(f"scene {i}: photo not found: public/images/{brief['slug']}/{bg['photo']}")
+            if bg.get("photoB") and s.get("type") != "versus":
+                problems.append(f'scene {i}: only a versus scene can have "photoB"')
         elif "page" in bg:
             if not re.fullmatch(r"page-\d{1,2}\.jpg", str(bg["page"])):
                 problems.append(f'scene {i}: "page" must be named page-1.jpg, page-2.jpg ...')
@@ -126,7 +166,12 @@ def validate(brief):
                                 "(click Capture page in the dashboard)")
         elif bg.get("color") not in ("navy", "cream"):
             problems.append(f'scene {i}: bg needs "photo", "page" or "color": navy|cream')
+        if bg.get("photoB") and not (PUBLIC / "images" / brief["slug"] / str(bg["photoB"])).exists():
+            problems.append(f"scene {i}: photo not found: public/images/{brief['slug']}/{bg['photoB']}")
         words += len(s.get("voiceover", "").split())
+        left = [t for t in texts_of({k: v for k, v in s.items() if k != "bg"}) if re.search(r"<[^<>]+>", t)]
+        if left:
+            problems.append(f"scene {i}: placeholder text left in: {left[0]}")
     page_at = [i for i, s in enumerate(scenes, 1) if "page" in (s.get("bg") or {})]
     if len(page_at) > 1:
         problems.append(f"use at most one website (page) scene; found scenes {page_at}")
@@ -311,6 +356,14 @@ def step_voice(brief, force=False):
             from PIL import Image
             with Image.open(PUBLIC / "images" / slug / scene["bg"]["page"]) as im:
                 res["bg"] = {**scene["bg"], "pageWidth": im.width, "pageHeight": im.height}
+        for key, out_key in (("photo", "light"), ("photoB", "lightB")):  # bright photos get a stronger dark layer behind the text
+            if not (scene.get("bg") or {}).get(key):
+                continue
+            from PIL import Image, ImageStat
+            with Image.open(PUBLIC / "images" / slug / scene["bg"][key]) as im:
+                grey = im.convert("L")
+                part = grey.crop((0, int(grey.height * 0.25), grey.width, int(grey.height * 0.7)))
+                res["bg"] = {**res["bg"], out_key: round(ImageStat.Stat(part).mean[0])}
         resolved.append(res)
 
     cache_path.write_text(json.dumps(cache, indent=2, ensure_ascii=False), encoding="utf-8")

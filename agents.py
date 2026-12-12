@@ -248,7 +248,10 @@ def make_job_folder(studio, engine, inputs):
         (job / name).write_text(note, encoding="utf-8")
     ref = job / "reference"
     ref.mkdir()
-    shutil.copy2(engine / "briefs" / "_template.json", ref / "brief-template.json")
+    template = json.loads((engine / "briefs" / "_template.json").read_text(encoding="utf-8"))
+    # no example scenes here: every agent copied them, so every Short got the same order
+    template |= {"format": "<the story format you chose>", "scenes": ["<see the scenes in the reference/format-*.json you chose>"]}
+    (ref / "brief-template.json").write_text(json.dumps(template, indent=2, ensure_ascii=False), encoding="utf-8")
     shutil.copy2(engine / "briefs" / "README.md", ref / "brief-format.md")
     for rel, src in inputs.items():
         if src and Path(src).exists():

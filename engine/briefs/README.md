@@ -25,6 +25,8 @@ Outputs: `out/<slug>.mp4`, `out/<slug>-qc.jpg` (frames), `out/<slug>-qc.md` (che
 | `status` | `draft` or `approved` |
 | `title` | internal title |
 | `voice` / `rate` | edge-tts voice (default `en-US-AndrewMultilingualNeural`, `+0%` = normal speed) |
+| `format` | the story format, see `formats/<id>.json`: `price-tour`, `one-question`, `step-by-step`, `myth-or-fact`, `a-or-b`, `check-first` |
+| `opening` / `ending` | how it starts (`question`, `number`, `situation`, `myth`) and ends (`question`, `tip`, `guide`) |
 | `sourceLine` | small line shown on every scene, e.g. `Source: Dream Sales Jobs · Recruitment Facts · updated 1 Dec 2026` |
 | `sources` | `[{name, url, checked}]` |
 | `facts` | `[{claim, source}]` — every number/claim on screen or in the voiceover |
@@ -48,16 +50,25 @@ Every scene has `type`, `pill` (orange tag at the top), `bg`, `voiceover`, `head
 
 | type | extra fields | use for |
 |---|---|---|
-| `title` | `kicker`, `sub`, `note` (each `{text, cue}`) | hook, a single fact, closing question |
-| `steps` | `sub`, `steps: [{n, text, hot, cue}]` | a big number + 2–4 steps (navy card works well) |
+| `title` | `kicker`, `sub`, `note` (each `{text, cue}`), `place`: `"low"` puts the text low so the photo's subject stays free | hook, a single fact, ending |
+| `number` | `value` (text, ≤ 11 characters: `"2,200,000"`), `unit` (≤ 5: `"VND"`), `valueCue`, `sub` | one listed number, very large, low on a full photo; the `headline` (one line, ≤ ~18 characters) says what it is |
+| `step` | `n`, `of` (2–5 stops), `sub` | one stop of a journey; a line with numbered dots moves on from scene to scene |
+| `answer` | `question` (≤ 80 characters, the same in every answer scene), `sub`, `parts: [{text, cue}]` (≤ 3) | one part of the answer while the question stays pinned at the top |
+| `myth` | `claim` (≤ 80 characters), `verdict` (≤ 16, default "Not quite"), `verdictCue` (when the claim is crossed out), `sub` | a wrong idea, crossed out; the `headline` is the fact |
+| `versus` | `a`, `b`: `{label, points: [{text, cue}]}` (label ≤ 24 characters, words ≤ 14; ≤ 3 points of ≤ 40), `focus`: `"a"` / `"b"`; `bg: {"photo": left, "photoB": right}` | split screen; `focus` widens one side and shows only its points. `headline` = one line, ≤ ~16 characters |
+| `steps` | `sub`, `steps: [{n, text, hot, cue}]` | a big number + 2–4 steps (works on a photo too) |
 | `chips` | `sub`, `chips: [{label, hot, cue}]` | 3–5 short items (visa, permit…) |
-| `checklist` | `items: [{text, cue}]` | "check first" list (cream card) |
+| `checklist` | `items: [{text, cue}]` | "check first" list, only in the `check-first` format |
 
 ### `cue` = when it appears
 - a word from that scene's voiceover: `"covered"` (first word that starts with it)
 - with an offset in frames: `"week+10"`, `"deal-4"`
 - a frame number: `4` (30 frames = 1 second)
 - left out: appears automatically, staggered from the start
+
+### Story formats
+One example per format in `formats/`. The dashboard does not allow the format of the last 2 Shorts, the background order of the
+last Short, or more than one plain card in a new Short (`formats.py`). `_template.json` is only a sample of the older scene types.
 
 Transitions are picked automatically (photo→photo zoom-blur, into a card push-up, card→photo curtain). The hook gets extra punch: a punch-in on its photo, and the change out of the hook (scene 1 → 2) gets a short white flash and (unless `"sfx": false`) a soft whoosh. Later changes keep the plain transitions.
 

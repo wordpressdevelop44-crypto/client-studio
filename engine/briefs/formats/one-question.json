@@ -1,0 +1,109 @@
+{
+  "format": "one-question",
+  "name": "One question",
+  "useFor": "one important thing people ask before they decide",
+  "story": "The hook asks one question. It stays on screen while the answer opens up part by part, the most useful part last.",
+  "must": "At least 2 \"answer\" scenes, all with the same \"question\". No \"checklist\" scene.",
+  "scenes": [
+    {
+      "type": "title",
+      "pill": "<topic>",
+      "bg": {
+        "photo": "bg-1.jpg"
+      },
+      "voiceover": "<hook: the one question>",
+      "headline": [
+        {
+          "text": "<the>"
+        },
+        {
+          "text": "<question?>",
+          "accent": true
+        }
+      ]
+    },
+    {
+      "type": "answer",
+      "pill": "<part 1>",
+      "bg": {
+        "photo": "bg-2.jpg"
+      },
+      "question": "<the one question?>",
+      "voiceover": "<first part of the answer>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<answer>",
+          "accent": true
+        }
+      ],
+      "sub": {
+        "text": "<detail from the source>"
+      }
+    },
+    {
+      "type": "answer",
+      "pill": "<part 2>",
+      "bg": {
+        "color": "navy"
+      },
+      "question": "<the one question?>",
+      "voiceover": "<second part with two or three details>",
+      "headline": [
+        {
+          "text": "<answer>",
+          "accent": true
+        }
+      ],
+      "parts": [
+        {
+          "text": "<detail>"
+        },
+        {
+          "text": "<detail>"
+        }
+      ]
+    },
+    {
+      "type": "answer",
+      "pill": "<part 3>",
+      "bg": {
+        "photo": "bg-3.jpg"
+      },
+      "question": "<the one question?>",
+      "voiceover": "<the most useful part>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<answer>",
+          "accent": true
+        }
+      ]
+    },
+    {
+      "type": "title",
+      "pill": "<closing>",
+      "bg": {
+        "photo": "bg-4.jpg"
+      },
+      "voiceover": "<closing line>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<closing>",
+          "accent": true
+        }
+      ],
+      "place": "low",
+      "sub": {
+        "text": "dreamsalesjobs.com"
+      }
+    }
+  ]
+}

@@ -115,7 +115,18 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   `~/.gemini/antigravity-cli/brain/<conversation>/`; `made_picture()` accepts only new images from there or the job folder.
   About 1–2 minutes for 4 scenes, uses the Antigravity quota. Origin in `state.pictures` (photo + page link / ai / person), shown on
   the Short page. `state.designScenes` remembers which photo a fallback scene wanted; "Find pictures" tries again.
+  A wrong path in the answer is looked up by file name (`locate`), missing pictures get a second try after 45 s, and a hook
+  without a picture borrows another photo of the same Short instead of a plain card.
   Needs Antigravity installed, also when another agent writes the script.
+
+- **Story formats** (`formats.py`, user decision 2026-12-12: "creative but professional", the look stays, the story changes):
+  `engine/briefs/formats/<id>.json` = price-tour, one-question, step-by-step, myth-or-fact, a-or-b, check-first (example scenes, "useFor", "must").
+  `start_draft` stores `state.variety` = allowed formats (not those of the last 2 Shorts) + background order / opening / ending of the
+  last one; the prompt lists them and the job folder gets `reference/format-<id>.json` (the template there has no scenes: agents
+  copied them). `run_auto_short` checks format, "must", max 1 plain card, photo in first + last scene, other background order;
+  a script that fails goes back to the agent at most twice (`fix_variety`, step `fixing`), then the run stops with the reason.
+  `state.variety` is dropped once passed and on a person's own revision (their wish wins). New scene types in `OrangeShort.tsx`:
+  `number`, `step`, `answer`, `myth`, `versus` (split screen, second picture in `bg.photoB`); `title` has `place: "low"`. Openings/endings are only asked for in the prompt, not enforced.
 
 ### Stages (per slug, `stage_of`)
 `script` (script awaiting approval) → `photos` (photos missing) → `render` (ready to render) → `review` (video made, not approved yet) → `ready` (ready to post).
@@ -164,7 +175,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 | Dashboard state per video | `data/<slug>.json` (`scriptApproved`, `videoApproved`, `photoSearch`, `request`, `history`) |
 | Agent instructions | `agent/` (`CLAUDE.md` + `RULES.md`, copied into every job folder) · adapters `agents.py` |
 | Briefs | `WORK/briefs/<slug>.json` — schema in `engine/briefs/README.md`, template `engine/briefs/_template.json` |
-| Composition | `engine/src/orange/OrangeShort.tsx` (data-driven "Editorial Orange"), registered in `engine/src/Root.tsx`. Keep text out of the lowest 380 px: the platforms put their own name and caption there |
+| Composition | `engine/src/orange/OrangeShort.tsx` (data-driven "Editorial Orange"), registered in `engine/src/Root.tsx`. Keep text out of the lowest 470 px: the platforms put their own name and caption there |
 | Pipeline | `engine/scripts/make_video.py <slug> [--check] [--step voice\|render\|qc\|pack] [--force-voice] [--allow-draft]` |
 | Outputs | `WORK/out/<slug>.mp4`, `-qc.jpg`, `-qc.md`, `-posting.md` |
 | Photos | `WORK/public/images/<slug>/bg-N.jpg` (Remotion gets `--public-dir=WORK/public`) |
@@ -189,8 +200,8 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 246 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
-python tests\test_publish.py     # 112 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
+python tests\test_server.py      # 272 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_publish.py     # 114 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
 python tests\demo_publish.py     # try the Publish window by hand: http://127.0.0.1:3940/#/ready, nothing is posted
                                  #   (add --login to try Settings > Publishing; stop the demo before test_server.py: both use port 3940)
 python tests\test_update.py      # update mechanism on throw-away git repos

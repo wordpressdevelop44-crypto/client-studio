@@ -126,12 +126,31 @@ def made_folder():
     return Path.home() / ".gemini" / "antigravity-cli" / "brain"
 
 
+IMAGE_TYPES = (".jpg", ".jpeg", ".png", ".webp")
+
+
+def base_name(stem):
+    """"hoi_an_street_final_1797059445650" -> "hoi_an_street": the name without its time stamp."""
+    return re.sub(r"(_(final|v?\d+))+$", "", stem.lower())
+
+
+def locate(path, since):
+    """Agents sometimes copy the long folder or file name of their own picture wrong (seen 2026-12-12: 2 of 4).
+    Then look for the new picture with that name in Antigravity's folder. Returns the path to use."""
+    p = Path(str(path))
+    if not str(path).strip() or p.is_file() or p.suffix.lower() not in IMAGE_TYPES:
+        return p
+    new = [f for f in made_folder().glob("*/*") if f.suffix.lower() in IMAGE_TYPES and f.is_file() and f.stat().st_mtime >= since - 5]
+    same = [f for f in new if f.name.lower() == p.name.lower()] or [f for f in new if base_name(f.stem) == base_name(p.stem)]
+    return max(same, key=lambda f: f.stat().st_mtime) if same else p
+
+
 def made_picture(path, job, since):
     """Bytes of a picture the agent says it made, or ValueError."""
-    p = Path(str(path)).resolve()
+    p = locate(path, since).resolve()
     if not any(root.resolve() in p.parents for root in (made_folder(), Path(job))):
         raise ValueError("the picture is not in Antigravity's own folder")
-    if p.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp") or not p.is_file():
+    if p.suffix.lower() not in IMAGE_TYPES or not p.is_file():
         raise ValueError("no picture at that place")
     if p.stat().st_mtime < since - 5 or p.stat().st_size > MAX_BYTES:
         raise ValueError("not a new picture")

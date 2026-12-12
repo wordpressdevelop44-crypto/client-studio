@@ -10,8 +10,10 @@ import type { Caption } from "@remotion/captions";
 export type Cue = string | number;
 
 export type Bg =
-  | { photo: string; zoom?: [number, number]; panX?: [number, number] }
-  | { color: "navy" | "cream" }
+  // light: how bright the photo is behind the headline (0-255), measured by make_video.py
+  | { photo: string; zoom?: [number, number]; panX?: [number, number]; light?: number; photoB?: string; lightB?: number }
+  // photoB (versus scenes): the picture of the right half; a half without a picture is plain
+  | { color: "navy" | "cream"; photoB?: string; lightB?: number }
   // phone-width capture of one section of a dreamsalesjobs.com page; it scrolls slowly behind the scene
   | { page: string; url: string; section?: string; pageWidth?: number; pageHeight?: number };
 
@@ -32,6 +34,8 @@ export type TitleScene = BaseScene & {
   headline: HeadlineLine[];
   sub?: TextItem;
   note?: TextItem;
+  /** low = the text sits just above the captions, so the photo's subject stays free. Default: high. */
+  place?: "high" | "low";
 };
 
 export type StepsScene = BaseScene & {
@@ -54,7 +58,65 @@ export type ChecklistScene = BaseScene & {
   items: TextItem[];
 };
 
-export type BriefScene = TitleScene | StepsScene | ChipsScene | ChecklistScene;
+/** One listed number, very large, low on a full photo. The headline says what it is. */
+export type NumberScene = BaseScene & {
+  type: "number";
+  headline: HeadlineLine[];
+  value: string; // "35,000"
+  unit?: string; // "VND"
+  valueCue?: Cue;
+  sub?: TextItem;
+};
+
+/** One stop of a journey: a line of numbered dots (n of `of`) that moves on from scene to scene. */
+export type StepScene = BaseScene & {
+  type: "step";
+  n: number;
+  of: number;
+  headline: HeadlineLine[];
+  sub?: TextItem;
+};
+
+/** The question stays pinned at the top while one more part of the answer appears. */
+export type AnswerScene = BaseScene & {
+  type: "answer";
+  question: string;
+  headline: HeadlineLine[];
+  sub?: TextItem;
+  parts?: TextItem[];
+};
+
+/** A common wrong idea that gets crossed out, then the fact (the headline). */
+export type MythScene = BaseScene & {
+  type: "myth";
+  claim: string;
+  verdict?: string; // default "Not quite"
+  verdictCue?: Cue;
+  headline: HeadlineLine[];
+  sub?: TextItem;
+};
+
+export type Side = { label: string; points?: TextItem[] };
+
+/** Split screen: left = a (bg.photo), right = b (bg.photoB). focus widens one side and shows only its points. */
+export type VersusScene = BaseScene & {
+  type: "versus";
+  a: Side;
+  b: Side;
+  focus?: "a" | "b";
+  headline: HeadlineLine[];
+};
+
+export type BriefScene =
+  | TitleScene
+  | StepsScene
+  | ChipsScene
+  | ChecklistScene
+  | NumberScene
+  | StepScene
+  | AnswerScene
+  | MythScene
+  | VersusScene;
 
 /** Added by scripts/make_video.py after generating the voiceover. */
 export type VoiceData = {

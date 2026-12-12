@@ -1,0 +1,112 @@
+{
+  "format": "step-by-step",
+  "name": "Step by step",
+  "useFor": "a process with an order: visa, applying, the first week",
+  "story": "A journey line with numbered stops moves on from scene to scene until the last stop.",
+  "must": "3 or 4 \"step\" scenes in a row, n = 1, 2, 3 ... and the same \"of\" in all of them. No \"checklist\" scene.",
+  "scenes": [
+    {
+      "type": "title",
+      "pill": "<topic>",
+      "bg": {
+        "photo": "bg-1.jpg"
+      },
+      "voiceover": "<hook: where the journey starts>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<hook>",
+          "accent": true
+        }
+      ]
+    },
+    {
+      "type": "step",
+      "pill": "<stage>",
+      "bg": {
+        "photo": "bg-2.jpg"
+      },
+      "n": 1,
+      "of": 3,
+      "voiceover": "<what happens at this stop>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<step>",
+          "accent": true
+        }
+      ],
+      "sub": {
+        "text": "<detail from the source>"
+      }
+    },
+    {
+      "type": "step",
+      "pill": "<stage>",
+      "bg": {
+        "photo": "bg-3.jpg"
+      },
+      "n": 2,
+      "of": 3,
+      "voiceover": "<what happens at this stop>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<step>",
+          "accent": true
+        }
+      ],
+      "sub": {
+        "text": "<detail from the source>"
+      }
+    },
+    {
+      "type": "step",
+      "pill": "<stage>",
+      "bg": {
+        "photo": "bg-4.jpg"
+      },
+      "n": 3,
+      "of": 3,
+      "voiceover": "<what happens at this stop>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<step>",
+          "accent": true
+        }
+      ],
+      "sub": {
+        "text": "<detail from the source>"
+      }
+    },
+    {
+      "type": "title",
+      "pill": "<closing>",
+      "bg": {
+        "photo": "bg-5.jpg"
+      },
+      "voiceover": "<closing line>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<closing>",
+          "accent": true
+        }
+      ],
+      "sub": {
+        "text": "dreamsalesjobs.com"
+      }
+    }
+  ]
+}

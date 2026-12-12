@@ -12,10 +12,10 @@ Brief format: `README.md` next to the template the request names (scene types, f
 1. **Facts.** Read the source page(s) in the request, or the client's site: dreamsalesjobs.com
    `recruitment-facts` and `blog/` pages carry dated confirmations. Collect only facts stated there, with their dates.
 2. **Draft the brief.** Copy the template to `<slug>.json` with `"status": "draft"`.
-   - 5–6 scenes, about 60–85 words of voiceover: hook (scene 1) → secondary hook (start of scene 2) → 2–3 sourced facts →
-     "check first" checklist → soft closing question. Follow "Hooks" below.
-   - Use the 4 scene types. Backgrounds: a photo in at least 4 scenes (always the hook and the closing question), a navy or cream
-     card only for the checklist or a big-number scene, at most one website scene. Headline lines short (≤ ~12 characters at default size).
+   - 5–7 scenes, about 60–85 words of voiceover. Follow "Story" and "Hooks" below.
+   - Backgrounds: photos. At most ONE scene with a plain navy or cream card in the whole Short (none is fine too), never the
+     hook or the ending; at most one website scene. Lists and numbers also work on a photo.
+     Headline lines short (≤ ~12 characters at default size).
    - Fill `facts`, `sources`, `sourceLine`, `posting`.
    - Posting: Instagram max 5 hashtags; 3 X posts ≤ 280 characters by X counting (links count 23, arrows/bullets count 2: use "-"),
      sentences ≤ 12 words, the link only in `xReply`.
@@ -37,6 +37,24 @@ Brief format: `README.md` next to the template the request names (scene types, f
    for which no picture can be found or made get a moving design background, so every scene must read well on a navy or cream card. Your check
    command must therefore pass with no PROBLEM (other than missing photos/captures), or the video is not made. Rendering is not your job.
 
+## Story (Shorts)
+The look is fixed (colours, fonts, source line); the story is not. Two Shorts in a row must not feel like the same video.
+- **Format**: the request lists the formats you may use now. Pick the one that fits the topic, set `"format"` to its id and build
+  the scenes the way its `reference/format-<id>.json` shows ("must" is checked by the dashboard). Text in `<...>` is a
+  placeholder: replace it. You may add or leave out a scene when the story needs it.
+- A "check first" list is not a standard part. Only the `check-first` format has one, for topics about preparation.
+- **Opening**: set `"opening"` to `question`, `number`, `situation` (an everyday moment: "It's 8 a.m. in Hoi An. Coffee first.")
+  or `myth` (a common wrong idea, without claiming how many people believe it). Vary it.
+- **Ending**: set `"ending"` to `question`, `tip` (one practical thing to do, from the source) or `guide` (read the full guide on
+  dreamsalesjobs.com). Vary it.
+- `myth-or-fact`: only wrong ideas that the source itself corrects. State the claim neutrally, never mock the viewer, never say who or
+  how many people believe it. `a-or-b`: the same number of points for both sides, both fair; the viewer chooses.
+- Write the way a helpful person talks: one idea per scene, concrete things (the café, the street, the document that the source
+  names) before general words. Each scene must make people want the next one. Never invent a detail, person or story to get there.
+- Do not repeat the same sentence shape in every scene ("X is listed at Y. Z is listed at Y."). Vary length and rhythm.
+- At most one scene that stands out (the biggest number, the one card, a website scene). Creative, never noisy: no jokes about
+  the facts, no slang, no exclamation marks.
+
 ## Hooks (Shorts and posts)
 The first line decides if people keep watching or reading.
 - **Hook** (first line, read in 3–5 seconds, ≤ ~10 words): anyone in the audience understands it at once
@@ -56,6 +74,7 @@ The first line decides if people keep watching or reading.
   incentives, "uncapped" or "on-target", with or without figures. These words anywhere in the brief or post stop the automatic
   run (the check command reports them). No income promises. Also avoid "advance" in other senses (say "beforehand").
 - Never invent stats, quotes, testimonials or stories.
+- Keep the source's own strength: "check X separately" is not "X costs extra", "listed" is not "guaranteed".
 - Prices: "about / advertised / listed", and say they vary.
 
 ## Never

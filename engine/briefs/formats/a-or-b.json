@@ -1,0 +1,157 @@
+{
+  "format": "a-or-b",
+  "name": "A or B",
+  "useFor": "choosing between two things the source compares: two roles, two towns, two ways to prepare",
+  "story": "Split screen. First both sides, then each side gets its turn while the other steps back. Neutral: the viewer chooses.",
+  "must": "At least 3 \"versus\" scenes with the same two labels and the same \"photo\" (left) and \"photoB\" (right): one without \"focus\", then one with \"focus\": \"a\" and one with \"focus\": \"b\". No \"checklist\" scene. Name a winner only if the source does. Labels are short (\"Holiday\", \"VIP resort\"). A headline never repeats a label: with \"focus\" it says what that side asks for or gives. Points show only where the sides differ.",
+  "scenes": [
+    {
+      "type": "title",
+      "pill": "<topic>",
+      "bg": {
+        "photo": "bg-1.jpg"
+      },
+      "voiceover": "<hook: the choice>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<hook>",
+          "accent": true
+        }
+      ]
+    },
+    {
+      "type": "versus",
+      "pill": "<topic>",
+      "bg": {
+        "photo": "bg-2.jpg",
+        "photoB": "bg-3.jpg"
+      },
+      "voiceover": "<name both sides>",
+      "headline": [
+        {
+          "text": "<the choice>"
+        }
+      ],
+      "a": {
+        "label": "<A>",
+        "points": [
+          {
+            "text": "<short fact>"
+          },
+          {
+            "text": "<short fact>"
+          }
+        ]
+      },
+      "b": {
+        "label": "<B>",
+        "points": [
+          {
+            "text": "<short fact>"
+          },
+          {
+            "text": "<short fact>"
+          }
+        ]
+      }
+    },
+    {
+      "type": "versus",
+      "pill": "<topic>",
+      "bg": {
+        "photo": "bg-2.jpg",
+        "photoB": "bg-3.jpg"
+      },
+      "voiceover": "<who or what A suits>",
+      "headline": [
+        {
+          "text": "<what it asks for>"
+        }
+      ],
+      "a": {
+        "label": "<A>",
+        "points": [
+          {
+            "text": "<short fact>"
+          },
+          {
+            "text": "<short fact>"
+          }
+        ]
+      },
+      "b": {
+        "label": "<B>",
+        "points": [
+          {
+            "text": "<short fact>"
+          },
+          {
+            "text": "<short fact>"
+          }
+        ]
+      },
+      "focus": "a"
+    },
+    {
+      "type": "versus",
+      "pill": "<topic>",
+      "bg": {
+        "photo": "bg-2.jpg",
+        "photoB": "bg-3.jpg"
+      },
+      "voiceover": "<who or what B suits>",
+      "headline": [
+        {
+          "text": "<what it asks for>"
+        }
+      ],
+      "a": {
+        "label": "<A>",
+        "points": [
+          {
+            "text": "<short fact>"
+          },
+          {
+            "text": "<short fact>"
+          }
+        ]
+      },
+      "b": {
+        "label": "<B>",
+        "points": [
+          {
+            "text": "<short fact>"
+          },
+          {
+            "text": "<short fact>"
+          }
+        ]
+      },
+      "focus": "b"
+    },
+    {
+      "type": "title",
+      "pill": "<closing>",
+      "bg": {
+        "photo": "bg-4.jpg"
+      },
+      "voiceover": "<closing line>",
+      "headline": [
+        {
+          "text": "<short>"
+        },
+        {
+          "text": "<closing>",
+          "accent": true
+        }
+      ],
+      "place": "low",
+      "sub": {
+        "text": "dreamsalesjobs.com"
+      }
+    }
+  ]
+}
