@@ -49,7 +49,8 @@ h1, h2, h3 { margin: 0; line-height: 1.25; }
 
 /* --------------------------------------------------------------- main */
 .main { flex: 1; overflow-y: auto; padding: 32px 40px 90px; }
-.main > * { max-width: 1120px; margin-left: auto; margin-right: auto; }
+.main > * { max-width: 1120px; }
+#main > * { margin-left: auto; margin-right: auto; }   /* #main: a box with its own "margin: 0 0 16px" stays centred too */
 .empty { color: var(--muted); padding: 120px 20px; text-align: center; font-size: 15px; }
 .head { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; margin-bottom: 22px; }
 .eyebrow { font-size: 11px; text-transform: uppercase; letter-spacing: 1.2px; color: var(--orange-d); font-weight: 700; margin-bottom: 4px; }
