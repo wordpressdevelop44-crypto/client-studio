@@ -1,6 +1,8 @@
 """Try the Publish window safely: a separate dashboard with a sample Short and a pretend Meta, all on this computer.
 
-    python tests/demo_publish.py        ->  http://127.0.0.1:3940/#/ready
+    python tests/demo_publish.py           ->  http://127.0.0.1:3940/#/ready
+    python tests/demo_publish.py --login   ->  not connected yet: try Settings > Publishing first
+                                              (App ID 123456789, Configuration ID 987654321, App Secret: 16 times "ab")
 
 Nothing is posted and the real work folder is not changed (its newest finished video is only copied, to have something
 to look at). Everything here is thrown away on Ctrl+C.
@@ -30,6 +32,8 @@ if __name__ == "__main__":
         threading.Thread(target=fake_meta.serve(META).serve_forever, daemon=True).start()
         env = {**os.environ, "CLIENT_STUDIO_HOME": str(work), "CLIENT_STUDIO_PORT": str(PORT), "CLIENT_STUDIO_TEST": "1",
                "CLIENT_STUDIO_META_URL": f"http://127.0.0.1:{META}"}
+        if "--login" in sys.argv:
+            env["CLIENT_STUDIO_META_LOGIN"] = "1"
         env.pop("CLIENT_STUDIO_FAKE_RENDER", None)
         print(f"Publish demo: http://127.0.0.1:{PORT}/#/ready   (Ctrl+C to stop)", flush=True)
         subprocess.run([sys.executable, str(fixtures.ROOT / "server.py")], env=env)

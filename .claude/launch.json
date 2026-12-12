@@ -16,6 +16,23 @@
         "C:/Proyek/client-studio/tests/demo_publish.py"
       ],
       "port": 3940
+    },
+    {
+      "name": "connect-demo",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "C:/Proyek/client-studio/tests/demo_publish.py",
+        "--login"
+      ],
+      "port": 3940
+    },
+    {
+      "name": "publish-trial",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "C:/Proyek/client-studio/tests/trial_meta.py"
+      ],
+      "port": 3942
     }
   ]
 }

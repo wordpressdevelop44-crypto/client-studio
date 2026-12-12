@@ -1625,7 +1625,7 @@ PUBLISHER = publish.Publisher(
     platform_on=lambda pf: get_settings()["platforms"][pf]["on"],
     text_rules=text_rules,
     mark=lambda slug, pf: mark_posted("short", slug, pf, True, by_dashboard=True),
-    log=log_event)
+    log=log_event, port=PORT)
 
 
 # ------------------------------------------------------------------ http ----
@@ -1638,6 +1638,8 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "ClientStudio/1.0"
 
     def log_message(self, fmt, *args):  # quiet console
+        if getattr(self, "path", "").startswith("/auth/"):
+            return                          # the address holds a one-time login code
         if not (self.path.startswith(("/api/videos", "/api/video/", "/media/"))
                 or (self.command == "GET" and self.path.startswith(("/api/plan", "/api/posts", "/api/post/", "/api/ready")))):
             sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
@@ -1670,6 +1672,10 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(self.server, "phone", False):
             return origin in (None, f"http://{self.server.phone_host}")
         return origin in (None, f"http://{HOST}:{PORT}", f"http://localhost:{PORT}")
+
+    def own_host(self):
+        """The request names this computer itself (blocks DNS-rebinding tricks)."""
+        return (self.headers.get("Host") or "") in (f"{HOST}:{PORT}", f"localhost:{PORT}")
 
     def drain(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -1721,7 +1727,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_html(phone.login_page())
             return False
-        if path.startswith(("/api/phone", "/api/publish")) or "/open-folder/" in path + "/":
+        if path.startswith(("/api/phone", "/api/publish", "/api/meta", "/auth/")) or "/open-folder/" in path + "/":
             self.drain()
             self.fail("This works only on the computer itself.", 403)
             return False
@@ -1792,6 +1798,20 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 4 and parts[:3] == ["api", "publish", "preview"]:
             video = PUBLISHER.preview(parts[3].removesuffix(".mp4"))
             return self.send_file(video) if video else self.fail("Not found", 404)
+        # --- connection to Meta (Settings > Publishing), computer only (phone_gate refuses it from a phone)
+        if parts == ["api", "meta"]:
+            return self.send_json(PUBLISHER.client.status()) if self.own_host() else self.fail("Forbidden", 403)
+        if parts == ["auth", "meta", "callback"]:             # the browser comes back from facebook.com
+            if not self.own_host():
+                return self.fail("Forbidden", 403)
+            PUBLISHER.client.finish_login(dict(urllib.parse.parse_qsl(url.query)))
+            self.send_response(303)
+            self.send_header("Location", f"http://{HOST}:{PORT}/#/settings/publishing")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if parts == ["api", "setup"]:
             checks = maintenance.setup_checks(ENGINE, WORK, agents.detect(agent_id()))
             return self.send_json({"checks": checks, "update": maintenance.update_status(STUDIO),
@@ -2030,6 +2050,30 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.fail(str(e))
             return self.send_json({"ok": True, "item": item})
+
+        # --- connection to Meta. Like publishing: a request without Origin is refused
+        if len(parts) == 3 and parts[:2] == ["api", "meta"]:
+            b, what, link = self.json_body(), parts[2], PUBLISHER.client
+            if not self.headers.get("Origin") or not self.own_host():
+                return self.fail("Forbidden", 403)
+            try:
+                if what in ("app", "connect", "choose", "disconnect") and PUBLISHER.busy():
+                    raise ValueError("A Short is being published right now. Wait until it is finished.")
+                if what == "app":
+                    link.save_app(b.get("appId"), b.get("configId"), b.get("appSecret"))
+                elif what == "connect":
+                    return self.send_json({"ok": True, "url": link.login_url()})
+                elif what == "choose":
+                    link.choose(b.get("pageId"))
+                elif what == "test":
+                    link.test()
+                elif what == "disconnect":
+                    link.disconnect(bool(b.get("forgetApp")))
+                else:
+                    return self.fail("Not found", 404)
+            except ValueError as e:
+                return self.fail(str(e), 409)
+            return self.send_json({"ok": True, **link.status()})
 
         # --- publish to Instagram / Facebook. Only from the dashboard page itself: a request without Origin is refused
         if len(parts) == 3 and parts[:2] == ["api", "publish"]:

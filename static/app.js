@@ -1207,9 +1207,84 @@ function renderSettings() {
       <button type="button" class="btn ghost" data-sact="discard">Discard</button>
       <button type="submit" class="btn primary">Save settings</button></div>
     </form>
+    ${metaCard()}
     ${phoneCard()}`;
+  loadMeta();
   loadPhone();
 }
+
+// Connection to Instagram and Facebook (the server refuses /api/meta from a phone). Works at once, not with "Save settings".
+let metaInfo = null, metaEdit = false;
+function drawMeta() { const box = $("#metaCard"); if (box) box.outerHTML = metaCard(); }
+async function loadMeta() {
+  try { metaInfo = await api("/api/meta"); } catch (e) { metaInfo = { blocked: true }; }
+  drawMeta();
+  if (location.hash === "#/settings/publishing") {      // back from the Facebook login
+    $("#metaCard")?.scrollIntoView({ block: "center" });
+    history.replaceState(null, "", "#/settings");
+  }
+}
+function metaCard() {
+  const m = metaInfo, wrap = (html) => `<section class="card" id="metaCard"><h2>Publishing <span class="muted small">(Instagram + Facebook)</span></h2>${html}</section>`;
+  if (!m) return wrap(`<p class="muted">Loading…</p>`);
+  if (m.blocked) return wrap(`<p class="muted" style="margin-top:0">The connection is managed on the computer.</p>`);
+  const note = m.note ? `<p class="meta-note ${m.note.ok ? "ok" : "bad"}" role="status">${esc(m.note.text)}</p>` : "";
+  if (m.connected) return wrap(`${note}
+    ${m.problem ? `<p class="bad-note">Needs reconnecting: ${esc(m.problem)}</p>` : ""}
+    <div class="sys">
+      <div><span>Facebook Page</span><b>${esc(m.page)}</b></div>
+      <div><span>Instagram</span><b>${esc(m.instagram)}</b></div>
+      ${m.since ? `<div><span>Connected since</span>${esc(m.since)}</div>` : ""}
+    </div>
+    <p class="muted small">Nothing is posted by itself. Every Short needs your confirmation in Ready to post.</p>
+    <div class="row">${m.problem && m.app ? `<button type="button" class="btn primary" data-meta="connect">Reconnect</button>` : ""}
+      <button type="button" class="btn" data-meta="test">Test connection</button>
+      <button type="button" class="btn ghost danger" data-meta="disconnect">Disconnect</button></div>`);
+  if (m.choose.length) return wrap(`${note}
+    <div class="meta-pages">${m.choose.map((p) => `<button type="button" class="btn" data-meta="choose" data-id="${esc(p.id)}"><b>${esc(p.name)}</b> · ${esc(p.instagram)}</button>`).join("")}</div>`);
+  if (m.app && !metaEdit) return wrap(`${note}
+    <p class="muted" style="margin-top:0">Click Connect, log in on facebook.com and allow the access. Your password is typed only there; the dashboard never sees it.</p>
+    <div class="sys"><div><span>Meta app</span><b>${esc(m.app.name || "App")}</b> <code>${esc(m.app.id)}</code></div></div>
+    <div class="row" style="margin-top:12px"><button type="button" class="btn primary" data-meta="connect">Connect</button>
+      <button type="button" class="btn ghost" data-meta="edit">Change app details</button>
+      <button type="button" class="btn ghost danger" data-meta="forget">Remove app details</button></div>`);
+  return wrap(`${note}
+    <p class="muted" style="margin-top:0">Not connected. Copy these three from your app on developers.facebook.com.
+      The App Secret is encrypted on this computer and never shown again.</p>
+    <form id="metaForm" autocomplete="off">
+      <div class="grid2">
+        <label>App ID<input name="appId" inputmode="numeric" value="${esc(m.app?.id || "")}" required></label>
+        <label>Configuration ID<input name="configId" inputmode="numeric" value="${esc(m.app?.configId || "")}" required></label>
+      </div>
+      <label>App Secret<input name="appSecret" type="password" autocomplete="new-password" spellcheck="false" required></label>
+      <div class="row"><button type="submit" class="btn primary">Save app details</button>
+        ${metaEdit ? `<button type="button" class="btn ghost" data-meta="cancel-edit">Cancel</button>` : ""}</div>
+    </form>`);
+}
+document.addEventListener("submit", async (e) => {
+  if (e.target.id !== "metaForm") return;
+  e.preventDefault();
+  const f = e.target, btn = f.querySelector("[type=submit]");
+  btn.disabled = true;
+  try {
+    metaInfo = await post("/api/meta/app", { appId: f.appId.value, configId: f.configId.value, appSecret: f.appSecret.value });
+    metaEdit = false; drawMeta(); toast("App details saved");
+  } catch (err) { btn.disabled = false; toast(err.message, true); }
+});
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-meta]"); if (!b) return;
+  const what = b.dataset.meta;
+  if (what === "edit" || what === "cancel-edit") { metaEdit = what === "edit"; drawMeta(); return; }
+  if (what === "disconnect" && !(await ask("Disconnect Instagram and Facebook?\n\nThe saved access is deleted from this computer and taken back at Meta. Posts that are already online stay online.", { ok: "Disconnect", danger: true }))) return;
+  if (what === "forget" && !(await ask("Remove the app details?\n\nYou will need the App Secret again to connect.", { ok: "Remove", danger: true }))) return;
+  if (what === "connect" && renderSettings.dirty && !(await ask("Leave without saving?\n\nThe other settings on this page have changes that are not saved yet.", { ok: "Leave", danger: true }))) return;
+  b.disabled = true;
+  try {
+    if (what === "connect") { const r = await post("/api/meta/connect"); location.href = r.url; return; }
+    metaInfo = await post(`/api/meta/${what === "forget" ? "disconnect" : what}`, { pageId: b.dataset.id, forgetApp: what === "forget" });
+    drawMeta();
+  } catch (err) { b.disabled = false; toast(err.message, true); }
+});
 
 // Phone access over the home Wi-Fi: switched on/off and the code shown only on the computer (the server refuses
 // /api/phone from a phone). Changes apply at once, not with "Save settings".

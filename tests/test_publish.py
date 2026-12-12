@@ -4,7 +4,7 @@ Nothing reaches the internet, no real account or client data is used.
     python tests/test_publish.py
 Exit code 0 = all passed.
 """
-import io, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request, zipfile
+import io, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -351,6 +351,145 @@ def secret_tests(srv):
     import meta as m
     os.environ.update(CLIENT_STUDIO_TEST="1", CLIENT_STUDIO_META_URL="http://evil.example:80")
     check("test address only on this computer", m.Client().graph == "https://graph.facebook.com")
+    import socket
+    real, tries, m.CONNECT_PAUSE = socket.create_connection, [], 0
+    os.environ["CLIENT_STUDIO_META_URL"] = M
+
+    def flaky(*a, **k):
+        tries.append(1)
+        if len(tries) % 10 <= bad:
+            raise TimeoutError("hung")
+        return real(*a, **k)
+
+    def ask():
+        tries.clear()
+        try:
+            return m.Client()._graph("_test", {})
+        except m.MetaError as e:
+            return e
+    socket.create_connection = flaky
+    try:
+        bad = 2
+        answer = ask()
+        check("connection that hangs is opened again", isinstance(answer, dict) and len(tries) == 3, (answer, tries))
+        bad = 9
+        answer = ask()
+        check("no connection at all: certain that nothing was sent", isinstance(answer, m.MetaError) and not answer.lost
+              and answer.kind == "temporary" and len(tries) == m.CONNECT_TRIES, (answer, tries))
+    finally:
+        socket.create_connection = real
+
+
+def login_tests(srv):
+    print("\n== I. Connect (login at a pretend Facebook)")
+    srv.stop()
+    srv.start(CLIENT_STUDIO_META_LOGIN="1")
+    steer(reset=True)
+    file = DATA / "_meta.json"
+    app = {"appId": fake_meta.APP, "configId": fake_meta.CONFIG, "appSecret": fake_meta.SECRET}
+    secret_texts = [x.encode() for x in (fake_meta.TOKEN, fake_meta.USER, fake_meta.SHORT, fake_meta.CODE, fake_meta.SECRET)]
+    status = lambda: call("/api/meta")[1]
+    go = lambda what, b=None, **k: call(f"/api/meta/{what}", b or {}, **k)
+    LOCAL = B.replace("127.0.0.1", "localhost")
+
+    def back(query):
+        """Open the return address like the browser does; -> where it sends us."""
+        class Stay(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        try:
+            urllib.request.build_opener(Stay).open(f"{LOCAL}/auth/meta/callback?{urllib.parse.urlencode(query)}", timeout=30)
+        except urllib.error.HTTPError as e:
+            return e.headers.get("Location")
+
+    def login(**query):
+        url = go("connect")[1]["url"]
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+        back({"state": q["state"], **(query or {"code": fake_meta.CODE})})
+        return url, q
+
+    check("starts not connected", not status()["connected"] and status()["app"] is None and not call("/api/ready")[1]["publish"]["connected"])
+    check("connect needs the app details", go("connect")[0] == 409)
+    check("no Origin refused", go("app", app, origin=None)[0] == 403 and go("disconnect", origin=None)[0] == 403)
+    check("foreign Origin refused", go("app", app, origin="http://evil.example")[0] == 403)
+    check("foreign Host refused", call("/api/meta", headers={"Host": "evil.example"})[0] == 403)
+    check("app id must be a number", go("app", {**app, "appId": "abc"})[0] == 409)
+    wrong = go("app", {**app, "appSecret": "cd" * 16})
+    check("wrong secret refused, not echoed", wrong[0] == 409 and "cd" * 16 not in json.dumps(wrong[1]) and not file.exists(), wrong)
+    saved = go("app", app)
+    check("app details saved", saved[0] == 200 and saved[1]["app"]["name"] == "Test App" and not saved[1]["connected"], saved)
+    url, q = login()
+    check("login address: app, configuration, localhost, no secret", q["client_id"] == fake_meta.APP and q["config_id"] == fake_meta.CONFIG
+          and q["redirect_uri"] == f"{LOCAL}/auth/meta/callback" and fake_meta.SECRET not in url and len(q["state"]) > 30, url)
+    st = status()
+    check("connected, right accounts", st["connected"] and st["page"] == "Test Page" and st["instagram"] == "@test_account" and st["note"]["ok"], st)
+    check("ready to publish", call("/api/ready")[1]["publish"]["connected"])
+    go("disconnect")
+    check("disconnect: told Meta, tokens gone, app kept", meta()["revoked"] and not status()["connected"] and status()["app"]
+          and "tokens" not in json.loads(steady(lambda: file.read_text(encoding="utf-8"))), status())
+    steer(reset=True)
+    back({"state": q["state"], "code": fake_meta.CODE})
+    back({"state": "made-up", "code": fake_meta.CODE})
+    back({"code": fake_meta.CODE})
+    check("used, made-up or missing state: nothing happens", not status()["connected"])
+    check("goes back to Settings", back({"state": "x"}) == f"{B}/#/settings/publishing")
+    login(error="access_denied")
+    check("cancelled login", not status()["connected"] and "cancelled" in status()["note"]["text"], status())
+    login(code="wrong")
+    note = status()["note"]["text"]
+    check("wrong code: error without the secret", not status()["connected"] and fake_meta.SECRET not in note and "(hidden)" in note, note)
+    steer(denied=["pages_manage_posts"])
+    login()
+    check("missing permission is named", not status()["connected"] and "pages_manage_posts" in status()["note"]["text"], status())
+    steer(denied=[], pages=[])
+    login()
+    check("no Page shared", "any Page" in status()["note"]["text"], status())
+    steer(pages=[{"id": "5", "name": "Lonely"}])
+    login()
+    check("Page without Instagram", not status()["connected"] and "Lonely" in status()["note"]["text"], status())
+    second = {"id": "2002", "name": "Second", "instagram_business_account": {"id": "2784", "username": "second"}}
+    steer(pages=[*fake_meta.PAGES, second])
+    login()
+    check("several Pages: the person chooses", not status()["connected"] and [p["name"] for p in status()["choose"]] == ["Test Page", "Second"], status())
+    check("unknown Page refused", go("choose", {"pageId": "999"})[0] == 409)
+    go("choose", {"pageId": "2002"})
+    check("chosen Page connected", status()["page"] == "Second" and status()["instagram"] == "@second" and not status()["choose"], status())
+    check("change of app refused while connected", go("app", app)[0] == 409)
+    check("test connection", go("test")[1]["note"]["ok"])
+    steer(revoked=True)
+    r = go("test")[1]
+    check("removed at Facebook: needs reconnecting", not r["note"]["ok"] and r["problem"], r)
+    steer(revoked=False)
+    srv.stop()
+    srv.start(CLIENT_STUDIO_META_LOGIN="1")
+    check("still connected after a restart", status()["connected"] and go("test")[1]["problem"] is None, status())
+    cookie = {"Cookie": "cs_phone=x"}
+    call("/api/phone", {"enabled": True})
+    code = call("/api/phone")[1]["code"]
+    P = f"http://127.0.0.1:{PORT + 1}"
+
+    class Keep(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    try:
+        urllib.request.build_opener(Keep).open(urllib.request.Request(P + "/phone/login", data=f"code={code}".encode(), headers={"Origin": P}))
+    except urllib.error.HTTPError as e:
+        cookie = {"Cookie": (e.headers.get("Set-Cookie") or "").split(";")[0]}
+    check("refused from a phone", call("/api/videos", base=P, headers=cookie)[0] == 200 and call("/api/meta", base=P, headers=cookie)[0] == 403
+          and call("/api/meta/disconnect", {}, base=P, origin=P, headers=cookie)[0] == 403
+          and call("/auth/meta/callback?state=x", base=P, headers=cookie)[0] == 403)
+    call("/api/phone", {"enabled": False})
+    zipped = zipfile.ZipFile(io.BytesIO(call("/api/diagnostics.zip", raw=True)[1]))
+    check("no secret in answers, files, server output or diagnostics", not [x for x in secret_texts if
+          x in call("/api/meta", raw=True)[1] or any(x in zipped.read(n) for n in zipped.namelist())
+          or any(x in p.read_bytes() for p in WORK.rglob("*") if p.is_file())])
+    d = json.loads(file.read_text(encoding="utf-8"))
+    fixtures.write(file, {**d, "tokens": "dpapi:AAAA"})
+    r = go("test")[1]
+    check("unreadable secret: reconnect, no crash", r["problem"] and not r["note"]["ok"], r)
+    fixtures.write(file, d)
+    go("disconnect", {"forgetApp": True})
+    check("app details removed", status()["app"] is None and "secret" not in json.loads(file.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":
@@ -367,6 +506,7 @@ if __name__ == "__main__":
         failure_tests()
         restart_tests(srv)
         secret_tests(srv)
+        login_tests(srv)
     finally:
         if os.environ.get("CS_KEEP_LOG"):
             shutil.copy2(WORK / "server-output.txt", os.environ["CS_KEEP_LOG"])

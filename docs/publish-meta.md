@@ -1,8 +1,17 @@
 # Design: publish Shorts to Instagram and Facebook from the local app
 
-Status (2026-12-12): **build step 3 is done** (`publish.py`, `meta.py`, the Publish window, tests against a pretend Meta).
-Steps 1, 2, 4 and 5 are open: **no account can be connected yet, so nothing can be published and the button stays hidden.**
-The calls in `meta.py` follow Meta's docs but have not been tried with the real Meta.
+Status (2026-12-12): **build steps 1, 2 and 3 are done** (`secretbox.py`, `meta.py`, `publish.py`, Settings > Publishing, the
+Publish window). Login and one neutral test video worked **with the real Meta** on 2026-12-12, on Agus's test accounts in
+Development mode. Steps 4 (Jeff's accounts, Live mode) and 5 (texts) are open.
+
+**Result of the trial** (`tests/trial_meta.py`, 16.8 s video): both platforms published at the first try, about 1 minute for
+Instagram and 2 for Facebook. Caption, picture and the "AI content" label are visible on both; both links work. The upload copy
+was accepted as it is. Not checked: what someone without a role in the app sees, and a full-length Short.
+Facebook's own name and caption lie over the bottom of the video and cover our word captions and source line there.
+
+**Test set-up (Agus's own, not Jeff's):** Page `TestingPost` linked to Instagram `@6ud8.oy`; Meta app `Testing`, App ID
+`1811161043296182`, Configuration ID `1170665232484361`, Development mode, no business portfolio, user access token, the five
+permissions of section 7. The App Secret is not written down anywhere; Agus types it into Settings himself.
 
 Plan A only: the local, single-client app. It replaces the SaaS parts of `HANDOFF/` (PostgreSQL, Redis, workspaces,
 Next.js) for this feature. `HANDOFF/` stays as background for a possible later product.
@@ -41,11 +50,20 @@ Rules that stay true:
 
 This corrects `HANDOFF/panduan-setup-publish-pemilik.md`, stage C: a Development-mode test is **not** visible to the public.
 
-**Not stated in the pages read, so step 1 of the build must find out:**
-1. Whether `http://localhost:3838/...` is accepted as a login return address.
-2. Whether switching to Live needs a privacy policy address (likely).
-3. Which token Instagram wants for upload and publish (Meta's pages disagree: user or Page token).
-4. Exact field names for the linked Instagram account and for the link to the finished post.
+**Seen in the Meta dashboard (2026-12-12):**
+- `http://localhost` return addresses are allowed automatically, **only in Development mode**, and cannot be added to the
+  list. A Live app therefore needs another way to log in: most likely a System User token (needs a business portfolio).
+- Meta now calls "Instagram API with Facebook login" the old method. It still works, but new features come only to
+  "Unified login", which requires a business portfolio. Compare both before setting up Jeff's accounts.
+
+- The internet connection to Meta sometimes hangs before it opens (about 1 in 4 on Agus's computer). `meta.py` opens it again, up
+  to 5 times; nothing has been sent at that point, so this can never cause a double post.
+
+**Not stated in the pages read; answers from the trial:**
+1. ~~Whether `http://localhost:3838/...` is accepted as a login return address.~~ Yes, in Development mode (see above).
+2. Whether switching to Live needs a privacy policy address (likely). **Still open.**
+3. Which token Instagram wants for upload and publish (Meta's pages disagree: user or Page token). The Page token works for everything.
+4. Exact field names: `instagram_business_account` on the Page, `permalink` (Instagram), `permalink_url` (Facebook, without the domain).
 
 ## 3. What the person sees
 
@@ -92,7 +110,7 @@ Python standard library only: no new packages.
 | `POST /api/meta/connect` | Returns the Facebook login address with a one-time `state` |
 | `GET /auth/meta/callback` | Checks `state`, swaps the code for tokens, then shows Settings |
 | `POST /api/meta/choose` `{pageId}` | Picks the Page when there are several |
-| `POST /api/meta/test` · `/api/meta/disconnect` | Checks the connection · revokes it at Meta and deletes the local tokens |
+| `POST /api/meta/test` · `/api/meta/disconnect` `{forgetApp?}` | Checks the connection (publishes nothing) · revokes it at Meta and deletes the local tokens, with `forgetApp` also the app details |
 | `POST /api/publish/prepare` `{slug}` | Runs the checks, freezes the copy, returns the preview and a one-time `confirmId` |
 | `GET /api/publish/preview/<confirmId>.mp4` | The frozen copy, shown in the window |
 | `POST /api/publish/start` `{confirmId, platforms, captions}` | Starts publishing exactly what was previewed |

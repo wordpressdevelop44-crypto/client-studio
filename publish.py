@@ -31,13 +31,13 @@ MAX_BYTES = 300 * 1024 * 1024
 
 
 class Publisher:
-    def __init__(self, data_dir, out_dir, engine, read_json, write_json, ready_item, platform_on, text_rules, mark, log):
+    def __init__(self, data_dir, out_dir, engine, read_json, write_json, ready_item, platform_on, text_rules, mark, log, port=3838):
         self.file, self.dir = data_dir / "_publish.json", data_dir / "publish"
         self.out, self.engine = out_dir, engine
         self.read_json, self.write_json = read_json, write_json
         self.ready_item, self.platform_on, self.text_rules = ready_item, platform_on, text_rules
         self.mark, self.log = mark, log
-        self.client = meta.Client()
+        self.client = meta.Client(data_dir / "_meta.json", read_json, write_json, port)
         self.api = {"instagram": meta.Instagram(self.client), "facebook": meta.Facebook(self.client)}
         self.pace = 0.002 if self.client.fake and os.environ.get("CLIENT_STUDIO_FAKE_RENDER") else 1     # tests do not wait
         self.lock = threading.RLock()             # records and confirmations
@@ -82,6 +82,10 @@ class Publisher:
     def status(self):
         c = self.client.connection()
         return {"connected": bool(c), "test": bool(self.client.fake)}
+
+    def busy(self):
+        """Something is being published, so the connection must stay as it is."""
+        return any(r.get("status") in ACTIVE for short in self.records().values() for r in short.values())
 
     def copy_of(self, r):
         return self.dir / str(r.get("file") or "-")

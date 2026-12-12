@@ -9,6 +9,8 @@ Tests steer it with POST /_test:
         steps: ig_create ig_upload ig_publish ig_state fb_create fb_upload fb_publish fb_state
         how:   500 | login | refuse | busy | lost (done, but no answer) | drop (not done, no answer) | ok
     {"stuck": true}                               videos stay "processing"
+    {"pages": [...], "denied": [...]}             the Pages and refused permissions of the next login
+The login (dialog/oauth) is a page with two links. App 123456789 with secret "ab" * 16 is the only app.
 GET /_test returns {"posts": [...], "calls": {step: n}, "bad": [...]}.
 """
 import json
@@ -17,14 +19,18 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-TOKEN = "fake-token-123"
+TOKEN = "fake-token-123"                  # of the Page
+USER, SHORT, CODE = "fake-user-token-456", "fake-short-token-789", "fake-login-code-321"
+APP, SECRET, CONFIG = "123456789", "ab" * 16, "987654321"
+PAGES = [{"id": "1001", "name": "Test Page", "instagram_business_account": {"id": "1784", "username": "test_account"}}]
+PERMISSIONS = ["instagram_basic", "instagram_content_publish", "pages_show_list", "pages_read_engagement", "pages_manage_posts"]
 LOCK = threading.Lock()
 S = {}
 
 
 def reset():
     S.clear()
-    S.update(posts=[], calls={}, bad=[], fail={}, stuck=False, items={}, n=0)
+    S.update(posts=[], calls={}, bad=[], fail={}, stuck=False, items={}, n=0, pages=PAGES, denied=[], revoked=False)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -79,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 if b.get("reset"):
                     reset()
-                S.update({k: b[k] for k in ("fail", "stuck") if k in b})
+                S.update({k: b[k] for k in ("fail", "stuck", "pages", "denied", "revoked") if k in b})
             return self.answer({"ok": True})
         if parts[0] in ("ig-api-upload", "video-upload"):
             rid, name = parts[-1], "ig_upload" if parts[0] == "ig-api-upload" else "fb_upload"
@@ -111,12 +117,59 @@ class Handler(BaseHTTPRequestHandler):
             return self.step("fb_publish", finish)
         self.answer({"error": {"code": 100, "message": "Unknown path"}}, 404)
 
+    def login_call(self, path, what, q):
+        """The calls around the login. True = answered."""
+        def no(code, text):
+            self.answer({"error": {"code": code, "message": f"{text} {q.get('client_secret')} {q.get('access_token')}"}}, 400)
+            return True
+        token = q.get("access_token")
+        if path.endswith("/dialog/oauth"):
+            back = q["redirect_uri"] + "?" + urllib.parse.urlencode({"state": q["state"]})
+            body = (f"<!doctype html><title>Pretend Facebook login</title><body style='font:18px sans-serif;margin:60px'>"
+                    f"<h1>Pretend Facebook login</h1><p><a href='{back}&code={CODE}'>Allow</a></p>"
+                    f"<p><a href='{back}&error=access_denied'>Cancel</a></p>").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+        if path.endswith("/oauth/access_token"):
+            if (q.get("client_id"), q.get("client_secret")) != (APP, SECRET):
+                return no(101, "Wrong app")
+            if q.get("grant_type") == "fb_exchange_token":
+                return self.answer({"access_token": USER}) or True if q.get("fb_exchange_token") == SHORT else no(100, "Wrong token")
+            if q.get("code") != CODE or not q.get("redirect_uri", "").startswith("http://localhost:"):
+                return no(100, "Wrong code")
+            return self.answer({"access_token": SHORT}) or True
+        if what == APP:
+            return self.answer({"id": APP, "name": "Test App"}) or True if token == f"{APP}|{SECRET}" else no(190, "Invalid app token")
+        if what == "permissions":
+            if token != USER:
+                return no(190, "Wrong user token")
+            return self.answer({"data": [{"permission": p, "status": "declined" if p in S["denied"] else "granted"}
+                                         for p in PERMISSIONS]}) or True
+        if what == "accounts":
+            return self.answer({"data": [{**p, "access_token": TOKEN} for p in S["pages"]]}) or True if token == USER else no(190, "Wrong user token")
+        if q.get("fields") in ("name", "username"):
+            return no(190, "Session expired") if S["revoked"] or token != TOKEN else self.answer({"id": what, q["fields"]: "x"}) or True
+        return False
+
+    def do_DELETE(self):
+        u = urllib.parse.urlparse(self.path)
+        if not u.path.endswith("/me/permissions") or dict(urllib.parse.parse_qsl(u.query)).get("access_token") != USER:
+            return self.answer({"error": {"code": 190, "message": "Wrong user token"}}, 400)
+        S["revoked"] = True
+        self.answer({"success": True})
+
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         rid, fields = u.path.strip("/").split("/")[-1], dict(urllib.parse.parse_qsl(u.query)).get("fields")
         if rid == "_test":
             with LOCK:
-                return self.answer({k: S[k] for k in ("posts", "calls", "bad")})
+                return self.answer({k: S[k] for k in ("posts", "calls", "bad", "revoked")})
+        if self.login_call(u.path, rid, dict(urllib.parse.parse_qsl(u.query))):
+            return
         it = S["items"].get(rid) or {}
         if fields == "status_code":
             return self.step("ig_state", lambda: {"status_code": "PUBLISHED" if it["posted"] else
