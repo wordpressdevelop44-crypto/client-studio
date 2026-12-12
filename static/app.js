@@ -25,7 +25,7 @@ const PF_SVG = {
 };
 const pfIcon = (k) => `<span class="pf" title="${esc(PLATFORMS.find((x) => x[0] === k)?.[1] || k)}">${PF_SVG[k] || esc(k)}</span>`;
 const STATUS = { idea: "Idea", progress: "In progress", ready: "Ready", posted: "Posted" };
-let route = { page: "overview" };
+let route = { page: "dashboard" };
 let current = null;          // slug of the open Short
 const lastShort = () => {    // the Short the menu opens: the one looked at last, else the newest
   let s = null; try { s = localStorage.getItem("cs-short"); } catch {}
@@ -40,6 +40,7 @@ let detailSig = "";
 let pageSig = "";
 let planFilter = "all";
 let planView = localStorage.getItem("cs-plan-view") === "calendar" ? "calendar" : "list";   // list | calendar
+let schedWeek = 0;                 // dashboard schedule: weeks from now
 let calMonth = "";                 // "YYYY-MM" shown in the calendar ("" = this month)
 const keep = {};             // user-typed values survive re-renders
 
@@ -162,6 +163,7 @@ function setDrawer(open) {
   open = open && phoneWidth.matches;
   const btn = $("#menuToggle"), label = open ? "Close menu" : "Open menu";
   if (!open && $("#drawer").contains(document.activeElement)) btn.focus();
+  if (open) document.documentElement.classList.add("drawer-moves");      // no sliding while the window is only resized
   document.documentElement.classList.toggle("drawer-open", open);
   btn.setAttribute("aria-expanded", open); btn.setAttribute("aria-label", label); btn.title = label;
   $("#main").inert = open;
@@ -173,7 +175,11 @@ $("#drawer").addEventListener("click", (e) => {
   if (a ? !$(`.subnav[data-sub="${a.dataset.route}"]`) : e.target === e.currentTarget) setDrawer(false);
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("dialog[open]")) setDrawer(false); });
-phoneWidth.addEventListener("change", () => setDrawer(false));
+$("#main").addEventListener("click", (e) => {        // dashboard: the "Needs action" number jumps to the list
+  if (!e.target.closest('a[href="#/dashboard/todo"]')) return;
+  e.preventDefault(); $("#needsAction").scrollIntoView({ block: "center", behavior: "smooth" });
+});
+phoneWidth.addEventListener("change", () => { document.documentElement.classList.remove("drawer-moves"); setDrawer(false); });
 
 /* -------------------------------------------------------------- detail */
 function onscreen(sc) {
@@ -402,7 +408,7 @@ function renderWaiting(job) {
 }
 
 
-/* ------------------------------------------------------------ overview */
+/* ----------------------------------------------------------- dashboard */
 function needsAction() {
   const what = { script: "Approve the script", photos: "Add photos", render: "Start the render", review: "Check the video" };
   const pwhat = { draft: "Approve the post", failed: "Write it again" };
@@ -418,26 +424,68 @@ function statusBadge(it) {
   return `<span class="st st-${esc(it.status)}">${esc(STATUS[it.status] || it.status)}</span>`;
 }
 
-function renderOverview(job) {
-  const [mon, sun] = weekRange(), t = today();
-  const week = plan.items.filter((i) => i.date >= mon && i.date <= sun);
-  const readyCount = ready.filter((it) => Object.values(it.platforms).some((p) => !p.posted)).length;
-  const todo = needsAction();
-  const next = plan.items.filter((i) => i.status !== "posted" && (!i.date || i.date >= t)).slice(0, 5);
-  const overdue = plan.items.filter((i) => i.status !== "posted" && i.date && i.date < t);
-  const running = job && job.running;
+/* Two weeks of the content plan, Monday first; the arrows move one week */
+function scheduleView() {
+  const t = today(), start = new Date(weekRange()[0] + "T12:00");
+  start.setDate(start.getDate() + schedWeek * 7);
+  const keys = Array.from({ length: 14 }, (_, i) => { const d = new Date(start); d.setDate(start.getDate() + i); return iso(d); });
+  const inView = plan.items.filter((i) => i.date >= keys[0] && i.date <= keys[13]).sort((a, b) => a.date.localeCompare(b.date));
+  const overdue = plan.items.filter((i) => i.status !== "posted" && i.date && i.date < t).length;
+  const undated = plan.items.filter((i) => i.status !== "posted" && !i.date).length;
+  const sugg = (plan.suggestions?.items || []).length;
+  const hints = [overdue && `<b class="bad-tx">${overdue} overdue</b>`, undated && `${undated} without a date`, sugg && `${sugg} suggested topic${sugg === 1 ? "" : "s"} waiting`].filter(Boolean);
+  return `<section class="card" aria-labelledby="schedT"><div class="card-top"><h2 id="schedT">Schedule</h2><a class="small" href="#/plan">Open content plan →</a></div>
+    <div class="cal sched"><div class="cal-head">
+      <button class="btn small ghost" data-pact="sched-move" data-n="-1" aria-label="One week back">‹</button>
+      <b>${niceDate(keys[0])} – ${niceDate(keys[13])}</b>
+      <button class="btn small ghost" data-pact="sched-move" data-n="1" aria-label="One week on">›</button>
+      ${schedWeek ? `<button class="btn small" data-pact="sched-move" data-n="0">This week</button>` : ""}
+      ${CAL_KEY}</div>
+    <div class="cal-grid">${CAL_DAYS}${keys.map((k) => calCell(k, inView.filter((i) => i.date === k), { month: k.endsWith("-01") || k === keys[0] })).join("")}</div>
+    ${calAgenda(inView)}
+    ${inView.length ? "" : `<p class="muted small" style="margin:10px 0 0">Nothing planned in these two weeks. Click + on a day to add a topic.</p>`}
+    ${hints.length ? `<p class="muted small" style="margin:10px 0 0">Also in the plan: ${hints.join(" · ")}. <a href="#/plan">Look at it</a></p>` : ""}</div></section>`;
+}
 
-  const stat = (n, l, sub, cls = "") => `<div class="stat ${cls}"><div class="stat-n">${n}</div><div class="stat-l">${l}</div><div class="stat-s">${sub}</div></div>`;
+function renderDashboard(job) {
+  const [mon, sun] = weekRange();
+  const week = plan.items.filter((i) => i.date >= mon && i.date <= sun);
+  const open = (it) => Object.values(it.platforms).some((p) => !p.posted);
+  const toPost = ready.filter(open), done = ready.filter((it) => !open(it));
+  const postedOn = ready.flatMap((it) => Object.values(it.platforms).map((p) => p.posted).filter(Boolean));
+  const postedWeek = postedOn.filter((d) => String(d).slice(0, 10) >= mon && String(d).slice(0, 10) <= sun).length;
+  const todo = needsAction();
+  const running = job && job.running;
+  const left = pendingCount();
+
+  const stat = (n, l, sub, href, cls = "") => `<a class="stat ${cls}" href="${href}"><div class="stat-n">${n}</div><div class="stat-l">${l}</div><div class="stat-s">${sub}</div></a>`;
+  // how many pieces are at each step; one scale for both groups, the number stands next to the bar
+  const ofKind = (list, kind) => list.filter((it) => it.kind === kind).length;
+  const groups = [
+    ["Shorts", "#/shorts", [["Script", videos.filter((v) => v.stage === "script").length], ["Background photos", videos.filter((v) => v.stage === "photos").length],
+      ["Render", videos.filter((v) => v.stage === "render").length], ["Review", videos.filter((v) => v.stage === "review").length],
+      ["Ready to post", ofKind(toPost, "short")], ["Posted everywhere", ofKind(done, "short")]]],
+    ["X & text posts", "#/posts", [["Draft", posts.filter((v) => v.stage !== "approved").length], ["Ready to post", ofKind(toPost, "post")], ["Posted everywhere", ofKind(done, "post")]]]];
+  const max = Math.max(1, ...groups.flatMap(([, , rows]) => rows.map(([, n]) => n)));
+  const bar = (n, of) => `<span class="meter" aria-hidden="true"><i style="width:${of ? (n / of) * 100 : 0}%"></i></span>`;
+  const pf = PLATFORMS.map(([k, name]) => {
+    const all = ready.filter((it) => it.platforms[k]), n = all.filter((it) => it.platforms[k].posted).length;
+    const linked = PUB_PF.includes(k) && pubInfo.connected;
+    return `<a class="pf-tile" href="#/social/${k}"><span class="pf-top">${pfIcon(k)}<b>${name}</b></span>
+      <span class="pf-num"><b>${all.length - n}</b> to post</span>${bar(n, all.length)}
+      <span class="muted small">${n} of ${all.length} posted</span><span class="badge ${linked ? "ok" : ""}">${linked ? "Connected" : "By hand"}</span></a>`;
+  }).join("");
+
   $("#main").innerHTML = `
-    <div class="head"><div><div class="eyebrow">Overview</div><h1>This week</h1>
-      <div class="sub">Week of ${niceDate(mon)} – ${niceDate(sun)}</div></div>
-      <div class="row"><a class="btn" href="#/plan">Open content plan</a></div></div>
+    <div class="head"><div><div class="eyebrow">Week of ${niceDate(mon)} – ${niceDate(sun)}</div><h1>Dashboard</h1>
+      <div class="sub">What is planned, what is being made and what is ready to post.</div></div>
+      <div class="row"><button class="btn" data-pact="add">+ Add topic</button><button class="btn primary" data-pact="new-short">+ New Short</button></div></div>
 
     <div class="stats">
-      ${stat(week.length, "Planned this week", `${week.filter((i) => i.status === "posted").length} posted`)}
-      ${stat(todo.length, "Needs action", todo.length ? "see below" : "all clear", todo.length ? "warn" : "")}
-      ${stat(readyCount, "Ready to post", `<a href="#/social">${pendingCount()} platform post${pendingCount() === 1 ? "" : "s"} to do</a>`)}
-      ${stat(plan.items.filter((i) => i.status === "idea").length, "Ideas in the plan", "not started yet")}
+      ${stat(todo.length, "Needs action", todo.length ? "waiting for you" : "all clear", todo.length === 1 ? esc(todo[0].href) : "#/dashboard/todo", todo.length ? "warn" : "")}
+      ${stat(week.length, "Planned this week", `${plan.items.filter((i) => i.status !== "posted").length} open in the plan`, "#/plan")}
+      ${stat(toPost.length, "Ready to post", `${left} platform post${left === 1 ? "" : "s"} to do`, "#/social")}
+      ${stat(postedWeek, "Posted this week", `${postedOn.length} platform post${postedOn.length === 1 ? "" : "s"} in total`, "#/social")}
     </div>
 
     ${running ? `<section class="card"><h2>Running now</h2>
@@ -446,22 +494,22 @@ function renderOverview(job) {
         : `<a href="#/${posts.some((p) => p.slug === job.slug) ? "posts" : "shorts"}/${esc(job.slug)}">Open ${esc(job.slug)}</a>`}</div>
       <pre class="mini-log">${esc((job.log || []).slice(-6).join("\n")) || "Preparing…"}</pre></section>` : ""}
 
-    <div class="cols">
-      <section class="card"><h2>Needs action</h2>
+    ${scheduleView()}
+
+    <div class="cols even">
+      <section class="card" id="needsAction"><h2>Needs action</h2>
         ${todo.length ? `<ul class="tasks">${todo.map((v) => `<li><a href="${esc(v.href)}">
             <span class="dot ${esc(v.stage)}"></span><span class="tt">${esc(v.title)}</span><span class="todo">${esc(v.todo)} →</span></a></li>`).join("")}</ul>`
           : `<p class="muted">Nothing waiting for you.</p>`}
-        ${overdue.length ? `<div class="notice" style="margin:12px 0 0">${overdue.length} planned item${overdue.length > 1 ? "s are" : " is"} past the planned date. <a href="#/plan">Review the plan</a></div>` : ""}
       </section>
-      <section class="card"><h2>Up next</h2>
-        ${next.length ? `<ul class="upnext">${next.map((i) => `<li>
-            <div class="un-date">${niceDate(i.date)}</div>
-            <div class="un-main"><div class="tt">${esc(i.topic)}</div>
-              <div class="un-meta"><span class="type">${esc(TYPES[i.type])}</span>${platformChips(i.platforms)}</div></div>
-            ${statusBadge(i)}</li>`).join("")}</ul>`
-          : `<p class="muted">The plan is empty. <a href="#/plan">Add topics</a> or ask ${AGENT} to suggest some.</p>`}
+      <section class="card"><h2>In production</h2>
+        ${groups.map(([name, href, rows]) => `<div class="prod"><a class="prod-h" href="${href}">${name}</a>
+          ${rows.map(([l, n]) => `<div class="prod-r ${n ? "" : "none"}"><span>${l}</span>${bar(n, max)}<b>${n}</b></div>`).join("")}</div>`).join("")}
       </section>
-    </div>`;
+    </div>
+
+    <section class="card dash-pf"><div class="card-top"><h2>Posting per platform</h2><a class="small" href="#/social">Post to Social Media →</a></div>
+      <div class="pf-tiles">${pf}</div></section>`;
 }
 
 /* -------------------------------------------------------- content plan */
@@ -525,6 +573,24 @@ function renderPlan(job) {
 }
 
 /* Month calendar (Monday first). Each topic sits on its date; click opens its Short/post, or the edit form. */
+const CAL_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((w) => `<div class="cal-w">${w}</div>`).join("");
+const CAL_KEY = `<span class="cal-key"><i class="ty-short"></i>Short <i class="ty-x"></i>X post <i class="ty-text"></i>Text post</span>`;
+function calChip(it) {
+  const late = it.status !== "posted" && !!it.date && it.date < today();
+  const st = it.link ? it.link.stageLabel : STATUS[it.status] || it.status;
+  return `<button class="cal-it ty-${esc(it.type)} ${it.status === "posted" ? "done" : ""} ${late ? "late" : ""}" data-pact="cal-open" data-id="${esc(it.id)}"
+    title="${esc(`${TYPES[it.type] || it.type} · ${st}${late ? " · overdue" : ""}\n${it.topic}`)}"><span class="dot"></span><span class="tx">${esc(it.topic)}</span></button>`;
+}
+function calCell(key, list, { out = false, month = false } = {}) {
+  const t = today(), d = new Date(key + "T12:00");
+  return `<div class="cal-day ${out ? "out" : ""} ${key === t ? "today" : ""} ${key < t ? "past" : ""}">
+    <div class="cal-n"><span>${d.getDate()}${month ? `<i> ${d.toLocaleDateString("en-GB", { month: "short" })}</i>` : ""}</span><button class="cal-plus" data-pact="cal-add" data-date="${key}" title="Add a topic on ${key}" aria-label="Add a topic on ${key}">+</button></div>
+    ${list.map(calChip).join("")}</div>`;
+}
+// the list under the grid; only phones show it (the grid has just dots there)
+const calAgenda = (list) => (list.length ? `<div class="cal-agenda">${list.map((it) => calChip(it).replace('<span class="dot">',
+  `<span class="ag-d">${esc(new Date(it.date + "T12:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric" }))}</span><span class="dot">`)).join("")}</div>` : "");
+
 function calendarView(items) {
   const t = today();
   const [y, m] = (calMonth || t.slice(0, 7)).split("-").map(Number);
@@ -536,19 +602,11 @@ function calendarView(items) {
   for (const it of items) if (it.date) (byDate[it.date] ||= []).push(it);
   const monthKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
   const prev = monthKey(new Date(y, m - 2, 1)), next = monthKey(new Date(y, m, 1));
-  const chip = (it) => {
-    const late = it.status !== "posted" && !!it.date && it.date < t;
-    const st = it.link ? it.link.stageLabel : STATUS[it.status] || it.status;
-    return `<button class="cal-it ty-${esc(it.type)} ${it.status === "posted" ? "done" : ""} ${late ? "late" : ""}" data-pact="cal-open" data-id="${esc(it.id)}"
-      title="${esc(`${TYPES[it.type] || it.type} · ${st}${late ? " · overdue" : ""}\n${it.topic}`)}"><span class="dot"></span><span class="tx">${esc(it.topic)}</span></button>`;
-  };
   let cells = "";
   for (let i = 0; i < days; i++) {
     const d = new Date(start); d.setDate(start.getDate() + i);
     const key = iso(d), list = byDate[key] || [];
-    cells += `<div class="cal-day ${d.getMonth() !== m - 1 ? "out" : ""} ${key === t ? "today" : ""} ${key < t ? "past" : ""}">
-      <div class="cal-n"><span>${d.getDate()}</span><button class="cal-plus" data-pact="cal-add" data-date="${key}" title="Add a topic on ${esc(key)}">+</button></div>
-      ${list.map(chip).join("")}</div>`;
+    cells += calCell(key, list, { out: d.getMonth() !== m - 1 });
   }
   const undated = items.filter((i) => !i.date);
   const agenda = items.filter((i) => i.date && i.date.startsWith(`${y}-${pad(m)}`)).sort((p, q) => p.date.localeCompare(q.date));
@@ -560,12 +618,11 @@ function calendarView(items) {
       <button class="btn small ghost" data-pact="cal-move" data-m="${next}" aria-label="Next month">›</button>
       ${calMonth && calMonth !== t.slice(0, 7) ? `<button class="btn small" data-pact="cal-move" data-m="">Today</button>` : ""}
       <span class="muted small">${inMonth} topic${inMonth === 1 ? "" : "s"} this month</span>
-      <span class="cal-key"><i class="ty-short"></i>Short <i class="ty-x"></i>X post <i class="ty-text"></i>Text post</span>
+      ${CAL_KEY}
     </div>
-    <div class="cal-grid">${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((w) => `<div class="cal-w">${w}</div>`).join("")}${cells}</div>
-    ${agenda.length ? `<div class="cal-agenda">${agenda.map((it) => chip(it).replace('<span class="dot">',
-      `<span class="ag-d">${esc(new Date(it.date + "T12:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric" }))}</span><span class="dot">`)).join("")}</div>` : ""}
-    ${undated.length ? `<div class="cal-undated"><b>No date yet</b> <span class="muted small">(${undated.length})</span><div>${undated.map(chip).join("")}</div></div>` : ""}
+    <div class="cal-grid">${CAL_DAYS}${cells}</div>
+    ${calAgenda(agenda)}
+    ${undated.length ? `<div class="cal-undated"><b>No date yet</b> <span class="muted small">(${undated.length})</span><div>${undated.map(calChip).join("")}</div></div>` : ""}
   </div>`;
 }
 
@@ -583,6 +640,7 @@ const SET_TABS = ["user", "agent", "connections", "mobile", "setup"];
 function parseRoute() {
   const [a, b, c] = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   const to = (hash, r) => { history.replaceState(null, "", hash); return r; };        // old or short address -> the real one
+  if (a === "overview") return to("#/dashboard", { page: "dashboard" });
   if (a === "plan") return { page: "plan" };
   if (a === "shorts") return b ? { page: "short", slug: b, step: STEPS.some(([k]) => k === c) ? c : null } : { page: "shorts" };
   if (a === "posts") return b ? { page: "post", slug: b } : { page: "posts" };
@@ -596,7 +654,7 @@ function parseRoute() {
   }
   if (a === "guide" && GUIDES[b]) return { page: "guide", agent: b, way: c };
   if (/^[a-z0-9]+(-[a-z0-9]+)+$/.test(a)) return to("#/shorts/" + a, { page: "short", slug: a, step: null });   // old links
-  return { page: "overview" };
+  return { page: "dashboard" };
 }
 
 let AGENT = "Claude";          // name of the AI agent chosen in Settings (from /api/videos)
@@ -611,7 +669,7 @@ const stale = (tok) => tok !== navToken;
 
 async function refresh(force = false) {
   const tok = navToken;
-  const needPlan = route.page === "overview" || route.page === "plan" || force || !refresh.planLoaded;
+  const needPlan = route.page === "dashboard" || route.page === "plan" || force || !refresh.planLoaded;
   const inForm = route.page === "settings" && ["user", "agent"].includes(route.tab);
   const needSettings = !settings || (force && inForm && !settingsDirty.on);
   const soft = (p) => p.catch(() => null);
@@ -644,14 +702,14 @@ async function refresh(force = false) {
   if (route.page === "settings") { if (force && !settingsDirty.on) renderSettingsPage(); return; }
   if (route.page === "guide") { if (force) renderGuide(); return; }
   const job = route.page === "plan" ? (plan.job || data.job) : data.job;
-  const sig = JSON.stringify([route, planFilter, planView, calMonth, videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions,
+  const sig = JSON.stringify([route, planFilter, planView, calMonth, schedWeek, today(), videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions,
     job && [job.id, job.running, job.ok, route.page === "plan" ? (job.log || []).length : 0]]);
   if (!force && sig === pageSig) return;
   if (route.page === "plan" && job && job.running && !force && pageSig) {   // only the log moved
     if (updateJobOnly(job)) return;
   }
   pageSig = sig;
-  if (route.page === "overview") renderOverview(data.job);
+  if (route.page === "dashboard") renderDashboard(data.job);
   else if (route.page === "plan") renderPlan(job);
   else if (route.page === "shorts") renderShortsHome();
   else if (route.page === "posts") renderPostsHome();
@@ -830,6 +888,7 @@ document.addEventListener("click", async (e) => {
   switch (b.dataset.pact) {
     case "filter": planFilter = b.dataset.f; pageSig = ""; return refresh(false);
     case "view": planView = b.dataset.v; localStorage.setItem("cs-plan-view", planView); pageSig = ""; return refresh(false);
+    case "sched-move": schedWeek = +b.dataset.n ? schedWeek + +b.dataset.n : 0; pageSig = ""; return refresh(false);
     case "cal-move": calMonth = b.dataset.m; pageSig = ""; return refresh(false);
     case "cal-add": return openPlanDlg({ date: b.dataset.date, platforms: DEFAULT_PLATFORMS.short }, "Add topic");
     case "cal-open": {

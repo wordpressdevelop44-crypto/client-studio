@@ -235,7 +235,7 @@ Test switches: `CLIENT_STUDIO_PORT` (server port), `CLIENT_STUDIO_TEST=1` (engin
 - Week plan 14–20 Dec 2026 suggested by Claude (`data/_suggestions.json`), not added to the plan yet.
 
 ## Dashboard menu (changed by the user 2026-12-12)
-Overview · Content plan · **Shorts** (Script, Background photos, Render, Review, Captions) · X & text posts · **Post to Social Media** (YouTube, TikTok,
+**Dashboard** (was Overview) · Content plan · **Shorts** (Script, Background photos, Render, Review, Captions) · X & text posts · **Post to Social Media** (YouTube, TikTok,
 Instagram, Facebook, X, LinkedIn) · **Settings** (User & rules, AI agent, Connections, Mobile access, Setup & help). A click on a main item opens its first
 sub page (a second click hides the sub menu); only the open item shows its sub menu; on phones the whole menu is a sidebar
 that slides in from the right (`setDrawer()` in app.js, button `#menuToggle` next to the theme button, user decision 2026-12-12). Every sub page has an icon (inline SVG in
@@ -243,11 +243,13 @@ that slides in from the right (`setDrawer()` in app.js, button `#menuToggle` nex
 the open main item folds it away without leaving the page (`subClosed`). The Short is chosen at the
 top of each step page and remembered (`localStorage cs-short`). "Publish to …" is on every platform page, switched off where no API is connected.
 Say "User" in the UI, not "Client" (the app name stays Client Studio), and "Mobile", not "Phone". (YouTube long-form was dropped by the user on 2026-12-10: not used.)
-Built: Overview, Content plan (list sorted by date, or a month calendar — List/Calendar switch remembered in `localStorage cs-plan-view`; Monday first, coloured dot per type, overdue outlined red, posted struck through, "+" on a day adds a topic with that date, clicking a topic opens its Short/post or the edit form, "No date yet" list underneath — Claude topic suggestions), Shorts, X & text posts, Post to Social Media, Settings. All menus are built.
+Dashboard (`renderDashboard()`): 4 numbers, running job, **Schedule** (`scheduleView()`: two weeks of the content plan, arrows move a week, "+" adds a topic;
+shares `calCell`/`calChip`/`calAgenda` with the month calendar), Needs action, In production (pieces per step), Posting per platform.
+Built: Dashboard, Content plan (list sorted by date, or a month calendar — List/Calendar switch remembered in `localStorage cs-plan-view`; Monday first, coloured dot per type, overdue outlined red, posted struck through, "+" on a day adds a topic with that date, clicking a topic opens its Short/post or the edit form, "No date yet" list underneath — Claude topic suggestions), Shorts, X & text posts, Post to Social Media, Settings. All menus are built.
 Build order agreed: Overview + Content plan → X & text posts → Ready to post → Settings. Calendar view built 2026-12-11.
 Client (Jeff) wants everything fully automatic; automation and the posting method are decided later (posting still needs the user's OK).
-UI routes: `#/overview`, `#/plan`, `#/shorts/<slug>/<script|photos|render|review|captions>`, `#/posts`, `#/posts/<slug>`, `#/social/<platform>`,
-`#/settings/<user|agent|connections|mobile|setup>`, `#/guide/<agent>` (not in the menu). Old links (`#/ready`, `#/setup`, `#/shorts/<slug>`, `#<slug>`) redirect.
+UI routes: `#/dashboard`, `#/plan`, `#/shorts/<slug>/<script|photos|render|review|captions>`, `#/posts`, `#/posts/<slug>`, `#/social/<platform>`,
+`#/settings/<user|agent|connections|mobile|setup>`, `#/guide/<agent>` (not in the menu). Old links (`#/overview`, `#/ready`, `#/setup`, `#/shorts/<slug>`, `#<slug>`) redirect.
 
 ## Open items
 1. **Posting**: Instagram + Facebook through Meta's official API (chosen by the user 2026-12-12, `docs/publish-meta.md`). Built and tested with a pretend Meta: `publish.py`, `meta.py`, `secretbox.py`, Publish window, Connect in Settings > Connections. Agus's test accounts + app exist (Development mode). Login and a test video worked with the real Meta on 2026-12-12 (`tests/trial_meta.py`: own folder `~/ClientStudio-trial`, port 3942, real connection). Open: Jeff's accounts + app (Live mode needs another login), first real post, then the "never posts" texts. The button is switched off until an account is connected. Every post needs a person's confirmation. Other platforms stay manual. Options researched earlier: Upload-Post (free 10 uploads/mo, no TikTok on free; paid ~USD 16–24/mo), Blotato (~USD 29/mo), official APIs (YouTube/TikTok unaudited apps post private only; Meta Graph works for own accounts; X pay-per-use; LinkedIn page posting needs approval). User must choose; every post needs confirmation; set the AI label correctly.

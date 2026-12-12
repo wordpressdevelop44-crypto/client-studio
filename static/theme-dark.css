@@ -50,7 +50,7 @@
 [data-theme="dark"] a.step.done { color: #6DD3A0; }
 [data-theme="dark"] a.step.now { color: var(--ink); }
 [data-theme="dark"] a.nav.active, [data-theme="dark"] a.snav.active { background: var(--accent-soft); color: #F6A37F; }
-[data-theme="dark"] a.btn { color: var(--ink); }
+[data-theme="dark"] a.btn, [data-theme="dark"] a.stat, [data-theme="dark"] a.pf-tile, [data-theme="dark"] a.prod-h { color: var(--ink); }
 [data-theme="dark"] a.btn.primary { color: #fff; }
 
 /* theme toggle (sidebar) */

@@ -566,6 +566,7 @@ def auto_tests():
     st = (dt or {}).get("state") or {}
     check("auto: no picture -> design background, video still made", dt and dt.get("stage") == "ready"
           and all("photo" not in s["bg"] for s in dt["brief"]["scenes"]) and st.get("designScenes"), err or (dt or {}).get("stage"))
+    wait_job(60)          # the server may still be writing this state file
     sp = DATA / "zz-auto-nopics.json"
     x = json.loads(sp.read_text(encoding="utf-8"))
     x["photoSearch"] = {k: "beach" for k in x["photoSearch"]}
@@ -603,11 +604,11 @@ def auto_tests():
     else:
         check("pictures: borrow test could run in the test work folder", False, srv.WORK)
     sp.write_text(json.dumps(x), encoding="utf-8")
-    call("/api/pictures/zz-auto-nopics", {}, origin=B)
-    wait_job(60)
+    ps, pd, _ = call("/api/pictures/zz-auto-nopics", {}, origin=B)
+    pj = wait_job(60)
     dt = call("/api/video/zz-auto-nopics")[1]
     check("pictures: Find pictures fills those scenes later", dt["photos"] and all(p["exists"] for p in dt["photos"])
-          and not dt["state"].get("designScenes"), dt["photos"])
+          and not dt["state"].get("designScenes"), [ps, pd, (pj or {}).get("kind"), ((pj or {}).get("log") or [])[-6:], dt["photos"]])
     dt, err = run("zz-auto-qcfail", "[full] QCFAIL")
     st = (dt or {}).get("state") or {}
     check("auto: failed QC is NOT approved, waits for a person", dt and dt.get("stage") == "review" and not st.get("videoApproved"),
