@@ -1828,6 +1828,8 @@ def ready_items():
             pf = platform_of(head)
             if pf:
                 plats.setdefault(pf, []).append({"label": head, "text": text})
+        if len(plats.get("youtube", [])) == 1 and plats.get("facebook"):      # the posting pack has only a title for YouTube
+            plats["youtube"].append({"label": "YouTube description", "text": plats["facebook"][0]["text"]})
         items.append({"kind": "short", "slug": slug, "title": s["title"], "type": "short", "route": f"shorts/{slug}",
                       "video": f"/media/{slug}/{slug}.mp4", "updated": s["updated"], "platforms": plats})
     for slug in list_posts():
@@ -2002,7 +2004,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_html(phone.login_page())
             return False
-        if path.startswith(("/api/phone", "/api/publish", "/api/meta", "/api/agents/key", "/auth/")) or "/open-folder/" in path + "/":
+        if path.startswith(("/api/phone", "/api/publish", "/api/meta", "/api/youtube", "/api/agents/key", "/auth/")) or "/open-folder/" in path + "/":
             self.drain()
             self.fail("This works only on the computer itself.", 403)
             return False
@@ -2068,18 +2070,19 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "ready"]:
             st = PUBLISHER.status()
             if getattr(self.server, "phone", False):          # version 1: publishing only on the computer itself
-                st["connected"] = False
+                st["platforms"] = []
             return self.send_json({"items": ready_items(), "publish": st})
         if len(parts) == 4 and parts[:3] == ["api", "publish", "preview"]:
             video = PUBLISHER.preview(parts[3].removesuffix(".mp4"))
             return self.send_file(video) if video else self.fail("Not found", 404)
-        # --- connection to Meta (Settings > Connections), computer only (phone_gate refuses it from a phone)
-        if parts == ["api", "meta"]:
-            return self.send_json(PUBLISHER.client.status()) if self.own_host() else self.fail("Forbidden", 403)
-        if parts == ["auth", "meta", "callback"]:             # the browser comes back from facebook.com
+        # --- connections (Settings > Connections), computer only (phone_gate refuses them from a phone)
+        links = {"meta": PUBLISHER.client, "youtube": PUBLISHER.youtube}
+        if len(parts) == 2 and parts[0] == "api" and parts[1] in links:
+            return self.send_json(links[parts[1]].status()) if self.own_host() else self.fail("Forbidden", 403)
+        if len(parts) == 3 and parts[0] == "auth" and parts[1] in links and parts[2] == "callback":   # back from facebook.com / google.com
             if not self.own_host():
                 return self.fail("Forbidden", 403)
-            PUBLISHER.client.finish_login(dict(urllib.parse.parse_qsl(url.query)))
+            links[parts[1]].finish_login(dict(urllib.parse.parse_qsl(url.query)))
             self.send_response(303)
             self.send_header("Location", f"http://{HOST}:{PORT}/#/settings/connections")
             self.send_header("Referrer-Policy", "no-referrer")
@@ -2343,19 +2346,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(str(e))
             return self.send_json({"ok": True, "item": item})
 
-        # --- connection to Meta. Like publishing: a request without Origin is refused
-        if len(parts) == 3 and parts[:2] == ["api", "meta"]:
-            b, what, link = self.json_body(), parts[2], PUBLISHER.client
+        # --- connection to Meta or YouTube. Like publishing: a request without Origin is refused
+        if len(parts) == 3 and parts[0] == "api" and parts[1] in ("meta", "youtube"):
+            b, what, tube = self.json_body(), parts[2], parts[1] == "youtube"
+            link = PUBLISHER.youtube if tube else PUBLISHER.client
             if not self.headers.get("Origin") or not self.own_host():
                 return self.fail("Forbidden", 403)
             try:
                 if what in ("app", "connect", "choose", "disconnect") and PUBLISHER.busy():
                     raise ValueError("A Short is being published right now. Wait until it is finished.")
-                if what == "app":
+                if what == "app" and tube:
+                    link.save_app(b.get("clientId"), b.get("clientSecret"))
+                elif what == "app":
                     link.save_app(b.get("appId"), b.get("configId"), b.get("appSecret"))
                 elif what == "connect":
                     return self.send_json({"ok": True, "url": link.login_url()})
-                elif what == "choose":
+                elif what == "choose" and not tube:
                     link.choose(b.get("pageId"))
                 elif what == "test":
                     link.test()
@@ -2367,7 +2373,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(str(e), 409)
             return self.send_json({"ok": True, **link.status()})
 
-        # --- publish to Instagram / Facebook. Only from the dashboard page itself: a request without Origin is refused
+        # --- publish to Instagram / Facebook / YouTube. Only from the dashboard page itself: a request without Origin is refused
         if len(parts) == 3 and parts[:2] == ["api", "publish"]:
             b, what = self.json_body(), parts[2]
             if not self.headers.get("Origin"):
@@ -2375,7 +2381,7 @@ class Handler(BaseHTTPRequestHandler):
             slug, pf = str(b.get("slug") or ""), b.get("platform")
             try:
                 if what == "start":
-                    PUBLISHER.start(str(b.get("confirmId") or ""), b.get("platforms"), b.get("captions"))
+                    PUBLISHER.start(str(b.get("confirmId") or ""), b.get("platforms"), b.get("captions"), b.get("title"))
                     return self.send_json({"ok": True})
                 if not SLUG_RE.match(slug):
                     return self.fail("Unknown Short.")

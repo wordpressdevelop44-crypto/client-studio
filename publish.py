@@ -1,11 +1,12 @@
-"""Publish a finished Short to Instagram and Facebook after a person confirmed it. Design: docs/publish-meta.md.
+"""Publish a finished Short to Instagram, Facebook and YouTube after a person confirmed it.
+Design: docs/publish-meta.md and docs/publish-youtube.md.
 
     prepare()  checks + a frozen upload copy + a one-time confirm id (the person looks at exactly this)
     start()    publishes what was confirmed, in the background, one platform after the other
-    retry() / check()   after a failure / when it is not certain whether Meta published it
+    retry() / check()   after a failure / when it is not certain whether it was published
 
-No double posts: every step is saved BEFORE the call to Meta. Once the publish call was sent ("sent"), the same Meta id
-is always used again, never a new one, unless Meta says that id is dead. A restart only looks; it never publishes.
+No double posts: every step is saved BEFORE the call. Once the publish call was sent ("sent"), the same id of that
+platform is always used again, never a new one, unless the platform says that id is dead. A restart only looks; it never publishes.
 """
 import hashlib
 import json
@@ -19,14 +20,16 @@ import time
 from urllib.parse import urlparse
 
 import meta
+import youtube
 
-PLATFORMS = ("instagram", "facebook")
-NAMES = {"instagram": "Instagram", "facebook": "Facebook"}
+PLATFORMS = ("instagram", "facebook", "youtube")
+NAMES = {"instagram": "Instagram", "facebook": "Facebook", "youtube": "YouTube"}
 ACTIVE = ("preparing", "uploading", "processing", "publishing")
 CONFIRM_SECONDS = 15 * 60
 TRIES = 3
 UPLOAD_TRIES = 5          # nothing is visible yet, and Meta's upload server fails at random now and then
 POLL_SECONDS, POLLS = 60, 30              # Meta: ask about once a minute
+GONE = 3                  # a new video can be missing from YouTube's answers for a moment: believe it after 3 times
 IG_CAPTION_LIMIT, IG_HASHTAGS = 2200, 5
 MAX_BYTES = 300 * 1024 * 1024
 
@@ -39,8 +42,11 @@ class Publisher:
         self.ready_item, self.rule_on, self.text_rules = ready_item, rule_on, text_rules
         self.mark, self.log = mark, log
         self.client = meta.Client(data_dir / "_meta.json", read_json, write_json, port)
-        self.api = {"instagram": meta.Instagram(self.client), "facebook": meta.Facebook(self.client)}
-        self.pace = 0.002 if self.client.fake and os.environ.get("CLIENT_STUDIO_FAKE_RENDER") else 1     # tests do not wait
+        self.youtube = youtube.Client(data_dir / "_youtube.json", read_json, write_json, port)
+        self.api = {"instagram": meta.Instagram(self.client), "facebook": meta.Facebook(self.client),
+                    "youtube": youtube.YouTube(self.youtube)}
+        self.test = bool(self.client.fake or self.youtube.fake)
+        self.pace = 0.002 if self.test and os.environ.get("CLIENT_STUDIO_FAKE_RENDER") else 1     # tests do not wait
         self.lock = threading.RLock()             # records and confirmations
         self.prepare_lock = threading.Lock()      # one upload copy at a time
         self.run_lock = threading.Lock()          # one platform at a time
@@ -70,7 +76,7 @@ class Publisher:
             return r
 
     def view(self, slug, pf):
-        """What the dashboard shows for one platform (no Meta ids)."""
+        """What the dashboard shows for one platform (no ids)."""
         try:
             r = self.rec(slug, pf)
         except ValueError as e:
@@ -80,9 +86,12 @@ class Publisher:
         return {"status": r["status"], "error": r.get("error"), "link": r.get("link"), "account": r.get("accountName"),
                 "retry": r["status"] in ("failed", "needs_reconnect") and self.copy_of(r).exists()}
 
+    def connections(self):
+        """{platform: {"id", "name"}}, only the connected ones. Meta and YouTube do not depend on each other."""
+        return {**(self.client.connection() or {}), **(self.youtube.connection() or {})}
+
     def status(self):
-        c = self.client.connection()
-        return {"connected": bool(c), "test": bool(self.client.fake)}
+        return {"platforms": [p for p in PLATFORMS if p in self.connections()], "test": self.test}
 
     def busy(self):
         """Something is being published, so the connection must stay as it is."""
@@ -105,7 +114,9 @@ class Publisher:
             return "This video was already published here."
         return None
 
-    def caption_rules(self, pf, text):
+    def caption_rules(self, pf, text, title=""):
+        if pf == "youtube":
+            return self.youtube_rules(title, text)
         label = f"{NAMES[pf]} caption"
         if not text.strip():
             return [f"{label} is empty."], []
@@ -118,26 +129,43 @@ class Publisher:
                 problems.append(f"{label} is {len(text)}/{IG_CAPTION_LIMIT} characters.")
         return problems, warnings
 
+    def youtube_rules(self, title, text):
+        problems, warnings = self.text_rules("YouTube title", title)
+        bad, warn = self.text_rules("YouTube description", text)
+        problems, warnings = problems + bad, warnings + warn
+        if not title.strip():
+            problems.append("YouTube title is empty.")
+        for label, value, limit in (("YouTube title", title, youtube.TITLE_LIMIT), ("YouTube description", text, youtube.DESCRIPTION_LIMIT)):
+            size = len(value) if value is title else len(value.encode("utf-8"))      # older YouTube pages count the description in bytes
+            if size > limit:
+                problems.append(f"{label} is {size}/{limit} characters.")
+            if re.search(r"[<>]", value):
+                problems.append(f"{label} has a < or >. YouTube does not allow these.")
+        return problems, warnings
+
     def prepare(self, slug):
-        conn = self.client.connection()
+        conn = self.connections()
         if not conn:
-            raise ValueError("Instagram and Facebook are not connected yet.")
+            raise ValueError("No account is connected yet. Open Settings > Connections.")
         item = self.ready_item(slug)
         if not item:
             raise ValueError("This Short is not ready to post.")
-        pfs = [p for p in PLATFORMS if p in item["platforms"]]
+        pfs = [p for p in PLATFORMS if p in item["platforms"] and p in conn]
         if not pfs:
-            raise ValueError("Instagram and Facebook are switched off in Settings.")
+            raise ValueError("This Short has no text for a connected platform.")
         if all(item["platforms"][p]["posted"] for p in pfs):
-            raise ValueError("Already posted on Instagram and Facebook.")
+            raise ValueError(f"Already posted on {' and '.join(NAMES[p] for p in pfs)}.")
         with self.prepare_lock:
             self.cleanup()
             file, sha, problems = self.freeze(slug)
             out = {}
             for p in pfs:
-                caption = "\n\n".join(t["text"] for t in item["platforms"][p]["texts"]).strip()
-                bad, warn = self.caption_rules(p, caption)
-                out[p] = {"account": conn[p]["name"], "caption": caption, "blocked": self.blocked(slug, p, item, sha),
+                texts, title = [t["text"] for t in item["platforms"][p]["texts"]], ""
+                if p == "youtube":                # the first text is the title, the rest the description
+                    title, texts = " ".join(texts[0].split()), texts[1:]
+                caption = "\n\n".join(texts).strip()
+                bad, warn = self.caption_rules(p, caption, title)
+                out[p] = {"account": conn[p]["name"], "caption": caption, **({"title": title} if p == "youtube" else {}), "blocked": self.blocked(slug, p, item, sha),
                           "problems": bad, "warnings": warn}
             if all(x["blocked"] for x in out.values()):
                 raise ValueError(" ".join(f"{NAMES[p]}: {x['blocked']}" for p, x in out.items()))
@@ -230,7 +258,7 @@ class Publisher:
                         pass
 
     # --------------------------------------------------------------- start
-    def start(self, cid, platforms, captions):
+    def start(self, cid, platforms, captions, title=None):
         if not isinstance(platforms, list) or not isinstance(captions, dict) or not all(isinstance(p, str) for p in platforms):
             raise ValueError("Choose at least one platform.")
         with self.lock:
@@ -242,12 +270,13 @@ class Publisher:
                 raise ValueError("Choose at least one platform.")
             if not c["ok"]:
                 raise ValueError("The video has problems and cannot be published.")
-            conn = self.client.connection()
-            if not conn or any(conn[p]["id"] != c["accounts"][p]["id"] for p in pfs):
+            conn = self.connections()
+            if any(p not in conn or conn[p]["id"] != c["accounts"][p]["id"] for p in pfs):
                 raise ValueError("The connected account has changed. Click Publish again.")
             item = self.ready_item(slug)
             if not item or self.sha_now(slug) != c["sha"]:
                 raise ValueError("The video has changed. Click Publish again and look at the new one.")
+            title = " ".join(str(title or "").split())
             texts, bad = {}, []
             for p in pfs:
                 why = None if p in item["platforms"] else "Not available."
@@ -255,7 +284,7 @@ class Publisher:
                 if why:
                     bad.append(f"{NAMES[p]}: {why}")
                 texts[p] = str(captions.get(p) or "").replace("\r\n", "\n").strip()
-                bad += self.caption_rules(p, texts[p])[0]
+                bad += self.caption_rules(p, texts[p], title)[0]
             if bad:
                 raise ValueError(" ".join(bad))
             del self.confirms[cid]                 # works once
@@ -263,8 +292,9 @@ class Publisher:
                 old = self.rec(slug, p)
                 self.save(slug, p, f"Confirmed for {c['accounts'][p]['name']}", status="preparing", error=None, link=None,
                           account=c["accounts"][p]["id"], accountName=c["accounts"][p]["name"], caption=texts[p],
+                          title=title if p == "youtube" else "",
                           file=c["file"], sourceSha=c["sha"], postId=None, id=None, uploaded=False, sent=False, taken=False,
-                          # an earlier publish call that Meta never clearly refused: looked at once more before a new one
+                          # an earlier publish call that was never clearly refused: looked at once more before a new one
                           earlier=old.get("id") if old.get("sent") and old.get("status") != "published" else old.get("earlier"))
         self.spawn(slug, pfs, self.publish_one)
         return slug
@@ -294,7 +324,7 @@ class Publisher:
         self.spawn(slug, [pf], self.publish_one)
 
     def check(self, slug, pf):
-        """Only asks Meta; never publishes."""
+        """Only asks the platform; never publishes."""
         with self.lock:
             if self.rec(slug, pf).get("status") != "unknown":
                 raise ValueError("There is nothing to check here.")
@@ -315,7 +345,7 @@ class Publisher:
                 self.save(slug, pf, "A person checked: the post is there", status="published", error=None)
 
     def boot(self):
-        """After a restart: what was not sent has failed; what may have been sent is looked up at Meta."""
+        """After a restart: what was not sent has failed; what may have been sent is looked up."""
         try:
             self.cleanup()
             records = self.records()
@@ -327,7 +357,7 @@ class Publisher:
                 if r.get("status") not in ACTIVE:
                     continue
                 if r.get("sent"):
-                    self.save(slug, pf, "Client Studio was restarted: asking Meta", status="processing")
+                    self.save(slug, pf, f"Client Studio was restarted: asking {NAMES.get(pf, pf)}", status="processing")
                     self.spawn(slug, [pf], self.look_one)
                 else:
                     self.save(slug, pf, "Client Studio was closed before publishing", status="failed",
@@ -351,7 +381,7 @@ class Publisher:
     def failed(self, slug, pf, e):
         r = self.rec(slug, pf)
         status = "needs_reconnect" if e.kind == "reconnect" else "failed"
-        if r.get("sent"):              # the publish call went out and Meta has not said it is off
+        if r.get("sent"):              # the publish call went out and nobody has said it is off
             status = "unknown"
         self.save(slug, pf, f"Stopped: {e}", status=status, error=str(e))
         self.log(slug, f"{NAMES[pf]}: " + ("not certain whether it was posted" if status == "unknown" else f"not posted. {e}"))
@@ -375,7 +405,7 @@ class Publisher:
                     self.save(slug, pf, link=str(link)[:500])
 
     def dead(self, slug, pf):
-        """Meta dropped this upload: nothing was posted and the next try starts fresh."""
+        """The platform dropped this upload: nothing was posted and the next try starts fresh."""
         self.save(slug, pf, id=None, uploaded=False, sent=False, taken=False)
         raise meta.MetaError("refused", f"{NAMES[pf]} could not process the video.")
 
@@ -384,6 +414,7 @@ class Publisher:
 
     def poll(self, pf, rid, until):
         """Ask until the state is one of `until` (or dead / published). None = still working after all polls."""
+        gone = 0
         for n in range(POLLS):
             self.wait(n)
             try:
@@ -392,14 +423,17 @@ class Publisher:
                 if e.kind != "temporary":
                     raise
                 continue
+            gone = gone + 1 if state == "gone" else 0
+            if gone == GONE:
+                return "dead"
             if state in until or state in ("published", "dead"):
                 return state
         return None
 
     def publish_one(self, slug, pf):
         api, r = self.api[pf], self.rec(slug, pf)
-        conn = self.client.connection()
-        if not conn or conn[pf]["id"] != r["account"]:
+        conn = self.connections().get(pf)
+        if not conn or conn["id"] != r["account"]:
             raise meta.MetaError("refused", "The connected account has changed. Click Publish again.")
         if r.get("earlier"):                       # from a confirmation before this one
             state = api.state(r["earlier"])
@@ -437,7 +471,7 @@ class Publisher:
             if e.lost or was_sent:
                 self.save(slug, pf, f"No clear answer to the publish call: {e}")
                 return self.look_one(slug, pf)
-            self.save(slug, pf, sent=False)        # Meta clearly refused: nothing was posted
+            self.save(slug, pf, sent=False)        # clearly refused: nothing was posted
             raise
         self.save(slug, pf, postId=post_id, taken=True)
         if api.waits_before_publish:
@@ -445,14 +479,14 @@ class Publisher:
         self.look_one(slug, pf)
 
     def send_video(self, slug, pf, r):
-        """New Meta id + upload. Nothing is visible yet, so this part may simply be repeated."""
+        """New id + upload. Nothing is visible yet, so this part may simply be repeated."""
         for n in range(UPLOAD_TRIES):
             try:
                 self.save(slug, pf, "Uploading", status="uploading")
-                rid = self.api[pf].create(r["account"], r["caption"])
+                rid = self.api[pf].create(r["account"], r["caption"], r.get("title") or "")
                 self.save(slug, pf, id=rid)
-                self.api[pf].upload(rid, self.copy_of(r))
-                return self.save(slug, pf, "Upload finished", uploaded=True)
+                rid = self.api[pf].upload(rid, self.copy_of(r)) or rid          # YouTube gives the id only now
+                return self.save(slug, pf, "Upload finished", id=rid, uploaded=True)
             except meta.MetaError as e:
                 self.save(slug, pf, f"Upload try {n + 1}: {e}", id=None)
                 if e.kind != "temporary" or n == UPLOAD_TRIES - 1:
@@ -462,7 +496,7 @@ class Publisher:
     def look_one(self, slug, pf):
         """The publish call was sent: find out what happened. Never publishes."""
         r = self.save(slug, pf, status="processing")
-        if pf == "instagram":
+        if self.api[pf].waits_before_publish:
             calm = 0
             for _ in range(POLLS):
                 state = self.poll(pf, r["id"], ("ready",))
@@ -470,8 +504,9 @@ class Publisher:
                 if state != "ready" or calm == TRIES:      # "ready" three times in a row: it was not published
                     break
             if state == "ready":
-                self.save(slug, pf, "Meta: not published", status="failed", error="Instagram did not publish it. You can try again.")
-                return self.log(slug, "Instagram: not posted")
+                self.save(slug, pf, f"{NAMES[pf]}: not published", status="failed",
+                          error=f"{NAMES[pf]} did not publish it. You can try again.")
+                return self.log(slug, f"{NAMES[pf]}: not posted")
         else:
             state = self.poll(pf, r["id"], ())
         if state == "published":
@@ -479,4 +514,4 @@ class Publisher:
         if state == "dead":
             self.dead(slug, pf)
         raise meta.MetaError("temporary", f"{NAMES[pf]} gives no clear answer yet." if not r.get("taken") else
-                             f"{NAMES[pf]} accepted the Reel but has not shown it yet.")
+                             f"{NAMES[pf]} accepted the video but has not shown it yet.")

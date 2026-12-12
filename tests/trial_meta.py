@@ -1,9 +1,9 @@
-"""First real publish, safely: a separate dashboard with one neutral test video and the REAL connection to Meta.
+"""First real publish, safely: a separate dashboard with one neutral test video and the REAL connections (Meta, YouTube).
 
     python tests/trial_meta.py        ->  http://127.0.0.1:3942/#/social
 
-Connect the test accounts first (Settings > Connections in the normal dashboard). The saved, sealed connection is copied
-for the time this runs and the copy is removed on stop. Nothing is posted until a person confirms it in the Publish window.
+Connect the test accounts first (Settings > Connections in the normal dashboard). The saved, sealed connections are copied
+for the time this runs and the copies are removed on stop. Whatever is connected there is offered here. Nothing is posted until a person confirms it in the Publish window.
 Client Shorts, the plan and the "posted" list stay untouched: this uses its own folder, ~/ClientStudio-trial. The folder
 is kept, because its publish record is what prevents posting the same video twice.
 """
@@ -32,7 +32,7 @@ def brief():
                      title("The voice should be clear, and match these words.", "Clear", "voice"),
                      title("The caption should say test, below the video.", "Right", "caption", "cream"),
                      title("That is all. You can ignore this one.", "Please", "ignore")],
-             posting={**b["posting"], "instagram": "Test video, please ignore. #test", "facebook": "Test video, please ignore."})
+             posting={**b["posting"], "youtubeTitle": "Test video, please ignore", "instagram": "Test video, please ignore. #test", "facebook": "Test video, please ignore."})
     return b
 
 
@@ -51,17 +51,20 @@ if __name__ == "__main__":
         make_video()
     if "--video-only" in sys.argv:
         sys.exit(0)
-    source, copy = REAL / "data" / "_meta.json", WORK / "data" / "_meta.json"
-    if not source.exists() or not json.loads(source.read_text(encoding="utf-8")).get("tokens"):
+    names = [n for n in ("_meta.json", "_youtube.json") if (REAL / "data" / n).exists()
+             and json.loads((REAL / "data" / n).read_text(encoding="utf-8")).get("tokens")]
+    if not names:
         sys.exit("Connect the test accounts first: Settings > Connections in the normal dashboard.")
     try:
-        shutil.copy2(source, copy)
+        for n in names:
+            shutil.copy2(REAL / "data" / n, WORK / "data" / n)
         env = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(PORT)}
-        for name in ("CLIENT_STUDIO_TEST", "CLIENT_STUDIO_META_URL", "CLIENT_STUDIO_FAKE_RENDER"):
+        for name in ("CLIENT_STUDIO_TEST", "CLIENT_STUDIO_META_URL", "CLIENT_STUDIO_YOUTUBE_URL", "CLIENT_STUDIO_FAKE_RENDER"):
             env.pop(name, None)
         print(f"REAL publishing trial: http://127.0.0.1:{PORT}/#/social   (Ctrl+C to stop)", flush=True)
         subprocess.run([sys.executable, str(fixtures.ROOT / "server.py")], env=env)
     except KeyboardInterrupt:
         pass
     finally:
-        copy.unlink(missing_ok=True)
+        for n in names:
+            (WORK / "data" / n).unlink(missing_ok=True)

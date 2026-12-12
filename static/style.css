@@ -656,6 +656,9 @@ dialog::backdrop { background: rgba(15, 23, 42, .35); }
 .pub-pick input { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--orange); }
 .pub-pick .pf { width: 24px; height: 24px; }
 .pub-pf textarea { margin-top: 10px; font-size: 13px; }
+.dlg label.pub-title { margin: 10px 0 0; font-size: 13px; }
+.pub-title input { font-size: 13px; }
+.pub-title + textarea { margin-top: 6px; }
 .pub-pf p, .pub-ai { font-size: 13px; margin: 8px 0 0; }
 .pub-bad, .pub-err { color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
 .pub-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 12px; font-size: 13px; border-bottom: 1px solid var(--line); }

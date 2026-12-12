@@ -117,7 +117,7 @@ function niceDate(s) {
 /* ---------------------------------------------------------------- list */
 document.querySelectorAll('.subnav[data-sub="social"] .snav').forEach((a) => a.insertAdjacentHTML("afterbegin", `<span class="pf" aria-hidden="true">${PF_SVG[a.dataset.key]}</span>`));
 const MENU_OF = { short: "shorts", shorts: "shorts", post: "posts", guide: "settings" };      // page -> menu item
-const subKey = () => ({ short: route.step, social: route.pf, settings: route.tab, guide: "agent" }[route.page]);
+const subKey = () => ({ short: route.step, social: route.pf, settings: route.tab, guide: route.agent === "youtube" ? "connections" : "agent" }[route.page]);
 let subClosed = false;             // the person clicked the open main item again: its sub menu is folded away
 $("#menu").addEventListener("click", (e) => {
   const a = e.target.closest(".nav"); if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -470,7 +470,7 @@ function renderDashboard(job) {
   const bar = (n, of) => `<span class="meter" aria-hidden="true"><i style="width:${of ? (n / of) * 100 : 0}%"></i></span>`;
   const pf = PLATFORMS.map(([k, name]) => {
     const all = ready.filter((it) => it.platforms[k]), n = all.filter((it) => it.platforms[k].posted).length;
-    const linked = PUB_PF.includes(k) && pubInfo.connected;
+    const linked = pubOn(k);
     return `<a class="pf-tile" href="#/social/${k}"><span class="pf-top">${pfIcon(k)}<b>${name}</b></span>
       <span class="pf-num"><b>${all.length - n}</b> to post</span>${bar(n, all.length)}
       <span class="muted small">${n} of ${all.length} posted</span><span class="badge ${linked ? "ok" : ""}">${linked ? "Connected" : "By hand"}</span></a>`;
@@ -652,7 +652,7 @@ function parseRoute() {
     const tab = a === "setup" ? "setup" : b === "publishing" ? "connections" : SET_TABS.includes(b) ? b : SET_TABS[0];
     return to("#/settings/" + tab, { page: "settings", tab });
   }
-  if (a === "guide" && GUIDES[b]) return { page: "guide", agent: b, way: c };
+  if (a === "guide" && (GUIDES[b] || b === "youtube")) return { page: "guide", agent: b, way: c };
   if (/^[a-z0-9]+(-[a-z0-9]+)+$/.test(a)) return to("#/shorts/" + a, { page: "short", slug: a, step: null });   // old links
   return { page: "dashboard" };
 }
@@ -1104,10 +1104,11 @@ $("#postForm").addEventListener("submit", async (e) => {
 
 /* ------------------------------------------------- post to social media */
 let ready = [];
-let pubInfo = { connected: false, test: false };       // Instagram + Facebook connection (publish.py)
+let pubInfo = { platforms: [], test: false };       // platforms with a connected account (publish.py)
+const pubOn = (pf) => pubInfo.platforms.includes(pf);
 const PF_NAME = Object.fromEntries(PLATFORMS.map(([k, l]) => [k, l]));
 const PF_HINT = {
-  youtube: "Upload the video as a Short. Paste the title. Set “Altered or synthetic content” to Yes.",
+  youtube: "Upload the video as a Short. Paste the title and the description. Set “Altered or synthetic content” to Yes.",
   tiktok: "Upload the video, paste the caption, and turn on the “AI-generated content” label.",
   instagram: "Post as a Reel, paste the caption, and add the “AI info” label.",
   facebook: "Post the Reel or the text, and add the AI label where Facebook offers it.",
@@ -1116,14 +1117,15 @@ const PF_HINT = {
 };
 const pendingCount = (pf) => ready.reduce((n, it) => n + Object.entries(it.platforms).filter(([k, p]) => (!pf || k === pf) && !p.posted).length, 0);
 
-/* publishing a Short to Instagram / Facebook */
-const PUB_PF = ["instagram", "facebook"];
-const PUB_BUSY = { preparing: "Preparing…", uploading: "Uploading the video…", processing: "Meta is processing the video…", publishing: "Publishing…" };
+/* publishing a Short to the platforms that can be connected */
+const PUB_PF = ["instagram", "facebook", "youtube"];
+const PUB_BUSY = { preparing: "Preparing…", uploading: "Uploading the video…", processing: "processing", publishing: "Publishing…" };
+const pubBusy = (pf, status) => status === "processing" ? `${pf === "youtube" ? "YouTube" : "Meta"} is processing the video…` : PUB_BUSY[status];
 /* The Publish button is on every platform; it works only where an API is connected. off = why it does not. */
 function pubState(pf, it) {
   if (!PUB_PF.includes(pf)) return { off: `${PF_NAME[pf]} is not connected to an API yet` };
   if (phoneInfo?.blocked) return { off: "Publishing works only on the computer itself" };
-  if (!pubInfo.connected) return { off: `${PF_NAME[pf]} is not connected yet`, link: `<a class="small" href="#/settings/connections">Connect it in Settings →</a>` };
+  if (!pubOn(pf)) return { off: `${PF_NAME[pf]} is not connected yet`, link: `<a class="small" href="#/settings/connections">Connect it in Settings →</a>` };
   if (it.kind !== "short") return { off: "Only Shorts can be published from here for now" };
   const status = it.platforms[pf].publish?.status;
   return PUB_BUSY[status] || status === "unknown" ? { off: "See the message below" } : {};
@@ -1131,9 +1133,9 @@ function pubState(pf, it) {
 function pubRow(id, pf, v) {
   const p = v.publish;
   if (!p) return "";
-  const btn = (act, label) => pubInfo.connected ? `<button class="btn small" data-ract="${act}" data-id="${esc(id)}" data-pf="${pf}">${label}</button>` : "";
+  const btn = (act, label) => pubOn(pf) ? `<button class="btn small" data-ract="${act}" data-id="${esc(id)}" data-pf="${pf}">${label}</button>` : "";
   const link = /^https:\/\//.test(p.link || "") ? `<a class="small" href="${esc(p.link)}" target="_blank" rel="noopener">See the post ↗</a>` : "";
-  if (PUB_BUSY[p.status]) return `<div class="pub-row run" role="status"><span class="spin"></span><span>${PUB_BUSY[p.status]} <span class="muted">${esc(p.account)}</span></span></div>`;
+  if (PUB_BUSY[p.status]) return `<div class="pub-row run" role="status"><span class="spin"></span><span>${pubBusy(pf, p.status)} <span class="muted">${esc(p.account)}</span></span></div>`;
   if (p.status === "published") return `<div class="pub-row ok"><span>Published by Client Studio on ${esc(p.account)}.</span>${link}</div>`;
   if (v.posted) return "";
   if (p.status === "unknown") return `<div class="pub-row stop"><span><b>Not certain whether it was posted.</b> ${esc(p.error)} Look at ${esc(p.account)}: if the post is there, click “Mark as posted”.</span>
@@ -1169,12 +1171,15 @@ async function openPublish(it, btn, only) {        // only: the platform whose p
   catch (e) { return toast(e.message, true); }
   finally { btn.disabled = false; btn.textContent = label; }
   $("#pubSub").textContent = pub.title;
-  $("#pubBody").innerHTML = `${pubInfo.test ? `<div class="notice">Test mode: this goes to a pretend Meta on this computer, not to the internet.</div>` : ""}
+  $("#pubBody").innerHTML = `${pubInfo.test ? `<div class="notice">Test mode: this goes to pretend accounts on this computer, not to the internet.</div>` : ""}
     ${pub.problems.map((x) => `<p class="pub-bad">${esc(x)}</p>`).join("")}
     <div class="pub-grid"><video controls preload="metadata" src="/api/publish/preview/${esc(pub.confirmId)}.mp4"></video>
     <div>${Object.entries(pub.platforms).map(([k, p]) => `<fieldset class="pub-pf" data-pf="${k}">
       <label class="pub-pick"><input type="checkbox" name="pf" value="${k}" ${p.blocked ? "disabled" : k === only ? "checked" : ""}>${pfIcon(k)}<b>${esc(PF_NAME[k])}</b><span class="muted">${esc(p.account)}</span></label>
-      ${p.blocked ? `<p class="muted">${esc(p.blocked)}</p>` : `<textarea rows="6" aria-label="${esc(PF_NAME[k])} caption">${esc(p.caption)}</textarea>
+      ${p.blocked ? `<p class="muted">${esc(p.blocked)}</p>` : `${k === "youtube" ? `<label class="pub-title">Title<input name="title" maxlength="100" value="${esc(p.title)}"></label>` : ""}
+      ${k === "youtube" ? `<label class="pub-title" for="pubDesc">Description</label>` : ""}
+      <textarea rows="6" ${k === "youtube" ? `id="pubDesc"` : `aria-label="${esc(PF_NAME[k])} caption"`}>${esc(p.caption)}</textarea>
+      ${k === "youtube" ? `<p class="muted">Goes public as soon as YouTube has processed it. Audience: not made for kids.</p>` : ""}
       <div class="pub-notes">${p.problems.map((x) => `<p class="pub-bad">${esc(x)}</p>`).join("")}${p.warnings.map((x) => `<p class="muted">Check: ${esc(x)}</p>`).join("")}</div>`}
     </fieldset>`).join("")}</div></div>
     <p class="pub-ai">AI-content label: <b>on</b> for every platform.</p>`;
@@ -1191,7 +1196,7 @@ function pubButton() {
 }
 $("#pubBody").addEventListener("change", (e) => { if (e.target.name === "pf") pubButton(); });
 $("#pubBody").addEventListener("input", (e) => {            // the server checks the new text again before publishing
-  if (e.target.tagName === "TEXTAREA") { $(".pub-notes", e.target.closest(".pub-pf")).innerHTML = ""; $("#pubErr").hidden = true; }
+  if (e.target.tagName === "TEXTAREA" || e.target.name === "title") { $(".pub-notes", e.target.closest(".pub-pf")).innerHTML = ""; $("#pubErr").hidden = true; }
 });
 $("#pubForm").addEventListener("submit", (e) => { if (e.submitter !== $("#pubCancel")) e.preventDefault(); });
 $("#pubDlg").addEventListener("close", () => { $("#pubBody").innerHTML = ""; pub = null; });
@@ -1200,7 +1205,8 @@ $("#pubOk").addEventListener("click", async () => {
   for (const k of platforms) captions[k] = $(`.pub-pf[data-pf="${k}"] textarea`, $("#pubBody")).value;
   $("#pubOk").disabled = true; $("#pubErr").hidden = true;
   try {
-    await post("/api/publish/start", { confirmId: pub.confirmId, platforms, captions });
+    await post("/api/publish/start", { confirmId: pub.confirmId, platforms, captions,
+      title: $("#pubBody input[name=title]")?.value });
     $("#pubDlg").close();
     toast("Publishing started");
     await refresh(true);
@@ -1235,7 +1241,7 @@ let justMarked = "";
 function renderSocial() {
   const pf = route.pf, here = ready.filter((it) => it.platforms[pf]);
   const open = here.filter((it) => !it.platforms[pf].posted), done = here.filter((it) => it.platforms[pf].posted);
-  const auto = PUB_PF.includes(pf) && pubInfo.connected;
+  const auto = pubOn(pf);
   $("#main").innerHTML = `
     <div class="head"><div><div class="eyebrow">Post to Social Media</div><h1 class="pf-title">${pfIcon(pf)}${esc(PF_NAME[pf])}</h1>
       <div class="sub">${auto ? "Publish Shorts from here, or post by hand and mark them as posted." : "Copy the text, post it by hand, then mark it as posted."}</div></div>
@@ -1269,7 +1275,7 @@ document.addEventListener("click", async (e) => {
     case "pub-retry":
       if (!(await ask(`Try again: publish “${it.title}” on ${PF_NAME[b.dataset.pf]}?\n\nSame video, caption and account (${it.platforms[b.dataset.pf].publish.account}) as you confirmed before.`, { ok: "Publish" }))) return;
       return act(() => post("/api/publish/retry", { slug, platform: b.dataset.pf }), "Trying again");
-    case "pub-check": return act(() => post("/api/publish/check", { slug, platform: b.dataset.pf }), "Asking Meta");
+    case "pub-check": return act(() => post("/api/publish/check", { slug, platform: b.dataset.pf }), b.dataset.pf === "youtube" ? "Asking YouTube" : "Asking Meta");
     case "pub-not-there":
       if (!(await ask(`Is “${it.title}” really not on ${PF_NAME[b.dataset.pf]}?\n\nLook at ${it.platforms[b.dataset.pf].publish.account} first. If the post is there and you publish again, it can appear twice.`, { ok: "It is not there", danger: true }))) return;
       return act(() => post("/api/publish/not-there", { slug, platform: b.dataset.pf }), "Noted. You can try again now.");
@@ -1304,10 +1310,10 @@ function renderSettingsPage() {
   if (route.tab === "setup") return loadSetup();
   if (!settings) { $("#main").innerHTML = skeletonHtml(); return; }
   const [title, sub] = SET_PAGES[route.tab];
-  const body = { user: userPage, agent: agentPage, connections: metaCard, mobile: phoneCard }[route.tab]();
+  const body = { user: userPage, agent: agentPage, connections: () => metaCard() + tubeCard(), mobile: phoneCard }[route.tab]();
   $("#main").innerHTML = `<div class="head"><div><div class="eyebrow">Settings</div><h1>${esc(title)}</h1><div class="sub">${esc(sub)}</div></div></div>${body}`;
   if (route.tab === "agent") { if (!agentsInfo) loadAgents(); loadModels(); }
-  if (route.tab === "connections") loadMeta();
+  if (route.tab === "connections") { loadMeta(); loadTube(); }
   if (route.tab === "mobile") loadPhone();
 }
 
@@ -1446,6 +1452,73 @@ document.addEventListener("click", async (e) => {
     if (what === "connect") { const r = await post("/api/meta/connect"); location.href = r.url; return; }
     metaInfo = await post(`/api/meta/${what === "forget" ? "disconnect" : what}`, { pageId: b.dataset.id, forgetApp: what === "forget" });
     drawMeta();
+  } catch (err) { b.disabled = false; toast(err.message, true); }
+});
+
+// Connection to YouTube (/api/youtube), the same way
+let tubeInfo = null, tubeEdit = false;
+function drawTube() { const box = $("#tubeCard"); if (box) box.outerHTML = tubeCard(); }
+async function loadTube() {
+  try { tubeInfo = await api("/api/youtube"); } catch (e) { tubeInfo = { blocked: true }; }
+  drawTube();
+}
+// a Client ID starts with the number of its project, so this opens the right one
+const tubeApi = (id) => `https://console.cloud.google.com/apis/library/youtube.googleapis.com?project=${encodeURIComponent(id.split("-")[0])}`;
+function tubeCard() {
+  const m = tubeInfo, wrap = (html) => `<section class="card" id="tubeCard"><h2>YouTube</h2>${html}</section>`;
+  if (!m) return wrap(`<p class="muted">Loading…</p>`);
+  if (m.blocked) return wrap(`<p class="muted" style="margin-top:0">The connection is managed on the computer.</p>`);
+  const note = m.note ? `<p class="meta-note ${m.note.ok ? "ok" : "bad"}" role="status">${esc(m.note.text)}</p>` : "";
+  if (m.connected) return wrap(`${note}
+    ${m.problem ? `<p class="bad-note">Needs reconnecting: ${esc(m.problem)}</p>` : ""}
+    <div class="sys">
+      <div><span>Channel</span><b>${esc(m.channel)}</b></div>
+      ${m.since ? `<div><span>Connected since</span>${esc(m.since)}</div>` : ""}
+    </div>
+    <p class="muted small">Nothing is posted by itself. Every Short needs your confirmation in Post to Social Media.</p>
+    <div class="row">${m.problem && m.app ? `<button type="button" class="btn primary" data-tube="connect">Reconnect</button>` : ""}
+      <button type="button" class="btn" data-tube="test">Test connection</button>
+      <button type="button" class="btn ghost danger" data-tube="disconnect">Disconnect</button></div>`);
+  if (m.app && !tubeEdit) return wrap(`${note}
+    <p class="muted" style="margin-top:0">Click Connect, log in on google.com with the account that made the Google app, choose the channel and allow the access.
+      Your password is typed only there; the dashboard never sees it.</p>
+    <div class="sys"><div><span>Google app</span><code style="overflow-wrap:anywhere">${esc(m.app.id)}</code></div></div>
+    <div class="row" style="margin-top:12px"><button type="button" class="btn primary" data-tube="connect">Connect</button>
+      <a class="btn" href="${esc(tubeApi(m.app.id))}" target="_blank" rel="noopener noreferrer">Switch on the YouTube API ↗</a>
+      <button type="button" class="btn ghost" data-tube="edit">Change app details</button>
+      <button type="button" class="btn ghost danger" data-tube="forget">Remove app details</button></div>`);
+  return wrap(`${note}
+    <p class="muted" style="margin-top:0">Not connected. You need a Client ID and a Client secret from Google Cloud (free, about 5 minutes).
+      The secret is encrypted on this computer and never shown again.</p>
+    <p><a class="btn small" href="#/guide/youtube">How to get these two</a></p>
+    <form id="tubeForm" autocomplete="off">
+      <label>Client ID<input name="clientId" spellcheck="false" placeholder="….apps.googleusercontent.com" value="${esc(m.app?.id || "")}" required></label>
+      <label>Client secret<input name="clientSecret" type="password" autocomplete="new-password" spellcheck="false" required></label>
+      <div class="row"><button type="submit" class="btn primary">Save app details</button>
+        ${tubeEdit ? `<button type="button" class="btn ghost" data-tube="cancel-edit">Cancel</button>` : ""}</div>
+    </form>`);
+}
+document.addEventListener("submit", async (e) => {
+  if (e.target.id !== "tubeForm") return;
+  e.preventDefault();
+  const f = e.target, btn = f.querySelector("[type=submit]");
+  btn.disabled = true;
+  try {
+    tubeInfo = await post("/api/youtube/app", { clientId: f.clientId.value, clientSecret: f.clientSecret.value });
+    tubeEdit = false; drawTube(); toast("App details saved");
+  } catch (err) { btn.disabled = false; toast(err.message, true); }
+});
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-tube]"); if (!b) return;
+  const what = b.dataset.tube;
+  if (what === "edit" || what === "cancel-edit") { tubeEdit = what === "edit"; drawTube(); return; }
+  if (what === "disconnect" && !(await ask("Disconnect YouTube?\n\nThe saved access is deleted from this computer and taken back at Google. Videos that are already online stay online.", { ok: "Disconnect", danger: true }))) return;
+  if (what === "forget" && !(await ask("Remove the app details?\n\nYou will need the Client secret again to connect.", { ok: "Remove", danger: true }))) return;
+  b.disabled = true;
+  try {
+    if (what === "connect") { const r = await post("/api/youtube/connect"); location.href = r.url; return; }
+    tubeInfo = await post(`/api/youtube/${what === "forget" ? "disconnect" : what}`, { forgetApp: what === "forget" });
+    drawTube();
   } catch (err) { b.disabled = false; toast(err.message, true); }
 });
 

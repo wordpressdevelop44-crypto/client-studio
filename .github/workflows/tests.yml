@@ -27,6 +27,8 @@ jobs:
         run: python tests/test_server.py
       - name: Publishing tests (pretend Meta)
         run: python tests/test_publish.py
+      - name: Publishing tests (pretend YouTube)
+        run: python tests/test_youtube.py
       - name: Update mechanism tests
         run: python tests/test_update.py
       - name: Engine brief check (sample data)

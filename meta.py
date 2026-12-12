@@ -391,7 +391,7 @@ class Client:
     @staticmethod
     def _id(data, key):
         if not data.get(key):
-            raise MetaError("temporary", "Meta's answer had no id.", lost=True)
+            raise MetaError("temporary", "The answer had no id.", lost=True)
         return str(data[key])
 
 
@@ -402,7 +402,7 @@ class Instagram:
     def __init__(self, client):
         self.c = client
 
-    def create(self, account, caption):
+    def create(self, account, caption, title=""):
         return self.c._id(self.c._graph(f"{account}/media", {
             "upload_type": "resumable", "media_type": "REELS", "caption": caption,
             "share_to_feed": "true", "is_ai_generated": "true"}, True), "id")
@@ -429,7 +429,7 @@ class Facebook:
     def __init__(self, client):
         self.c = client
 
-    def create(self, account, caption):
+    def create(self, account, caption, title=""):
         return self.c._id(self.c._graph(f"{account}/video_reels", {"upload_phase": "start"}, True), "video_id")
 
     def upload(self, rid, file):

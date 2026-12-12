@@ -80,21 +80,49 @@ const GUIDES = {
 const codeLine = (text, label = "") => `<div class="code-line">${label ? `<span class="muted small">${label}</span>` : ""}
   <code>${esc(text)}</code><button type="button" class="btn small" data-copytext="${esc(text)}">${copyLabel()}</button></div>`;
 
+/* #/guide/youtube (linked from Settings > Connections). Steps checked against Google's help pages on 2026-12-12:
+   support.google.com/cloud/answer/15544987 (Personal mode) and developers.google.com/youtube/v3 */
+const TUBE_STEPS = [
+  { t: "Use the right Google account", d: "Sign in to Google in your browser with the account that <b>owns or manages the YouTube channel</b>. Only the account that makes the app can connect later. If you have no channel yet, create it on YouTube first." },
+  { t: "Open the Personal mode page", d: "Click the button below. Personal mode is meant for an app that only you use: no review by Google and no new login every week.", l: ["Open Google Cloud", "https://console.cloud.google.com/auth/overview/personal"] },
+  { t: "Create the app", d: "Fill in:<ul><li><b>Project:</b> create a new project (Google makes one for you)</li><li><b>Application type:</b> Desktop app</li><li><b>AI-powered agent:</b> leave this off</li></ul>Read and accept Google's terms, then click <b>Continue</b>." },
+  { t: "Copy the two values", d: "The window “OAuth client created” shows the <b>Client ID</b> and the <b>Client secret</b>. Keep it open until step 5 is done: the secret is shown only once. Do not send it in a chat." },
+  { t: "Paste them in Client Studio", d: "Open Settings > Connections in another tab, paste both under YouTube and click <b>Save app details</b>.", l: ["Open Settings > Connections", "#/settings/connections"] },
+  { t: "Switch on the YouTube API", d: "In Settings > Connections, under YouTube, click <b>Switch on the YouTube API</b>. It opens the project that belongs to your Client ID. Then click <b>Enable</b>. If it says <b>Manage</b>, it is already on.", l: ["Open Settings > Connections", "#/settings/connections"] },
+  { t: "Connect", d: "In Settings > Connections click <b>Connect</b> under YouTube, choose the same Google account and the channel, and allow the access. Then click <b>Test connection</b>. Nothing is posted by this." }];
+const guideStep = (s) => `<li><div class="gs-t">${s.t}</div><div class="gs-d">${s.d}</div>${s.html || ""}${s.c ? codeLine(s.c) : ""}
+    ${!s.l ? "" : s.l[1][0] === "#" ? `<a class="btn small" href="${esc(s.l[1])}">${esc(s.l[0])} →</a>`
+      : `<a class="btn small" href="${esc(s.l[1])}" target="_blank" rel="noopener noreferrer">${esc(s.l[0])} ↗</a>`}</li>`;
+function renderTubeGuide() {
+  $("#main").innerHTML = `
+    <div class="head"><div><div class="eyebrow">Settings · Connections</div><h1>How to connect YouTube</h1>
+      <div class="sub">Once, about 5 minutes, in your browser. After this, Shorts can be published from the dashboard.</div></div>
+      <a class="btn" href="#/settings/connections">← Back to Connections</a></div>
+    <section class="card guide">
+      <div class="sys"><div><span>You need</span><b>The Google account of the YouTube channel.</b></div>
+        <div><span>Cost</span><b>Free. The limit is 100 uploads a day.</b></div></div>
+      <ol class="guide-steps">${TUBE_STEPS.map(guideStep).join("")}</ol></section>
+    <section class="card guide"><h2>If something goes wrong</h2>
+      <div class="gs-d"><ul>
+        <li><b>client_user_mismatch:</b> you chose another Google account than the one that made the app.</li>
+        <li><b>“YouTube Data API v3” is not switched on:</b> do step 6 again with the button in Settings > Connections. You can have several projects with the same name. It can take a few minutes.</li>
+        <li><b>The secret is lost:</b> make a new one in Google Cloud: Google Auth Platform > Clients > your app.</li></ul></div></section>
+    <p class="muted small">Websites change: a button can have a slightly different name. Official guide:
+      <a href="https://support.google.com/cloud/answer/15544987" target="_blank" rel="noopener noreferrer">support.google.com/cloud ↗</a> · Steps checked on 12 Dec 2026.</p>`;
+}
 function renderGuide() {
+  if (route.agent === "youtube") return renderTubeGuide();
   const g = GUIDES[route.agent];
   const install = [
     { t: "Open a terminal", d: "<b>Windows:</b> open the Start menu, type <b>PowerShell</b> and press Enter. <b>Mac:</b> open <b>Terminal</b>." },
     { t: `Install ${g.name}`, d: "Copy the line for your computer, paste it in the terminal and press Enter. This downloads the program from its maker.", html: codeLine(g.install.win, "Windows") + codeLine(g.install.mac, "Mac") },
     { t: "Check that it works", d: "Close the terminal, open a new one and run this. It shows a version number.", c: g.install.check },
   ];
-  const step = (s) => `<li><div class="gs-t">${s.t}</div><div class="gs-d">${s.d}</div>${s.html || ""}${s.c ? codeLine(s.c) : ""}
-    ${!s.l ? "" : s.l[1][0] === "#" ? `<a class="btn small" href="${esc(s.l[1])}">${esc(s.l[0])} →</a>`
-      : `<a class="btn small" href="${esc(s.l[1])}" target="_blank" rel="noopener noreferrer">${esc(s.l[0])} ↗</a>`}</li>`;
   const way = (n, title, sub, w) => `<section class="card guide" id="guide${n}" aria-labelledby="way${n}"><h2 id="way${n}"><span class="n">${n}</span>${title}</h2>
       <p class="muted" style="margin-top:0">${sub}</p>
       <div class="sys"><div><span>You need</span><b>${w.need}</b></div><div><span>Cost</span><b>${w.cost}</b></div></div>
       ${n === 2 ? `<div class="notice guide-prog" id="keyProgram" hidden></div>` : ""}
-      <ol class="guide-steps">${w.steps.map(step).join("")}</ol></section>`;
+      <ol class="guide-steps">${w.steps.map(guideStep).join("")}</ol></section>`;
   $("#main").innerHTML = `
     <div class="head"><div><div class="eyebrow">Settings · AI agent</div><h1>How to install ${esc(g.name)}</h1>
       <div class="sub">Two ways: with the account on this computer, or with an API key. You need only one of them.</div></div>

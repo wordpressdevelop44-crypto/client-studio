@@ -14,6 +14,8 @@ the same day in `OrangeShort.tsx` (`SOURCE_BOTTOM`, `CAPTION_BOTTOM`); videos ma
 `1811161043296182`, Configuration ID `1170665232484361`, Development mode, no business portfolio, user access token, the five
 permissions of section 7. The App Secret is not written down anywhere; Agus types it into Settings himself.
 
+YouTube works the same way since 2026-12-12: see `publish-youtube.md`.
+
 Plan A only: the local, single-client app. It replaces the SaaS parts of `HANDOFF/` (PostgreSQL, Redis, workspaces,
 Next.js) for this feature. `HANDOFF/` stays as background for a possible later product.
 

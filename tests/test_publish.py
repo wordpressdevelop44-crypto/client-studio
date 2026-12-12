@@ -218,7 +218,7 @@ def rule_tests():
         cookie = (e.headers.get("Set-Cookie") or "").split(";")[0]
     check("phone: cannot publish", call("/api/publish/start", body, origin=P, base=P, headers={"Cookie": cookie})[0] == 403)
     s, d = call("/api/ready", base=P, headers={"Cookie": cookie})
-    check("phone: no publish buttons", s == 200 and d["publish"]["connected"] is False, d)
+    check("phone: no publish buttons", s == 200 and d["publish"]["platforms"] == [], d)
     call("/api/phone", {"enabled": False})
     check("still nothing posted", posts() == [])
 
@@ -353,7 +353,7 @@ def secret_tests(srv):
     check("token not in answers", token not in call("/api/ready", raw=True)[1])
     srv.stop()
     srv.start(CLIENT_STUDIO_TEST="0")
-    check("without test mode the fake address is ignored: not connected", call("/api/ready")[1]["publish"] == {"connected": False, "test": False})
+    check("without test mode the fake address is ignored: not connected", call("/api/ready")[1]["publish"] == {"platforms": [], "test": False})
     check("not connected: refused", prepare()[0] == 409)
     import meta as m
     os.environ.update(CLIENT_STUDIO_TEST="1", CLIENT_STUDIO_META_URL="http://evil.example:80")
@@ -415,7 +415,7 @@ def login_tests(srv):
         back({"state": q["state"], **(query or {"code": fake_meta.CODE})})
         return url, q
 
-    check("starts not connected", not status()["connected"] and status()["app"] is None and not call("/api/ready")[1]["publish"]["connected"])
+    check("starts not connected", not status()["connected"] and status()["app"] is None and not call("/api/ready")[1]["publish"]["platforms"])
     check("connect needs the app details", go("connect")[0] == 409)
     check("no Origin refused", go("app", app, origin=None)[0] == 403 and go("disconnect", origin=None)[0] == 403)
     check("foreign Origin refused", go("app", app, origin="http://evil.example")[0] == 403)
@@ -430,7 +430,7 @@ def login_tests(srv):
           and q["redirect_uri"] == f"{LOCAL}/auth/meta/callback" and fake_meta.SECRET not in url and len(q["state"]) > 30, url)
     st = status()
     check("connected, right accounts", st["connected"] and st["page"] == "Test Page" and st["instagram"] == "@test_account" and st["note"]["ok"], st)
-    check("ready to publish", call("/api/ready")[1]["publish"]["connected"])
+    check("ready to publish", call("/api/ready")[1]["publish"]["platforms"])
     go("disconnect")
     check("disconnect: told Meta, tokens gone, app kept", meta()["revoked"] and not status()["connected"] and status()["app"]
           and "tokens" not in json.loads(steady(lambda: file.read_text(encoding="utf-8"))), status())
