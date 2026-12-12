@@ -986,6 +986,26 @@ function pubRow(id, pf, v) {
   return `<div class="pub-row stop"><span><b>Not posted.</b> ${esc(p.error)}</span>${p.retry ? btn("pub-retry", "Try again") : ""}</div>`;
 }
 
+/* green box on top of the page: what was published in the last 24 hours, until it is closed */
+const PUB_SEEN = "cs-pub-seen";
+const pubSeen = () => { try { return JSON.parse(localStorage.getItem(PUB_SEEN)) || []; } catch { return []; } };
+function pubDone() {
+  const seen = pubSeen(), since = Date.now() - 864e5;
+  return ready.map((it) => {
+    const pfs = it.kind !== "short" ? [] : PUB_PF.filter((k) => {
+      const v = it.platforms[k];
+      return v?.posted && v.publish?.status === "published" && new Date(v.posted.replace(" ", "T")) > since
+        && !seen.includes(`${it.slug}|${k}|${v.posted}`);
+    });
+    if (!pfs.length) return "";
+    const links = pfs.map((k) => [k, it.platforms[k].publish.link]).filter(([, l]) => /^https:\/\//.test(l || ""));
+    return `<div class="auto-box ok pub-done" role="status">
+      <span class="pub-done-tx"><b>✓ Published on ${pfs.map((k) => PF_NAME[k]).join(" and ")}.</b> ${esc(it.title)}${pubInfo.test ? " (test mode: nothing is really online)" : ""}</span>
+      ${links.map(([k, l]) => `<a class="btn small" href="${esc(l)}" target="_blank" rel="noopener">See it on ${PF_NAME[k]} ↗</a>`).join("")}
+      <button class="btn small ghost" data-ract="pub-close" data-id="${esc(`short:${it.slug}`)}">Close</button></div>`;
+  }).join("");
+}
+
 let pub = null;                     // the open publish window: {confirmId, platforms, problems, title}
 async function openPublish(it, btn) {
   const label = btn.textContent;
@@ -1067,6 +1087,7 @@ function renderReady() {
   $("#main").innerHTML = `
     <div class="head"><div><div class="eyebrow">Ready to post</div><h1>Approved and waiting</h1>
       <div class="sub">${pubInfo.connected ? "Publish Shorts to Instagram and Facebook from here. For the other platforms, copy the text, post it, then mark it as posted." : "Posting is by hand for now. Copy the text, post it, then mark the platform as posted."}</div></div></div>
+    ${pubDone()}
     <div class="notice"><b>Every post:</b> turn on the AI / synthetic-content label on the platform. Instagram max 5 hashtags. On X the link goes only in the reply.</div>
     <div class="card flush" style="margin-bottom:18px"><div class="tabs">${tab("all", "All platforms", pendingCount())}
       ${PLATFORMS.filter(([k]) => pfOn(k)).map(([k, l]) => tab(k, PF_SVG[k] + l, counts[k])).join("")}</div></div>
@@ -1090,6 +1111,10 @@ document.addEventListener("click", async (e) => {
       setTimeout(() => { justMarked = ""; }, 2500);
       return act(() => post("/api/ready/mark", { kind, slug, platform: b.dataset.pf, posted: true }), `Marked as posted on ${PF_NAME[b.dataset.pf]}`);
     case "publish": return openPublish(it, b);
+    case "pub-close":
+      localStorage.setItem(PUB_SEEN, JSON.stringify([...pubSeen(),
+        ...PUB_PF.filter((k) => it.platforms[k]?.posted).map((k) => `${slug}|${k}|${it.platforms[k].posted}`)].slice(-100)));
+      pageSig = ""; return refresh(false);
     case "pub-retry":
       if (!(await ask(`Try again: publish “${it.title}” on ${PF_NAME[b.dataset.pf]}?\n\nSame video, caption and account (${it.platforms[b.dataset.pf].publish.account}) as you confirmed before.`, { ok: "Publish" }))) return;
       return act(() => post("/api/publish/retry", { slug, platform: b.dataset.pf }), "Trying again");
