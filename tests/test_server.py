@@ -455,7 +455,7 @@ def page_tests():
         (WORK / "briefs" / f"{slug}.json").write_text(json.dumps(b), encoding="utf-8")
         r = subprocess.run([sys.executable, str(STUDIO / "engine" / "scripts" / "make_video.py"), slug, "--check"],
                            capture_output=True, text=True, encoding="utf-8", env={**os.environ, "CLIENT_STUDIO_HOME": str(WORK),
-                                                                                  "CLIENT_STUDIO_TEST": "1"})
+                                                                                  "CLIENT_STUDIO_TEST": "1", "PYTHONIOENCODING": "utf-8"})
         out = r.stdout
         check("page check: hook cannot be a website scene", "scene 1 (the hook) cannot be a website scene" in out, out[-600:])
         check("page check: only one website scene", "at most one website" in out, out[-600:])
@@ -528,7 +528,7 @@ def pay_word_tests():
     (WORK / "briefs" / f"{slug}.json").write_text(json.dumps(b), encoding="utf-8")
     run = lambda: subprocess.run([sys.executable, str(STUDIO / "engine" / "scripts" / "make_video.py"), slug, "--check"],
                                  capture_output=True, text=True, encoding="utf-8",
-                                 env={**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_TEST": "1"}).stdout
+                                 env={**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_TEST": "1", "PYTHONIOENCODING": "utf-8"}).stdout
     out = run()
     check("brief check: commission in the voiceover is a PROBLEM", "PROBLEM" in out and "commission" in out, out[-400:])
     b["scenes"][-1]["voiceover"] = b["scenes"][-1]["voiceover"].replace(" Ask how the commission works.", " Zzforbidden here.")

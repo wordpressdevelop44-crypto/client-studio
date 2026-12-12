@@ -93,3 +93,5 @@ html.theme-switching .theme-toggle svg { transition: transform .55s cubic-bezier
 :root[data-theme="dark"] .auto-box.ok { border-color: #1F4A33; }
 :root[data-theme="dark"] .auto-box.stop { background: #2A1414; color: #F5B4AC; border-color: #7A2E27; }
 @media (max-width: 600px) { :root[data-theme="dark"] .cal-day .cal-it { background: transparent; } }
+/* publish status on a platform row */
+:root[data-theme="dark"] .pub-row.stop { background: #2A1414; color: #F5B4AC; }

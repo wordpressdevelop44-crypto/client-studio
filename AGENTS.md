@@ -131,6 +131,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 | `POST /api/posts/draft` `{topic, type x\|text, url, notes}` | Claude writes `data/posts/<slug>.content.json` and runs `server.py --check-post <slug>` itself |
 | `POST /api/post/<slug>/save\|revise\|redraft\|approve\|unapprove` | hand edits (remove approval), Claude revision, approve only with 0 problems |
 | `GET /api/ready` · `POST /api/ready/mark` `{kind short\|post, slug, platform, posted}` | approved Shorts (from `-posting.md`) and posts grouped per platform; the user marks each platform as posted by hand (plan row → *posted* when all are done) |
+| `POST /api/publish/prepare\|start\|retry\|check\|not-there` · `GET /api/publish/preview/<id>.mp4` | Publish a ready Short to Instagram + Facebook after a person confirmed it (`publish.py`; design and rules: `docs/publish-meta.md`). `Origin` header required, refused from a phone |
 | `GET /api/settings` · `POST /api/settings` | client profile (used in post/suggest prompts), fact sources (dreamsalesjobs.com only), extra blocked words (block post approval), platforms on/off + handle (never passwords) |
 | `POST /api/suggest` `{count, notes, week?}` · `/api/suggestions/dismiss` `{topic}` | Claude reads dreamsalesjobs.com and writes `data/_suggestions.json`; nothing enters the plan until the user adds it. `week: "YYYY-MM-DD"` = week plan: one topic per day for 7 days (~4 Shorts, 2 X, 1 text), topics without a date in that week are dropped; UI "Add all N to plan" |
 
@@ -143,6 +144,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 | Content plan / suggestions | `data/_plan.json`, `data/_suggestions.json` |
 | Settings | `data/_settings.json` (missing file = defaults in `DEFAULT_SETTINGS`) |
 | Posted record (manual) | `data/_posted.json` (`"<kind>:<slug>": {platform: date}`) |
+| Publish records | `data/_publish.json` (per Short + platform), upload copies in `data/publish/`. Never edit by hand: they prevent double posts |
 | Text posts | `data/posts/<slug>.json` (state) + `<slug>.content.json` (blocks, facts, sources). X set = x1, x2, x3 + reply (link only in reply); text = linkedin + facebook |
 | Post rule check | `python server.py --check-post <slug>` (same `check_post` the dashboard uses) |
 | Dashboard state per video | `data/<slug>.json` (`scriptApproved`, `videoApproved`, `photoSearch`, `request`, `history`) |
@@ -174,10 +176,12 @@ Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/med
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
 python tests\test_server.py      # 228 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_publish.py     # 80 checks; publishing against tests/fake_meta.py (pretend Meta on this computer)
+python tests\demo_publish.py     # try the Publish window by hand: http://127.0.0.1:3940/#/ready, nothing is posted
 python tests\test_update.py      # update mechanism on throw-away git repos
 python tests\render_smoke.py     # full voice -> render -> QC -> pack of a sample Short (~4 min, needs internet for the voice)
 ```
-GitHub Actions: `.github/workflows/tests.yml` (Linux, every push: server tests + brief check + TypeScript check),
+GitHub Actions: `.github/workflows/tests.yml` (Linux, every push: server + publishing tests, brief check + TypeScript check),
 `mac.yml` (macOS, only by hand: Actions > Mac test > Run workflow; real installer twice, launcher + setup checks, server/update tests, render smoke, sample video kept 7 days).
 Test switches: `CLIENT_STUDIO_PORT` (server port), `CLIENT_STUDIO_TEST=1` (engine skips AgentOS / Obsidian copies).
 
@@ -198,7 +202,7 @@ Client (Jeff) wants everything fully automatic; automation and the posting metho
 UI routes: `#/overview`, `#/plan`, `#/shorts`, `#/shorts/<slug>`, `#/posts`, `#/posts/<slug>`, `#/ready`, `#/settings`, `#/setup` (old `#<slug>` links redirect).
 
 ## Open items
-1. **Posting** not wired. Options researched: Upload-Post (free 10 uploads/mo, no TikTok on free; paid ~USD 16–24/mo), Blotato (~USD 29/mo), official APIs (YouTube/TikTok unaudited apps post private only; Meta Graph works for own accounts; X pay-per-use; LinkedIn page posting needs approval). User must choose; every post needs confirmation; set the AI label correctly.
+1. **Posting**: Instagram + Facebook through Meta's official API (chosen by the user 2026-12-12, `docs/publish-meta.md`). Built and tested with a pretend Meta: `publish.py`, `meta.py`, Publish window. Open: accounts + Meta app (user and Jeff), trial with the real API, Connect in Settings, first real post, then the "never posts" texts. The button is hidden until an account is connected. Every post needs a person's confirmation. Other platforms stay manual. Options researched earlier: Upload-Post (free 10 uploads/mo, no TikTok on free; paid ~USD 16–24/mo), Blotato (~USD 29/mo), official APIs (YouTube/TikTok unaudited apps post private only; Meta Graph works for own accounts; X pay-per-use; LinkedIn page posting needs approval). User must choose; every post needs confirmation; set the AI label correctly.
 2. Photo search is manual (Unsplash blocks scripted page fetches): user copies the image address; the server downloads only from images.unsplash.com.
 3. Ideas not started: more styles beyond Editorial Orange.
 

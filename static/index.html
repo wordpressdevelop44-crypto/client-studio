@@ -46,7 +46,7 @@
         <svg viewBox="0 0 24 24"><path d="M22 7.5 16.5 2l-3 3 1.4 1.4-8.6 8.6-1.4-1.4-3 3L7.4 22l3-3-1.4-1.4 8.6-8.6 1.4 1.4zM4 20l1-1"/></svg>Setup &amp; help<span class="count hot" id="setupCount"></span></a>
     </nav>
 
-    <div class="side-foot"><span class="lock-dot"></span><span id="sideNet">Local only · 127.0.0.1</span> · never posts anything</div>
+    <div class="side-foot"><span class="lock-dot"></span><span class="side-foot-tx"><span id="sideNet">Local only · 127.0.0.1</span> · never posts anything</span></div>
   </aside>
 
   <main id="main" class="main">
@@ -66,6 +66,20 @@
       <div class="row end">
         <button class="btn ghost" value="cancel" id="askCancel">Cancel</button>
         <button class="btn primary" value="ok" id="askOk">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- publish a Short: look at the video, accounts and captions, then confirm -->
+  <dialog id="pubDlg" class="dlg pub" aria-labelledby="pubTitle">
+    <form method="dialog" id="pubForm">
+      <h2 id="pubTitle">Publish this Short</h2>
+      <p class="muted" id="pubSub"></p>
+      <div id="pubBody"></div>
+      <p class="pub-err" id="pubErr" role="alert" hidden></p>
+      <div class="row end">
+        <button class="btn ghost" value="cancel" id="pubCancel" formnovalidate>Cancel</button>
+        <button class="btn primary" type="button" id="pubOk">Publish</button>
       </div>
     </form>
   </dialog>

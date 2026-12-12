@@ -43,6 +43,8 @@ h1, h2, h3 { margin: 0; line-height: 1.25; }
 @keyframes pulse { 50% { opacity: .3; } }
 .side-empty { font-size: 12px; color: #8396A4; padding: 8px 6px; }
 .side-foot { font-size: 11px; color: #7E909D; padding: 10px 6px 0; border-top: 1px solid var(--navy-3); display: flex; align-items: center; gap: 7px; }
+.side-foot .lock-dot { flex-shrink: 0; }
+.side-foot-tx { line-height: 1.45; min-width: 0; }
 .lock-dot { width: 7px; height: 7px; border-radius: 50%; background: #5FC59A; flex: none; }
 
 /* --------------------------------------------------------------- main */
@@ -634,6 +636,25 @@ dialog::backdrop { background: rgba(15, 23, 42, .35); }
 /* ---- Antigravity model choice (Settings) ---- */
 .model-row { display: grid; gap: 6px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
 .model-row select { max-width: 420px; }
+
+/* ---- publish a Short (Ready to post) ---- */
+.dlg.pub { width: min(820px, 94vw); }
+.pub-grid { display: grid; grid-template-columns: 220px 1fr; gap: 20px; align-items: start; margin-top: 12px; }
+.pub-grid video { width: 100%; aspect-ratio: 9/16; border-radius: 12px; background: #000; }
+.pub-pf { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 0 0 12px; min-width: 0; }
+.dlg label.pub-pick { display: flex; align-items: center; gap: 9px; margin: 0; font-weight: 400; cursor: pointer; overflow-wrap: anywhere; }
+.pub-pick input { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--orange); }
+.pub-pick .pf { width: 24px; height: 24px; }
+.pub-pf textarea { margin-top: 10px; font-size: 13px; }
+.pub-pf p, .pub-ai { font-size: 13px; margin: 8px 0 0; }
+.pub-bad, .pub-err { color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
+.pub-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 12px; font-size: 13px; border-bottom: 1px solid var(--line); }
+.pub-row > span:not(.spin) { flex: 1; min-width: 200px; overflow-wrap: anywhere; }
+.pub-row.stop { background: #FEF3F2; color: #912018; }
+.pub-row.ok { color: var(--ok); }
+.pub-row .spin { width: 11px; height: 11px; flex: none; border-radius: 50%; border: 2px solid var(--orange); border-right-color: transparent; animation: spin .9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .pub-row .spin { animation: none; } }
+@media (max-width: 820px) { .pub-grid { grid-template-columns: 1fr; } .pub-grid video { width: 140px; margin: 0 auto; } }
 
 /* ---- phone layout (≤ 820 px): one sticky menu row, finger-sized controls, calendar agenda ---- */
 .cal-agenda { display: none; }

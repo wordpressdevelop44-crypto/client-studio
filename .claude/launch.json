@@ -4,8 +4,18 @@
     {
       "name": "client-studio",
       "runtimeExecutable": "python",
-      "runtimeArgs": ["C:/Proyek/client-studio/server.py"],
+      "runtimeArgs": [
+        "C:/Proyek/client-studio/server.py"
+      ],
       "port": 3838
+    },
+    {
+      "name": "publish-demo",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "C:/Proyek/client-studio/tests/demo_publish.py"
+      ],
+      "port": 3940
     }
   ]
 }

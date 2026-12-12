@@ -25,6 +25,8 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Server tests (sample data)
         run: python tests/test_server.py
+      - name: Publishing tests (pretend Meta)
+        run: python tests/test_publish.py
       - name: Update mechanism tests
         run: python tests/test_update.py
       - name: Engine brief check (sample data)

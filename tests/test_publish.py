@@ -1,0 +1,378 @@
+"""Tests for publishing Shorts to Instagram and Facebook (publish.py, meta.py), against a pretend Meta on this computer.
+
+Nothing reaches the internet, no real account or client data is used.
+    python tests/test_publish.py
+Exit code 0 = all passed.
+"""
+import io, json, os, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.request, zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fake_meta
+import fixtures
+
+STUDIO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(STUDIO))
+PORT = int(os.environ.get("CLIENT_STUDIO_TEST_PORT") or 3945)
+META = PORT + 2
+B, M = f"http://127.0.0.1:{PORT}", f"http://127.0.0.1:{META}"
+WORK = Path(tempfile.mkdtemp(prefix="cs-publish-"))
+DATA, SLUG, KEY = WORK / "data", fixtures.READY, f"short:{fixtures.READY}"
+VIDEO = WORK / "out" / f"{SLUG}.mp4"
+ENV = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(PORT), "CLIENT_STUDIO_TEST": "1",
+       "PYTHONIOENCODING": "utf-8", "CLIENT_STUDIO_OFFLINE": "1", "CLIENT_STUDIO_META_URL": M,
+       "CLIENT_STUDIO_FAKE_RENDER": str(Path(__file__).resolve().parent / "fake_render.py"),
+       "CLIENT_STUDIO_PHONE_HOST": "127.0.0.1", "CLIENT_STUDIO_PHONE_PORT": str(PORT + 1)}
+IG, FB = "Check these first. #sales #hoian", "Check these first. Applying is free."
+OK, FAIL = [], []
+
+
+def check(name, cond, info=""):
+    (OK if cond else FAIL).append(name)
+    print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"   -> {str(info)[:500]}"))
+
+
+def call(path, body=None, origin=B, base=B, raw=False, headers=None):
+    h = {"Content-Type": "application/json", **(headers or {})}
+    if origin and body is not None:
+        h["Origin"] = origin
+    req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(), headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            content, code = r.read(), r.status
+    except urllib.error.HTTPError as e:
+        content, code = e.read(), e.code
+    return code, content if raw else json.loads(content or b"{}")
+
+
+class Server:
+    def start(self, **extra):
+        self.out = open(WORK / "server-output.txt", "a", encoding="utf-8")
+        self.proc = subprocess.Popen([sys.executable, str(STUDIO / "server.py")], env={**ENV, **extra}, cwd=str(STUDIO),
+                                     stdout=self.out, stderr=subprocess.STDOUT)
+        for _ in range(100):
+            try:
+                return urllib.request.urlopen(B + "/api/ready", timeout=2).read()
+            except OSError:
+                if self.proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+        raise SystemExit("server.py did not start:\n" + (WORK / "server-output.txt").read_text(encoding="utf-8"))
+
+    def stop(self):
+        self.proc.kill()
+        self.proc.wait()
+        self.out.close()
+
+
+def steer(**b):
+    call("/_test", b, base=M)
+
+
+def meta():
+    return call("/_test", base=M)[1]
+
+
+def item():
+    return next(x for x in call("/api/ready")[1]["items"] if x["slug"] == SLUG)
+
+
+def view(pf):
+    return item()["platforms"][pf].get("publish") or {}
+
+
+def steady(do):
+    """Windows: a file the server is using right now can refuse us for a moment."""
+    for i in range(50):
+        try:
+            return do()
+        except PermissionError:
+            time.sleep(0.05)
+    return do()
+
+
+def records():
+    p = DATA / "_publish.json"
+    return json.loads(steady(lambda: p.read_text(encoding="utf-8"))).get(KEY, {}) if p.exists() else {}
+
+
+def fresh(video=b"video one" * 500, **how):
+    """Nothing published yet, a clean fake Meta."""
+    for pf in ("instagram", "facebook"):
+        if wait(pf).get("status") == "published":       # "posted" is noted just after "published": let the last test finish
+            end = time.time() + 2
+            while time.time() < end and not item()["platforms"][pf]["posted"]:
+                time.sleep(0.05)
+    steer(reset=True, **how)
+    steady(lambda: (DATA / "_publish.json").unlink(missing_ok=True))
+    steady(lambda: fixtures.write(DATA / "_posted.json", {}))
+    steady(lambda: VIDEO.write_bytes(video))
+
+
+def wait(pf, limit=25):
+    """Wait until a platform is finished (any end state)."""
+    end = time.time() + limit
+    while time.time() < end:
+        v = view(pf)
+        if v.get("status") not in ("preparing", "uploading", "processing", "publishing"):
+            return v
+        time.sleep(0.05)
+    return v
+
+
+def prepare():
+    return call("/api/publish/prepare", {"slug": SLUG})
+
+
+def start(platforms=("instagram", "facebook"), cid=None, **captions):
+    cid = cid or prepare()[1].get("confirmId")
+    return call("/api/publish/start", {"confirmId": cid, "platforms": list(platforms),
+                                       "captions": {"instagram": IG, "facebook": FB, **captions}})
+
+
+def act(what, pf):
+    return call(f"/api/publish/{what}", {"slug": SLUG, "platform": pf})
+
+
+def posts(pf=None):
+    return [p for p in meta()["posts"] if pf in (None, p["platform"])]
+
+
+def happy_tests():
+    print("\n== A. Publish to both platforms")
+    fresh()
+    s, d = prepare()
+    check("prepare: both platforms with account and caption", s == 200 and d["platforms"]["instagram"]["caption"] == IG
+          and d["platforms"]["facebook"]["account"] == "Test Page" and not d["problems"], d)
+    check("prepare publishes nothing", not posts() and not records())
+    check("preview shows the frozen copy", call(f"/api/publish/preview/{d['confirmId']}.mp4", raw=True) == (200, VIDEO.read_bytes()))
+    check("preview: unknown id -> 404", call("/api/publish/preview/nope.mp4")[0] == 404)
+    s, r = start(cid=d["confirmId"], instagram="My own words. #sales")
+    check("start accepted", s == 200, r)
+    a, b = wait("instagram"), wait("facebook")
+    check("both published", a.get("status") == b.get("status") == "published", (a, b))
+    p = {x["platform"]: x for x in posts()}
+    check("exactly one post per platform", len(posts()) == 2 and len(p) == 2, p)
+    check("edited Instagram caption was used", p["instagram"]["caption"] == "My own words. #sales", p)
+    check("AI label on for both", all(x["ai"] == "true" for x in p.values()), p)
+    check("whole video uploaded", all(x["size"] == VIDEO.stat().st_size for x in p.values()), p)
+    check("fake Meta saw no wrong request", meta()["bad"] == [], meta()["bad"])
+    time.sleep(0.3)
+    it = item()
+    check("links to the posts", view("instagram")["link"].startswith("https://www.instagram.com/reel/")
+          and view("facebook")["link"].startswith("https://www.facebook.com/reel/"), (view("instagram"), view("facebook")))
+    check("marked as posted", it["platforms"]["instagram"]["posted"] and it["platforms"]["facebook"]["posted"], it)
+    check("upload copy removed", not list((DATA / "publish").glob("*.mp4")), list((DATA / "publish").glob("*")))
+    check("confirmation works only once", start(cid=d["confirmId"])[0] == 409)
+    check("published Short cannot be prepared again", prepare()[0] == 409)
+    for pf in ("instagram", "facebook"):
+        call("/api/ready/mark", {"kind": "short", "slug": SLUG, "platform": pf, "posted": False})
+    check("still refused after Undo: same video", prepare()[0] == 409, prepare())
+    check("no extra posts", len(posts()) == 2)
+
+
+def rule_tests():
+    print("\n== B. What is refused")
+    fresh()
+    cid = prepare()[1]["confirmId"]
+    for name, text in (("pay word", "Great commission here."), ("6 hashtags", "Hi #a #b #c #d #e #f"), ("empty caption", "  "),
+                       ("caption too long", "x" * 2201)):
+        s, d = start(["instagram"], cid=cid, instagram=text)
+        check(f"refused: {name}", s == 409 and "Instagram caption" in d["error"], d)
+    check("one bad caption stops both platforms", start(cid=cid, instagram="Your salary is great")[0] == 409)
+    check("no platform chosen", start([], cid=cid)[0] == 409)
+    check("unknown platform", start(["tiktok"], cid=cid)[0] == 409)
+    check("broken input", call("/api/publish/start", {"confirmId": cid, "platforms": [["x"]], "captions": []})[0] == 409)
+    check("made-up confirmation", start(cid="abc")[0] == 409)
+    VIDEO.write_bytes(b"another video")
+    s, d = start(cid=cid)
+    check("video changed after the preview", s == 409 and "changed" in d["error"], d)
+    check("draft Short cannot be published", call("/api/publish/prepare", {"slug": fixtures.DRAFT})[0] == 409)
+    check("nothing to try again", act("retry", "instagram")[0] == 409)
+    fresh()
+    cid = prepare()[1]["confirmId"]
+    call("/api/ready/mark", {"kind": "short", "slug": SLUG, "platform": "instagram", "posted": True})
+    check("marked by hand meanwhile", start(["instagram"], cid=cid)[0] == 409)
+    check("nothing was posted", meta()["posts"] == [] and meta()["calls"] == {}, meta())
+
+    fresh()
+    (DATA / "_publish.json").write_text("{broken", encoding="utf-8")
+    check("damaged list of published posts: refused, page still works", prepare()[0] == 409 and not view("instagram")["retry"], prepare())
+    (DATA / "_publish.json").unlink()
+
+    print("\n== C. Who may ask")
+    cid = prepare()[1]["confirmId"]
+    body = {"confirmId": cid, "platforms": ["facebook"], "captions": {"facebook": FB}}
+    check("no Origin -> 403", call("/api/publish/start", body, origin=None)[0] == 403)
+    check("foreign Origin -> 403", call("/api/publish/start", body, origin="http://evil.example")[0] == 403)
+    code = call("/api/phone", {"enabled": True})[1]["code"]
+    P = f"http://127.0.0.1:{PORT + 1}"
+
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a):
+            return None
+    try:
+        urllib.request.build_opener(Stay).open(urllib.request.Request(P + "/phone/login", data=f"code={code}".encode(), headers={"Origin": P}))
+        cookie = ""
+    except urllib.error.HTTPError as e:
+        cookie = (e.headers.get("Set-Cookie") or "").split(";")[0]
+    check("phone: cannot publish", call("/api/publish/start", body, origin=P, base=P, headers={"Cookie": cookie})[0] == 403)
+    s, d = call("/api/ready", base=P, headers={"Cookie": cookie})
+    check("phone: no publish buttons", s == 200 and d["publish"]["connected"] is False, d)
+    call("/api/phone", {"enabled": False})
+    check("still nothing posted", posts() == [])
+
+
+def failure_tests():
+    print("\n== D. One platform fails, the other goes on")
+    fresh(fail={"ig_create": ["refuse"]})
+    start()
+    a, b = wait("instagram"), wait("facebook")
+    check("Instagram failed with the reason", a["status"] == "failed" and "Caption not allowed" in a["error"] and a["retry"], a)
+    check("token hidden in the reason", fake_meta.TOKEN not in a["error"], a)
+    check("no automatic retry after a refusal", meta()["calls"]["ig_create"] == 1, meta()["calls"])
+    check("Facebook published", b["status"] == "published", b)
+    check("only Facebook marked as posted", not item()["platforms"]["instagram"]["posted"] and item()["platforms"]["facebook"]["posted"])
+    check("try again accepted", act("retry", "instagram")[0] == 200)
+    check("now published, once each", wait("instagram")["status"] == "published" and len(posts()) == 2, meta())
+
+    print("\n== E. Temporary problems")
+    fresh(fail={"ig_upload": ["500", "drop"], "fb_create": ["busy"], "ig_state": ["500"]})
+    start()
+    check("upload repeated by itself", wait("instagram")["status"] == wait("facebook")["status"] == "published" and len(posts()) == 2, meta())
+    fresh(fail={"ig_create": ["500"] * 3})
+    start(["instagram"])
+    check("gives up after 3 tries", wait("instagram")["status"] == "failed" and meta()["calls"] == {"ig_create": 3}, meta())
+    fresh(stuck=True)
+    start(["instagram"])
+    v = wait("instagram")
+    check("video stuck at Meta -> failed, not posted", v["status"] == "failed" and "still processing" in v["error"] and posts() == [], v)
+    steer(stuck=False)
+    act("retry", "instagram")
+    check("try again uses the same upload", wait("instagram")["status"] == "published" and meta()["calls"]["ig_create"] == 1, meta())
+    fresh(fail={"ig_create": ["login"]})
+    start(["instagram"])
+    check("login expired -> needs reconnecting", wait("instagram")["status"] == "needs_reconnect", view("instagram"))
+
+    print("\n== F. Never twice")
+    for how, n in (("lost", 1), ("500", 2), ("drop", 2)):
+        fresh(fail={"ig_publish": [how]})
+        start(["instagram"])
+        v = wait("instagram")
+        check(f"Instagram, answer {how}: " + ("found as published" if n == 1 else "asked Meta, not posted"),
+              v["status"] == ("published" if n == 1 else "failed") and meta()["calls"]["ig_publish"] == 1, (v, meta()))
+        if n == 2:
+            act("retry", "instagram")
+            check("  try again publishes the same upload", wait("instagram")["status"] == "published"
+                  and meta()["calls"]["ig_create"] == 1, meta())
+        check("  one post, no second publish", len(posts()) == 1 and not meta()["bad"], meta())
+    fresh(fail={"fb_publish": ["lost"]})
+    start(["facebook"])
+    check("Facebook, answer lost: found as published", wait("facebook")["status"] == "published" and len(posts()) == 1, meta())
+    fresh(fail={"fb_publish": ["drop"]})
+    start(["facebook"])
+    v = wait("facebook")
+    check("Facebook, no clear answer -> not certain", v["status"] == "unknown" and not v["retry"], v)
+    check("  cannot publish again while not certain", prepare()[1].get("platforms", {}).get("facebook", {}).get("blocked") and act("retry", "facebook")[0] == 409)
+    act("check", "facebook")
+    check("  check again never publishes", wait("facebook")["status"] == "unknown" and meta()["calls"]["fb_publish"] == 1, meta())
+    check("  person says it is not there", act("not-there", "facebook")[0] == 200 and view("facebook")["retry"], view("facebook"))
+    act("retry", "facebook")
+    check("  then published with the same upload", wait("facebook")["status"] == "published" and len(posts()) == 1
+          and meta()["calls"]["fb_create"] == 1, meta())
+    fresh(stuck=True)
+    start(["facebook"])
+    check("Facebook slow: not certain", wait("facebook")["status"] == "unknown", view("facebook"))
+    steer(stuck=False)
+    act("check", "facebook")
+    check("  later found as published", wait("facebook")["status"] == "published" and len(posts()) == 1, meta())
+    fresh(stuck=True)
+    start(["facebook"])
+    wait("facebook")
+    call("/api/ready/mark", {"kind": "short", "slug": SLUG, "platform": "facebook", "posted": True})
+    check("“Mark as posted” settles it", view("facebook")["status"] == "published", view("facebook"))
+    fresh(fail={"ig_publish": ["drop"]})
+    start(["instagram"])
+    wait("instagram")
+    with_id = records()["instagram"]["id"]
+    steer(fail={"ig_state": ["500"]})
+    start(["instagram"], instagram="New words")
+    check("new confirmation looks at the earlier try first", wait("instagram")["status"] == "failed" and posts() == []
+          and records()["instagram"]["earlier"] == with_id, records())
+    act("retry", "instagram")
+    check("  then publishes the new caption once", wait("instagram")["status"] == "published"
+          and [p["caption"] for p in posts()] == ["New words"], meta())
+    fresh()
+    cid, codes = prepare()[1]["confirmId"], []
+    ts = [threading.Thread(target=lambda: codes.append(start(cid=cid)[0])) for _ in range(6)]
+    [t.start() for t in ts], [t.join() for t in ts]
+    wait("instagram"), wait("facebook")
+    check("six clicks at once -> one accepted, one post each", sorted(codes) == [200] + [409] * 5 and len(posts()) == 2, (codes, meta()))
+
+
+def restart_tests(srv):
+    print("\n== G. Client Studio closed halfway")
+    fresh(stuck=True)
+    start(["instagram"])
+    time.sleep(0.5)
+    srv.stop()
+    check("closed before publishing", records()["instagram"]["status"] == "processing" and not records()["instagram"]["sent"], records())
+    steer(stuck=False)
+    srv.start()
+    time.sleep(1)
+    v = view("instagram")
+    check("restart does not publish by itself", v["status"] == "failed" and v["retry"] and posts() == [], (v, meta()))
+    act("retry", "instagram")
+    check("a click does", wait("instagram")["status"] == "published" and len(posts()) == 1, meta())
+    fresh(stuck=True)
+    start(["facebook"])
+    for _ in range(100):
+        if records().get("facebook", {}).get("taken"):
+            break
+        time.sleep(0.02)
+    srv.stop()
+    steer(stuck=False)
+    srv.start()
+    check("closed after publishing: found, not repeated", wait("facebook")["status"] == "published" and len(posts()) == 1
+          and meta()["calls"]["fb_publish"] == 1, meta())
+
+
+def secret_tests(srv):
+    print("\n== H. Secrets and normal mode")
+    token = fake_meta.TOKEN.encode()
+    z = zipfile.ZipFile(io.BytesIO(call("/api/diagnostics.zip", raw=True)[1]))
+    check("token not in the diagnostics zip", all(token not in z.read(n) for n in z.namelist()))
+    check("token not in any file of the work folder", not [p for p in WORK.rglob("*") if p.is_file() and token in p.read_bytes()])
+    check("token not in answers", token not in call("/api/ready", raw=True)[1])
+    srv.stop()
+    srv.start(CLIENT_STUDIO_TEST="0")
+    check("without test mode the fake address is ignored: not connected", call("/api/ready")[1]["publish"] == {"connected": False, "test": False})
+    check("not connected: refused", prepare()[0] == 409)
+    import meta as m
+    os.environ.update(CLIENT_STUDIO_TEST="1", CLIENT_STUDIO_META_URL="http://evil.example:80")
+    check("test address only on this computer", m.Client().graph == "https://graph.facebook.com")
+
+
+if __name__ == "__main__":
+    fixtures.make_work(WORK)
+    (WORK / "out" / f"{SLUG}-posting.md").write_text(
+        f"# Posting pack\n\n## Instagram Reels caption\n```\n{IG}\n```\n\n## Facebook Reels caption\n```\n{FB}\n```\n", encoding="utf-8")
+    fake = fake_meta.serve(META)
+    threading.Thread(target=fake.serve_forever, daemon=True).start()
+    srv = Server()
+    srv.start()
+    try:
+        happy_tests()
+        rule_tests()
+        failure_tests()
+        restart_tests(srv)
+        secret_tests(srv)
+    finally:
+        if os.environ.get("CS_KEEP_LOG"):
+            shutil.copy2(WORK / "server-output.txt", os.environ["CS_KEEP_LOG"])
+        srv.stop()
+        shutil.rmtree(WORK, ignore_errors=True)
+    print(f"\n{len(OK)} passed, {len(FAIL)} failed")
+    for f in FAIL:
+        print("  FAILED:", f)
+    sys.exit(1 if FAIL else 0)

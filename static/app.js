@@ -246,7 +246,7 @@ function resultCard(d) {
   const posts = postingBlocks(d.posting).map((p, i) => `<div class="post"><div class="post-h">${esc(p.title)}
       <button class="btn small" data-act="copy" data-i="${i}">${copyLabel()}</button></div><pre>${esc(p.text)}</pre></div>`).join("");
   return `<section class="card"><h2><span class="n">4</span>Result & captions</h2>
-    <div class="notice">Nothing has been posted. When you post, <b>turn on the AI-content label</b> on every platform.</div>
+    <div class="notice">When you post by hand, <b>turn on the AI-content label</b> on every platform.</div>
     <div class="result">
       <div>
         <video controls preload="metadata" src="/media/${esc(d.slug)}/${esc(d.slug)}.mp4?v=${v}"></video>
@@ -555,7 +555,7 @@ async function refresh(force = false) {
   setAgentName(data.agent);
   videos = data.videos;
   if (pRes) posts = pRes.posts;
-  if (rRes) ready = rRes.items;
+  if (rRes) { ready = rRes.items; pubInfo = rRes.publish || pubInfo; }
   if (planRes) { plan = planRes; refresh.planLoaded = true; }
   current = route.page === "short" ? route.slug : null;
   renderList(data.job);
@@ -565,7 +565,7 @@ async function refresh(force = false) {
   if (route.page === "settings") { if (force && !renderSettings.dirty) { pageSig = "settings"; renderSettings(); } return; }
   if (route.page === "setup") { if (force) loadSetup(); return; }
   const job = route.page === "plan" ? (plan.job || data.job) : data.job;
-  const sig = JSON.stringify([route, planFilter, planView, calMonth, videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, readyFilter, plan.items, plan.suggestions,
+  const sig = JSON.stringify([route, planFilter, planView, calMonth, videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, readyFilter, pubInfo, plan.items, plan.suggestions,
     job && [job.id, job.running, job.ok, route.page === "plan" ? (job.log || []).length : 0]]);
   if (!force && sig === pageSig) return;
   if (route.page === "plan" && job && job.running && !force && pageSig) {   // only the log moved
@@ -953,6 +953,7 @@ $("#postForm").addEventListener("submit", async (e) => {
 
 /* ------------------------------------------------------- ready to post */
 let ready = [];
+let pubInfo = { connected: false, test: false };       // Instagram + Facebook connection (publish.py)
 let readyFilter = "all";
 const PF_NAME = Object.fromEntries(PLATFORMS.map(([k, l]) => [k, l]));
 const PF_HINT = {
@@ -965,20 +966,91 @@ const PF_HINT = {
 };
 const pendingCount = () => ready.reduce((n, it) => n + Object.entries(it.platforms).filter(([k, p]) => pfOn(k) && !p.posted).length, 0);
 
+/* publishing a Short to Instagram / Facebook */
+const PUB_PF = ["instagram", "facebook"];
+const PUB_BUSY = { preparing: "Preparing…", uploading: "Uploading the video…", processing: "Meta is processing the video…", publishing: "Publishing…" };
+const canPublish = (it) => pubInfo.connected && it.kind === "short" && PUB_PF.some((k) => {
+  const v = it.platforms[k];
+  return v && pfOn(k) && !v.posted && !PUB_BUSY[v.publish?.status] && v.publish?.status !== "unknown";
+});
+function pubRow(id, pf, v) {
+  const p = v.publish;
+  if (!p) return "";
+  const btn = (act, label) => pubInfo.connected ? `<button class="btn small" data-ract="${act}" data-id="${esc(id)}" data-pf="${pf}">${label}</button>` : "";
+  const link = /^https:\/\//.test(p.link || "") ? `<a class="small" href="${esc(p.link)}" target="_blank" rel="noopener">See the post ↗</a>` : "";
+  if (PUB_BUSY[p.status]) return `<div class="pub-row run" role="status"><span class="spin"></span><span>${PUB_BUSY[p.status]} <span class="muted">${esc(p.account)}</span></span></div>`;
+  if (p.status === "published") return `<div class="pub-row ok"><span>Published by Client Studio on ${esc(p.account)}.</span>${link}</div>`;
+  if (v.posted) return "";
+  if (p.status === "unknown") return `<div class="pub-row stop"><span><b>Not certain whether it was posted.</b> ${esc(p.error)} Look at ${esc(p.account)}: if the post is there, click “Mark as posted”.</span>
+    ${btn("pub-check", "Check again")}${btn("pub-not-there", "It is not there")}</div>`;
+  return `<div class="pub-row stop"><span><b>Not posted.</b> ${esc(p.error)}</span>${p.retry ? btn("pub-retry", "Try again") : ""}</div>`;
+}
+
+let pub = null;                     // the open publish window: {confirmId, platforms, problems, title}
+async function openPublish(it, btn) {
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = "Checking the video…";
+  try { pub = await post("/api/publish/prepare", { slug: it.slug }); }
+  catch (e) { return toast(e.message, true); }
+  finally { btn.disabled = false; btn.textContent = label; }
+  $("#pubSub").textContent = pub.title;
+  $("#pubBody").innerHTML = `${pubInfo.test ? `<div class="notice">Test mode: this goes to a pretend Meta on this computer, not to the internet.</div>` : ""}
+    ${pub.problems.map((x) => `<p class="pub-bad">${esc(x)}</p>`).join("")}
+    <div class="pub-grid"><video controls preload="metadata" src="/api/publish/preview/${esc(pub.confirmId)}.mp4"></video>
+    <div>${Object.entries(pub.platforms).map(([k, p]) => `<fieldset class="pub-pf" data-pf="${k}">
+      <label class="pub-pick"><input type="checkbox" name="pf" value="${k}" ${p.blocked ? "disabled" : "checked"}>${pfIcon(k)}<b>${esc(PF_NAME[k])}</b><span class="muted">${esc(p.account)}</span></label>
+      ${p.blocked ? `<p class="muted">${esc(p.blocked)}</p>` : `<textarea rows="6" aria-label="${esc(PF_NAME[k])} caption">${esc(p.caption)}</textarea>
+      <div class="pub-notes">${p.problems.map((x) => `<p class="pub-bad">${esc(x)}</p>`).join("")}${p.warnings.map((x) => `<p class="muted">Check: ${esc(x)}</p>`).join("")}</div>`}
+    </fieldset>`).join("")}</div></div>
+    <p class="pub-ai">AI-content label: <b>on</b> for every platform.</p>`;
+  $("#pubErr").hidden = true;
+  pubButton();
+  $("#pubDlg").showModal();
+  $("#pubCancel").focus();
+}
+const pubPicked = () => [...document.querySelectorAll("#pubBody input[name=pf]:checked")].map((x) => x.value);
+function pubButton() {
+  const names = pubPicked().map((k) => PF_NAME[k]);
+  $("#pubOk").textContent = names.length ? `Publish to ${names.join(" and ")}` : "Choose a platform";
+  $("#pubOk").disabled = !names.length || pub.problems.length > 0;
+}
+$("#pubBody").addEventListener("change", (e) => { if (e.target.name === "pf") pubButton(); });
+$("#pubBody").addEventListener("input", (e) => {            // the server checks the new text again before publishing
+  if (e.target.tagName === "TEXTAREA") { $(".pub-notes", e.target.closest(".pub-pf")).innerHTML = ""; $("#pubErr").hidden = true; }
+});
+$("#pubForm").addEventListener("submit", (e) => { if (e.submitter !== $("#pubCancel")) e.preventDefault(); });
+$("#pubDlg").addEventListener("close", () => { $("#pubBody").innerHTML = ""; pub = null; });
+$("#pubOk").addEventListener("click", async () => {
+  const platforms = pubPicked(), captions = {};
+  for (const k of platforms) captions[k] = $(`.pub-pf[data-pf="${k}"] textarea`, $("#pubBody")).value;
+  $("#pubOk").disabled = true; $("#pubErr").hidden = true;
+  try {
+    await post("/api/publish/start", { confirmId: pub.confirmId, platforms, captions });
+    $("#pubDlg").close();
+    toast("Publishing started");
+    await refresh(true);
+  } catch (e) {
+    $("#pubErr").textContent = e.message; $("#pubErr").hidden = false;
+    if (pub) pubButton();
+  }
+});
+
 function readyCard(it) {
   const pfs = Object.entries(it.platforms).filter(([k]) => pfOn(k) && (readyFilter === "all" || k === readyFilter));
   if (!pfs.length) return "";
   const id = `${it.kind}:${it.slug}`;
   return `<section class="card rcard ${it.done ? "done" : ""}">
     <div class="rhead"><div><span class="type">${esc(TYPES[it.type] || it.type)}</span>
-        <h2>${esc(it.title)}</h2><a class="small" href="#/${esc(it.route)}">Open ${it.kind === "short" ? "Short" : "post"} →</a></div>
+        <h2>${esc(it.title)}</h2><a class="small" href="#/${esc(it.route)}">Open ${it.kind === "short" ? "Short" : "post"} →</a>
+        ${canPublish(it) ? `<div class="row" style="margin-top:12px"><button class="btn primary" data-ract="publish" data-id="${esc(id)}">Publish to Instagram / Facebook…</button></div>` : ""}</div>
       ${it.video ? `<div class="rvid"><video controls preload="metadata" src="${esc(it.video)}"></video>
         <a class="btn small" href="${esc(it.video)}" download="${esc(it.slug)}.mp4">Download video</a></div>` : ""}</div>
     ${pfs.map(([pf, v]) => `<div class="rpf ${v.posted ? "posted" : ""} ${justMarked === `${id}|${pf}` ? "just" : ""}">
       <div class="rpf-h">${pfIcon(pf)}<b>${esc(PF_NAME[pf])}</b>
         <span class="hint">${esc(PF_HINT[pf])}</span>
         ${v.posted ? `<span class="done-note"><svg class="tick" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>Posted ${esc(v.posted)}</span><button class="btn small ghost" data-ract="unmark" data-id="${esc(id)}" data-pf="${pf}">Undo</button>`
-                   : `<button class="btn small ok" data-ract="mark" data-id="${esc(id)}" data-pf="${pf}">Mark as posted</button>`}</div>
+                   : PUB_BUSY[v.publish?.status] ? "" : `<button class="btn small ok" data-ract="mark" data-id="${esc(id)}" data-pf="${pf}">Mark as posted</button>`}</div>
+      ${pubRow(id, pf, v)}
       <div class="rtexts">${v.texts.map((t, i) => `<div class="rtext"><div class="rtext-h">${esc(t.label)}
           <button class="btn small" data-ract="copy" data-id="${esc(id)}" data-pf="${pf}" data-i="${i}">${copyLabel()}</button></div>
           <pre>${esc(t.text)}</pre></div>`).join("")}</div></div>`).join("")}
@@ -994,7 +1066,7 @@ function renderReady() {
   const openHtml = open.map(readyCard).join("");
   $("#main").innerHTML = `
     <div class="head"><div><div class="eyebrow">Ready to post</div><h1>Approved and waiting</h1>
-      <div class="sub">Posting is by hand for now. Copy the text, post it, then mark the platform as posted.</div></div></div>
+      <div class="sub">${pubInfo.connected ? "Publish Shorts to Instagram and Facebook from here. For the other platforms, copy the text, post it, then mark it as posted." : "Posting is by hand for now. Copy the text, post it, then mark the platform as posted."}</div></div></div>
     <div class="notice"><b>Every post:</b> turn on the AI / synthetic-content label on the platform. Instagram max 5 hashtags. On X the link goes only in the reply.</div>
     <div class="card flush" style="margin-bottom:18px"><div class="tabs">${tab("all", "All platforms", pendingCount())}
       ${PLATFORMS.filter(([k]) => pfOn(k)).map(([k, l]) => tab(k, PF_SVG[k] + l, counts[k])).join("")}</div></div>
@@ -1017,6 +1089,14 @@ document.addEventListener("click", async (e) => {
       justMarked = `${b.dataset.id}|${b.dataset.pf}`;
       setTimeout(() => { justMarked = ""; }, 2500);
       return act(() => post("/api/ready/mark", { kind, slug, platform: b.dataset.pf, posted: true }), `Marked as posted on ${PF_NAME[b.dataset.pf]}`);
+    case "publish": return openPublish(it, b);
+    case "pub-retry":
+      if (!(await ask(`Try again: publish “${it.title}” on ${PF_NAME[b.dataset.pf]}?\n\nSame video, caption and account (${it.platforms[b.dataset.pf].publish.account}) as you confirmed before.`, { ok: "Publish" }))) return;
+      return act(() => post("/api/publish/retry", { slug, platform: b.dataset.pf }), "Trying again");
+    case "pub-check": return act(() => post("/api/publish/check", { slug, platform: b.dataset.pf }), "Asking Meta");
+    case "pub-not-there":
+      if (!(await ask(`Is “${it.title}” really not on ${PF_NAME[b.dataset.pf]}?\n\nLook at ${it.platforms[b.dataset.pf].publish.account} first. If the post is there and you publish again, it can appear twice.`, { ok: "It is not there", danger: true }))) return;
+      return act(() => post("/api/publish/not-there", { slug, platform: b.dataset.pf }), "Noted. You can try again now.");
     case "unmark":
       return act(() => post("/api/ready/mark", { kind, slug, platform: b.dataset.pf, posted: false }), "Undone");
   }

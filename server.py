@@ -6,7 +6,8 @@ Runs on this computer (127.0.0.1); phone access over the home Wi-Fi is optional 
 Code lives here; the video engine is ./engine (Remotion, scripts/make_video.py).
 Client content (plan, posts, briefs, photos, audio, videos) lives in the work folder
 ~/ClientStudio (override with CLIENT_STUDIO_HOME), so updating the code never touches it.
-It uses an AI agent CLI (Antigravity by default, or Claude Code / Codex; see agents.py) for writing. It never posts anywhere.
+It uses an AI agent CLI (Antigravity by default, or Claude Code / Codex; see agents.py) for writing.
+Publishing (publish.py, meta.py) happens only after a person confirmed that exact video, caption and account.
 """
 import io, json, os, re, shutil, signal, subprocess, sys, threading, time, urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -15,6 +16,7 @@ from pathlib import Path
 import agents
 import maintenance
 import phone
+import publish
 
 HOST = "127.0.0.1"                                   # never anything else: local only
 PORT = int(os.environ.get("CLIENT_STUDIO_PORT") or 3838)   # tests run a second copy on another port
@@ -1217,6 +1219,17 @@ def x_weight(text):
     return n
 
 
+def text_rules(label, t):
+    """Client rules for any text that goes online (post blocks and captions). Returns (problems, warnings)."""
+    problems = [f"{label} uses “{w}”, which is blocked in Settings." for w in blocked_word_hits(t)]
+    problems += [f"{label} mentions “{m.group(0)}”. Never talk about pay (commission, bonus, advance, salary, earnings, income)."
+                 for m in EARN_BLOCK_RE.finditer(t)]
+    warnings = [f"{label} mentions “{m.group(0)}”. Make sure there is no income promise." for m in EARN_WARN_RE.finditer(t)]
+    warnings += [f"{label}: “{line.strip()[:60]}” has a price. Say about / advertised / listed."
+                 for line in t.splitlines() if MONEY_RE.search(line) and not HEDGE_RE.search(line)]
+    return problems, warnings
+
+
 def check_post(kind, content):
     """Client rules for a text post. Returns (problems, warnings, counts per block)."""
     problems, warnings, counts = [], [], {}
@@ -1241,15 +1254,9 @@ def check_post(kind, content):
             limit = LINKEDIN_LIMIT if key == "linkedin" else FACEBOOK_LIMIT
             if counts[key] > limit:
                 problems.append(f"{label} is {counts[key]}/{limit} characters.")
-        for w in blocked_word_hits(t):
-            problems.append(f"{label} uses “{w}”, which is blocked in Settings.")
-        for m in EARN_BLOCK_RE.finditer(t):
-            problems.append(f"{label} mentions “{m.group(0)}”. Never talk about pay (commission, bonus, advance, salary, earnings, income).")
-        for m in EARN_WARN_RE.finditer(t):
-            warnings.append(f"{label} mentions “{m.group(0)}”. Make sure there is no income promise.")
-        for line in t.splitlines():
-            if MONEY_RE.search(line) and not HEDGE_RE.search(line):
-                warnings.append(f"{label}: “{line.strip()[:60]}” has a price. Say about / advertised / listed.")
+        p, w = text_rules(label, t)
+        problems += p
+        warnings += w
     if kind == "x" and blocks.get("reply") and not URL_RE.search(blocks["reply"]):
         problems.append("The X first reply needs the source link.")
     facts = (content or {}).get("facts") or []
@@ -1514,7 +1521,7 @@ def check_post_cli(slug):
 
 
 # ---------------------------------------------------------- ready to post ----
-# Collects approved content per platform. Posting is still done by hand; the user marks each platform as posted.
+# Collects approved content per platform. The user posts by hand and marks it, or confirms "Publish" (Instagram + Facebook Shorts).
 POSTED_PATH = DATA / "_posted.json"
 POSTED_LOCK = threading.Lock()
 PLATFORM_ORDER = ["youtube", "tiktok", "instagram", "facebook", "x", "linkedin"]
@@ -1566,15 +1573,20 @@ def ready_items():
         rec = posted.get(f"{it['kind']}:{it['slug']}", {})
         it["platforms"] = {pf: {"texts": it["platforms"][pf], "posted": rec.get(pf)}
                            for pf in PLATFORM_ORDER if pf in it["platforms"]}
+        if it["kind"] == "short":
+            for pf in publish.PLATFORMS:
+                if pf in it["platforms"]:
+                    it["platforms"][pf]["publish"] = PUBLISHER.view(it["slug"], pf)
         it["done"] = bool(it["platforms"]) and all(v["posted"] for v in it["platforms"].values())
     return sorted(items, key=lambda x: (x["done"], -x["updated"]))
 
 
-def mark_posted(kind, slug, platform, on):
+def mark_posted(kind, slug, platform, on, by_dashboard=False):
+    """by_dashboard: it was just published, so it is recorded even if the Short is not at "ready" any more."""
     if kind not in ("short", "post") or platform not in PLATFORM_ORDER or not SLUG_RE.match(slug or ""):
         raise ValueError("Unknown item or platform.")
     item = next((x for x in ready_items() if x["kind"] == kind and x["slug"] == slug), None)
-    if item is None or platform not in item["platforms"]:
+    if not by_dashboard and (item is None or platform not in item["platforms"]):
         raise ValueError("This item is not ready for that platform.")
     with POSTED_LOCK:
         posted = read_json(POSTED_PATH, {}) or {}
@@ -1585,13 +1597,15 @@ def mark_posted(kind, slug, platform, on):
             rec.pop(platform, None)
         write_json(POSTED_PATH, posted)
     names = {"youtube": "YouTube", "tiktok": "TikTok", "instagram": "Instagram", "facebook": "Facebook", "x": "X", "linkedin": "LinkedIn"}
-    note = f"Marked as posted on {names[platform]}" if on else f"Unmarked as posted on {names[platform]}"
+    note = f"Published on {names[platform]}" if by_dashboard else f"Marked as posted on {names[platform]}" if on else f"Unmarked as posted on {names[platform]}"
     if kind == "short":
         log_event(slug, note)
     else:
         post_log(slug, note)
     # keep the plan row in step: posted once every platform is done
-    item = next(x for x in ready_items() if x["kind"] == kind and x["slug"] == slug)
+    item = next((x for x in ready_items() if x["kind"] == kind and x["slug"] == slug), None)
+    if item is None:
+        return None
     with PLAN_LOCK:
         items = plan_load()
         changed = False
@@ -1603,6 +1617,15 @@ def mark_posted(kind, slug, platform, on):
         if changed:
             plan_save(items)
     return item
+
+
+PUBLISHER = publish.Publisher(
+    DATA, OUT, ENGINE, read_json, write_json,
+    ready_item=lambda slug: next((x for x in ready_items() if x["kind"] == "short" and x["slug"] == slug), None),
+    platform_on=lambda pf: get_settings()["platforms"][pf]["on"],
+    text_rules=text_rules,
+    mark=lambda slug, pf: mark_posted("short", slug, pf, True, by_dashboard=True),
+    log=log_event)
 
 
 # ------------------------------------------------------------------ http ----
@@ -1698,7 +1721,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_html(phone.login_page())
             return False
-        if path.startswith("/api/phone") or "/open-folder/" in path + "/":
+        if path.startswith(("/api/phone", "/api/publish")) or "/open-folder/" in path + "/":
             self.drain()
             self.fail("This works only on the computer itself.", 403)
             return False
@@ -1762,7 +1785,13 @@ class Handler(BaseHTTPRequestHandler):
             d = post_detail(parts[2])
             return self.send_json(d) if d else self.fail("Post not found", 404)
         if parts == ["api", "ready"]:
-            return self.send_json({"items": ready_items()})
+            st = PUBLISHER.status()
+            if getattr(self.server, "phone", False):          # version 1: publishing only on the computer itself
+                st["connected"] = False
+            return self.send_json({"items": ready_items(), "publish": st})
+        if len(parts) == 4 and parts[:3] == ["api", "publish", "preview"]:
+            video = PUBLISHER.preview(parts[3].removesuffix(".mp4"))
+            return self.send_file(video) if video else self.fail("Not found", 404)
         if parts == ["api", "setup"]:
             checks = maintenance.setup_checks(ENGINE, WORK, agents.detect(agent_id()))
             return self.send_json({"checks": checks, "update": maintenance.update_status(STUDIO),
@@ -1996,9 +2025,35 @@ class Handler(BaseHTTPRequestHandler):
             b = self.json_body()
             try:
                 item = mark_posted(b.get("kind"), b.get("slug"), b.get("platform"), bool(b.get("posted")))
+                if b.get("kind") == "short" and b.get("posted") and b.get("platform") in publish.PLATFORMS:
+                    PUBLISHER.marked_by_hand(b["slug"], b["platform"])
             except ValueError as e:
                 return self.fail(str(e))
             return self.send_json({"ok": True, "item": item})
+
+        # --- publish to Instagram / Facebook. Only from the dashboard page itself: a request without Origin is refused
+        if len(parts) == 3 and parts[:2] == ["api", "publish"]:
+            b, what = self.json_body(), parts[2]
+            if not self.headers.get("Origin"):
+                return self.fail("Forbidden", 403)
+            slug, pf = str(b.get("slug") or ""), b.get("platform")
+            try:
+                if what == "start":
+                    PUBLISHER.start(str(b.get("confirmId") or ""), b.get("platforms"), b.get("captions"))
+                    return self.send_json({"ok": True})
+                if not SLUG_RE.match(slug):
+                    return self.fail("Unknown Short.")
+                if what == "prepare":
+                    return self.send_json({"ok": True, **PUBLISHER.prepare(slug)})
+                if pf not in publish.PLATFORMS:
+                    return self.fail("Unknown platform.")
+                todo = {"retry": PUBLISHER.retry, "check": PUBLISHER.check, "not-there": PUBLISHER.not_there}.get(what)
+                if not todo:
+                    return self.fail("Not found", 404)
+                todo(slug, pf)
+            except ValueError as e:
+                return self.fail(str(e), 409)
+            return self.send_json({"ok": True})
 
         # --- text posts
         if parts == ["api", "posts", "draft"]:
@@ -2116,6 +2171,7 @@ def main():
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Client Studio running at http://{HOST}:{PORT}  (Ctrl+C to stop)", flush=True)
     PHONE.boot()
+    PUBLISHER.boot()
     st = PHONE.status()
     if st["running"]:
         print(f"Phone access (home Wi-Fi) on: {st['url']}  (access code in Settings > Phone access)", flush=True)
