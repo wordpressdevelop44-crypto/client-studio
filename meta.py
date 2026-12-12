@@ -337,7 +337,15 @@ class Client:
     @staticmethod
     def _error(e, hide):
         try:
-            err = json.loads(e.read()).get("error") or {}
+            answer = json.loads(e.read())
+            err = answer.get("error") or {}
+            upload = answer.get("debug_info")       # the upload server answers in its own form
+            if not err and isinstance(upload, dict):
+                # Seen 2026-12-12: about 1 in 3 uploads of a good file got this, and the same file then worked. Nothing is
+                # visible after an upload, so it is simply sent again (Meta's own "retriable": false is only about this id).
+                if upload.get("type") == "ProcessingFailedError":
+                    return MetaError("temporary", "Meta could not process the upload.")
+                err = {"message": upload.get("message")}
         except (OSError, ValueError, AttributeError, http.client.HTTPException):
             err = {}
         if not isinstance(err, dict):

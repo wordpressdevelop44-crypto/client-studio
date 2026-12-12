@@ -25,6 +25,7 @@ NAMES = {"instagram": "Instagram", "facebook": "Facebook"}
 ACTIVE = ("preparing", "uploading", "processing", "publishing")
 CONFIRM_SECONDS = 15 * 60
 TRIES = 3
+UPLOAD_TRIES = 5          # nothing is visible yet, and Meta's upload server fails at random now and then
 POLL_SECONDS, POLLS = 60, 30              # Meta: ask about once a minute
 IG_CAPTION_LIMIT, IG_HASHTAGS = 2200, 5
 MAX_BYTES = 300 * 1024 * 1024
@@ -445,7 +446,7 @@ class Publisher:
 
     def send_video(self, slug, pf, r):
         """New Meta id + upload. Nothing is visible yet, so this part may simply be repeated."""
-        for n in range(TRIES):
+        for n in range(UPLOAD_TRIES):
             try:
                 self.save(slug, pf, "Uploading", status="uploading")
                 rid = self.api[pf].create(r["account"], r["caption"])
@@ -454,7 +455,7 @@ class Publisher:
                 return self.save(slug, pf, "Upload finished", uploaded=True)
             except meta.MetaError as e:
                 self.save(slug, pf, f"Upload try {n + 1}: {e}", id=None)
-                if e.kind != "temporary" or n == TRIES - 1:
+                if e.kind != "temporary" or n == UPLOAD_TRIES - 1:
                     raise
                 time.sleep(20 * (n + 1) * self.pace)
 

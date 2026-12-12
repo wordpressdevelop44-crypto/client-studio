@@ -7,7 +7,7 @@ Tests steer it with POST /_test:
     {"reset": true}                               forget everything
     {"fail": {"<step>": ["<how>", ...]}}          next answers for a step, used up one by one
         steps: ig_create ig_upload ig_publish ig_state fb_create fb_upload fb_publish fb_state
-        how:   500 | login | refuse | busy | lost (done, but no answer) | drop (not done, no answer) | ok
+        how:   500 | login | refuse | busy | process, badfile (how the upload server says no) | lost (done, but no answer) | drop (not done, no answer) | ok
     {"stuck": true}                               videos stay "processing"
     {"pages": [...], "denied": [...]}             the Pages and refused permissions of the next login
 The login (dialog/oauth) is a page with two links. App 123456789 with secret "ab" * 16 is the only app.
@@ -56,6 +56,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.connection.close()
         if how == "ok":
             return self.answer(result)
+        if how in ("process", "badfile"):
+            return self.answer({"debug_info": {"retriable": False, "type": "ProcessingFailedError" if how == "process" else "BadFile",
+                                               "message": "Request processing failed" if how == "process" else f"Wrong file {TOKEN}"}}, 400)
         code, err = {"500": (500, {"code": 2, "message": "Server error"}), "login": (400, {"code": 190, "message": f"Expired {TOKEN}"}),
                      "busy": (400, {"code": 4, "message": "Request limit"}),
                      "refuse": (400, {"code": 100, "message": f"Caption not allowed {TOKEN}"})}[how]

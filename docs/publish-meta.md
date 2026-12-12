@@ -6,7 +6,7 @@ Development mode. Steps 4 (Jeff's accounts, Live mode) and 5 (texts) are open.
 
 **Result of the trial** (`tests/trial_meta.py`, 16.8 s video): both platforms published at the first try, about 1 minute for
 Instagram and 2 for Facebook. Caption, picture and the "AI content" label are visible on both; both links work. The upload copy
-was accepted as it is. Not checked: what someone without a role in the app sees, and a full-length Short.
+was accepted as it is. Not checked: what someone without a role in the app sees, and the sound.
 Facebook's own name and caption lie over the lowest ~330 px of the video and covered our word captions and source line. Fixed
 the same day in `OrangeShort.tsx` (`SOURCE_BOTTOM`, `CAPTION_BOTTOM`); videos made before that need a new render.
 
@@ -57,6 +57,9 @@ This corrects `HANDOFF/panduan-setup-publish-pemilik.md`, stage C: a Development
 - Meta now calls "Instagram API with Facebook login" the old method. It still works, but new features come only to
   "Unified login", which requires a business portfolio. Compare both before setting up Jeff's accounts.
 
+- Second trial the same day: a real Short made by the automatic run (34 s, 22 MB), from topic to both test accounts. Instagram's
+  upload server failed at random with `{"debug_info": {"type": "ProcessingFailedError"}}` (2 of 5 uploads of the same good file).
+  The upload is now repeated by itself, up to 5 times with a new id; nothing is visible at that stage.
 - The internet connection to Meta sometimes hangs before it opens (about 1 in 4 on Agus's computer). `meta.py` opens it again, up
   to 5 times; nothing has been sent at that point, so this can never cause a double post.
 
