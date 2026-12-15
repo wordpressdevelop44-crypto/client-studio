@@ -51,15 +51,15 @@ if __name__ == "__main__":
         make_video()
     if "--video-only" in sys.argv:
         sys.exit(0)
-    names = [n for n in ("_meta.json", "_youtube.json") if (REAL / "data" / n).exists()
-             and json.loads((REAL / "data" / n).read_text(encoding="utf-8")).get("tokens")]
+    names = [n for n in ("_meta.json", "_youtube.json", "_buffer.json") if (REAL / "data" / n).exists()
+             and json.loads((REAL / "data" / n).read_text(encoding="utf-8")).keys() & {"tokens", "key"}]
     if not names:
         sys.exit("Connect the test accounts first: Settings > Connections in the normal dashboard.")
     try:
         for n in names:
             shutil.copy2(REAL / "data" / n, WORK / "data" / n)
         env = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(PORT)}
-        for name in ("CLIENT_STUDIO_TEST", "CLIENT_STUDIO_META_URL", "CLIENT_STUDIO_YOUTUBE_URL", "CLIENT_STUDIO_FAKE_RENDER"):
+        for name in ("CLIENT_STUDIO_TEST", "CLIENT_STUDIO_META_URL", "CLIENT_STUDIO_YOUTUBE_URL", "CLIENT_STUDIO_BUFFER_URL", "CLIENT_STUDIO_FAKE_RENDER"):
             env.pop(name, None)
         print(f"REAL publishing trial: http://127.0.0.1:{PORT}/#/social   (Ctrl+C to stop)", flush=True)
         subprocess.run([sys.executable, str(fixtures.ROOT / "server.py")], env=env)

@@ -1507,35 +1507,43 @@ def text_rules(label, t):
     return problems, warnings
 
 
+def block_rules(key, label, t):
+    """Rules for one block (x1, x2, x3, reply, linkedin, facebook), also for a text changed in the Publish window.
+    Returns (problems, warnings, count)."""
+    problems, warnings = [], []
+    if not t.strip():
+        return [f"{label} is empty."], [], None
+    if key in ("x1", "x2", "x3", "reply"):
+        count = x_weight(t)
+        if count > X_LIMIT:
+            problems.append(f"{label} is {count}/{X_LIMIT} characters (X counting).")
+        if key != "reply" and rule_on("xlink") and URL_RE.search(t):
+            problems.append(f"{label} has a link. Links go only in the first reply.")
+        if key != "reply" and re.search(r"[→•➜✓]", t):
+            warnings.append(f"{label} uses arrows/bullets that X counts double. Use \"-\".")
+        if key != "reply" and t.count("#") > 2:
+            warnings.append(f"{label} has more than 2 hashtags.")
+    else:
+        count = len(t)
+        limit = LINKEDIN_LIMIT if key == "linkedin" else FACEBOOK_LIMIT
+        if count > limit:
+            problems.append(f"{label} is {count}/{limit} characters.")
+    p, w = text_rules(label, t)
+    if key == "reply" and rule_on("xlink") and not URL_RE.search(t):
+        p.append("The X first reply needs the source link.")
+    return problems + p, warnings + w, count
+
+
 def check_post(kind, content):
     """Client rules for a text post. Returns (problems, warnings, counts per block)."""
     problems, warnings, counts = [], [], {}
     blocks = {b.get("key"): (b.get("text") or "") for b in (content or {}).get("blocks", [])}
     for key, label in POST_BLOCKS[kind]:
-        t = blocks.get(key, "").strip()
-        if not t:
-            problems.append(f"{label} is empty.")
-            continue
-        if key in ("x1", "x2", "x3", "reply"):
-            counts[key] = x_weight(t)
-            if counts[key] > X_LIMIT:
-                problems.append(f"{label} is {counts[key]}/{X_LIMIT} characters (X counting).")
-            if key != "reply" and rule_on("xlink") and URL_RE.search(t):
-                problems.append(f"{label} has a link. Links go only in the first reply.")
-            if key != "reply" and re.search(r"[→•➜✓]", t):
-                warnings.append(f"{label} uses arrows/bullets that X counts double. Use \"-\".")
-            if key != "reply" and t.count("#") > 2:
-                warnings.append(f"{label} has more than 2 hashtags.")
-        else:
-            counts[key] = len(t)
-            limit = LINKEDIN_LIMIT if key == "linkedin" else FACEBOOK_LIMIT
-            if counts[key] > limit:
-                problems.append(f"{label} is {counts[key]}/{limit} characters.")
-        p, w = text_rules(label, t)
+        p, w, n = block_rules(key, label, blocks.get(key, "").strip())
         problems += p
         warnings += w
-    if kind == "x" and rule_on("xlink") and blocks.get("reply") and not URL_RE.search(blocks["reply"]):
-        problems.append("The X first reply needs the source link.")
+        if n is not None:
+            counts[key] = n
     if rule_on("facts"):
         facts = (content or {}).get("facts") or []
         if not facts:
@@ -1796,7 +1804,7 @@ def check_post_cli(slug):
 
 
 # ---------------------------------------------------------- ready to post ----
-# Collects approved content per platform. The user posts by hand and marks it, or confirms "Publish" (Instagram + Facebook Shorts).
+# Collects approved content per platform. The user posts by hand and marks it, or confirms "Publish" (publish.py).
 POSTED_PATH = DATA / "_posted.json"
 POSTED_LOCK = threading.Lock()
 PLATFORM_ORDER = ["youtube", "tiktok", "instagram", "facebook", "x", "linkedin"]
@@ -1850,10 +1858,10 @@ def ready_items():
         rec = posted.get(f"{it['kind']}:{it['slug']}", {})
         it["platforms"] = {pf: {"texts": it["platforms"][pf], "posted": rec.get(pf)}
                            for pf in PLATFORM_ORDER if pf in it["platforms"]}
-        if it["kind"] == "short":
-            for pf in publish.PLATFORMS:
-                if pf in it["platforms"]:
-                    it["platforms"][pf]["publish"] = PUBLISHER.view(it["slug"], pf)
+        key = f"{it['kind']}:{it['slug']}"
+        for pf in PUBLISHER.platforms_of(key):
+            if pf in it["platforms"]:
+                it["platforms"][pf]["publish"] = PUBLISHER.view(key, pf)
         it["done"] = bool(it["platforms"]) and all(v["posted"] for v in it["platforms"].values())
     return sorted(items, key=lambda x: (x["done"], -x["updated"]))
 
@@ -1896,13 +1904,19 @@ def mark_posted(kind, slug, platform, on, by_dashboard=False):
     return item
 
 
+def publish_log(key, text):
+    kind, _, slug = key.partition(":")
+    (log_event if kind == "short" else post_log)(slug, text)
+
+
 PUBLISHER = publish.Publisher(
     DATA, OUT, ENGINE, read_json, write_json,
-    ready_item=lambda slug: next((x for x in ready_items() if x["kind"] == "short" and x["slug"] == slug), None),
+    ready_item=lambda key: next((x for x in ready_items() if f"{x['kind']}:{x['slug']}" == key), None),
     rule_on=rule_on,
     text_rules=text_rules,
-    mark=lambda slug, pf: mark_posted("short", slug, pf, True, by_dashboard=True),
-    log=log_event, port=PORT)
+    post_rules=lambda key, label, text: block_rules(key, label, text)[:2],
+    mark=lambda key, pf: mark_posted(*key.split(":", 1), pf, True, by_dashboard=True),
+    log=publish_log, port=PORT)
 
 
 # ------------------------------------------------------------------ http ----
@@ -2004,7 +2018,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_html(phone.login_page())
             return False
-        if path.startswith(("/api/phone", "/api/publish", "/api/meta", "/api/youtube", "/api/agents/key", "/auth/")) or "/open-folder/" in path + "/":
+        if path.startswith(("/api/phone", "/api/publish", "/api/meta", "/api/youtube", "/api/buffer", "/api/agents/key", "/auth/")) or "/open-folder/" in path + "/":
             self.drain()
             self.fail("This works only on the computer itself.", 403)
             return False
@@ -2076,10 +2090,10 @@ class Handler(BaseHTTPRequestHandler):
             video = PUBLISHER.preview(parts[3].removesuffix(".mp4"))
             return self.send_file(video) if video else self.fail("Not found", 404)
         # --- connections (Settings > Connections), computer only (phone_gate refuses them from a phone)
-        links = {"meta": PUBLISHER.client, "youtube": PUBLISHER.youtube}
+        links = {"meta": PUBLISHER.client, "youtube": PUBLISHER.youtube, "buffer": PUBLISHER.buffer}
         if len(parts) == 2 and parts[0] == "api" and parts[1] in links:
             return self.send_json(links[parts[1]].status()) if self.own_host() else self.fail("Forbidden", 403)
-        if len(parts) == 3 and parts[0] == "auth" and parts[1] in links and parts[2] == "callback":   # back from facebook.com / google.com
+        if len(parts) == 3 and parts[0] == "auth" and parts[1] in ("meta", "youtube") and parts[2] == "callback":   # back from facebook.com / google.com
             if not self.own_host():
                 return self.fail("Forbidden", 403)
             links[parts[1]].finish_login(dict(urllib.parse.parse_qsl(url.query)))
@@ -2340,28 +2354,32 @@ class Handler(BaseHTTPRequestHandler):
             b = self.json_body()
             try:
                 item = mark_posted(b.get("kind"), b.get("slug"), b.get("platform"), bool(b.get("posted")))
-                if b.get("kind") == "short" and b.get("posted") and b.get("platform") in publish.PLATFORMS:
-                    PUBLISHER.marked_by_hand(b["slug"], b["platform"])
+                if b.get("posted"):
+                    PUBLISHER.marked_by_hand(f"{b['kind']}:{b['slug']}", b["platform"])
             except ValueError as e:
                 return self.fail(str(e))
             return self.send_json({"ok": True, "item": item})
 
-        # --- connection to Meta or YouTube. Like publishing: a request without Origin is refused
-        if len(parts) == 3 and parts[0] == "api" and parts[1] in ("meta", "youtube"):
-            b, what, tube = self.json_body(), parts[2], parts[1] == "youtube"
-            link = PUBLISHER.youtube if tube else PUBLISHER.client
+        # --- connection to Meta, YouTube or Buffer. Like publishing: a request without Origin is refused
+        if len(parts) == 3 and parts[0] == "api" and parts[1] in ("meta", "youtube", "buffer"):
+            b, what, site = self.json_body(), parts[2], parts[1]
+            link = {"meta": PUBLISHER.client, "youtube": PUBLISHER.youtube, "buffer": PUBLISHER.buffer}[site]
             if not self.headers.get("Origin") or not self.own_host():
                 return self.fail("Forbidden", 403)
             try:
                 if what in ("app", "connect", "choose", "disconnect") and PUBLISHER.busy():
-                    raise ValueError("A Short is being published right now. Wait until it is finished.")
-                if what == "app" and tube:
+                    raise ValueError("Something is being published right now. Wait until it is finished.")
+                if what == "app" and site == "buffer":
+                    link.save_key(b.get("key"))
+                elif what == "app" and site == "youtube":
                     link.save_app(b.get("clientId"), b.get("clientSecret"))
                 elif what == "app":
                     link.save_app(b.get("appId"), b.get("configId"), b.get("appSecret"))
-                elif what == "connect":
+                elif what == "connect" and site != "buffer":
                     return self.send_json({"ok": True, "url": link.login_url()})
-                elif what == "choose" and not tube:
+                elif what == "choose" and site == "buffer":
+                    link.choose(b.get("platform"), b.get("account"))
+                elif what == "choose" and site == "meta":
                     link.choose(b.get("pageId"))
                 elif what == "test":
                     link.test()
@@ -2373,7 +2391,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(str(e), 409)
             return self.send_json({"ok": True, **link.status()})
 
-        # --- publish to Instagram / Facebook / YouTube. Only from the dashboard page itself: a request without Origin is refused
+        # --- publish a Short or a text post. Only from the dashboard page itself: a request without Origin is refused
         if len(parts) == 3 and parts[:2] == ["api", "publish"]:
             b, what = self.json_body(), parts[2]
             if not self.headers.get("Origin"):
@@ -2381,18 +2399,20 @@ class Handler(BaseHTTPRequestHandler):
             slug, pf = str(b.get("slug") or ""), b.get("platform")
             try:
                 if what == "start":
-                    PUBLISHER.start(str(b.get("confirmId") or ""), b.get("platforms"), b.get("captions"), b.get("title"))
+                    PUBLISHER.start(str(b.get("confirmId") or ""), b.get("platforms"), b.get("captions"), b.get("title"),
+                                    b.get("reply"))
                     return self.send_json({"ok": True})
                 if not SLUG_RE.match(slug):
-                    return self.fail("Unknown Short.")
+                    return self.fail("Unknown Short or post.")
+                key = f"{'post' if b.get('kind') == 'post' else 'short'}:{slug}"
                 if what == "prepare":
-                    return self.send_json({"ok": True, **PUBLISHER.prepare(slug)})
-                if pf not in publish.PLATFORMS:
+                    return self.send_json({"ok": True, **PUBLISHER.prepare(key)})
+                if pf not in PUBLISHER.platforms_of(key):
                     return self.fail("Unknown platform.")
                 todo = {"retry": PUBLISHER.retry, "check": PUBLISHER.check, "not-there": PUBLISHER.not_there}.get(what)
                 if not todo:
                     return self.fail("Not found", 404)
-                todo(slug, pf)
+                todo(key, pf)
             except ValueError as e:
                 return self.fail(str(e), 409)
             return self.send_json({"ok": True})

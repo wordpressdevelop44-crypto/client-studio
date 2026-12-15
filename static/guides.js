@@ -90,6 +90,12 @@ const TUBE_STEPS = [
   { t: "Paste them in Client Studio", d: "Open Settings > Connections in another tab, paste both under YouTube and click <b>Save app details</b>.", l: ["Open Settings > Connections", "#/settings/connections"] },
   { t: "Switch on the YouTube API", d: "In Settings > Connections, under YouTube, click <b>Switch on the YouTube API</b>. It opens the project that belongs to your Client ID. Then click <b>Enable</b>. If it says <b>Manage</b>, it is already on.", l: ["Open Settings > Connections", "#/settings/connections"] },
   { t: "Connect", d: "In Settings > Connections click <b>Connect</b> under YouTube, choose the same Google account and the channel, and allow the access. Then click <b>Test connection</b>. Nothing is posted by this." }];
+/* #/guide/buffer. Checked against buffer.com/pricing, developers.buffer.com and Buffer's own settings pages on 2026-12-15 */
+const BUFFER_STEPS = [
+  { t: "Make a free Buffer account", d: "Click the button below and sign up yourself. Choose the <b>Free</b> plan (3 accounts), not a trial of a paid plan.", l: ["Open Buffer", "https://buffer.com/signup"] },
+  { t: "Connect X, LinkedIn and TikTok", d: "First sign in to the right accounts in this browser: Buffer takes the account that is signed in, and the posts will appear there. Then click <b>Connect Channel</b> in Buffer for each of them.<ul><li><b>TikTok:</b> Buffer asks for a TikTok business account. You can change this in the TikTok app.</li><li><b>Instagram, Facebook and YouTube:</b> leave them out. They are connected directly, and the free plan has only 3 places.</li></ul>", l: ["Open Buffer's channels", "https://publish.buffer.com/settings/channels"] },
+  { t: "Make an API key", d: "Open <b>Settings > API</b> in Buffer, click <b>New Key</b> and name it Client Studio. If you can choose permissions, allow <b>account (read)</b>, <b>posts (read and write)</b> and <b>assets (read and write)</b>. Copy the key. Do not send it in a chat.", l: ["Open Buffer's API settings", "https://publish.buffer.com/settings/api"] },
+  { t: "Paste it in Client Studio", d: "Open Settings > Connections, paste the key under <b>X + LinkedIn + TikTok</b> and click <b>Save key</b>. The three accounts show up by name. Nothing is posted by this.", l: ["Open Settings > Connections", "#/settings/connections"] }];
 const guideStep = (s) => `<li><div class="gs-t">${s.t}</div><div class="gs-d">${s.d}</div>${s.html || ""}${s.c ? codeLine(s.c) : ""}
     ${!s.l ? "" : s.l[1][0] === "#" ? `<a class="btn small" href="${esc(s.l[1])}">${esc(s.l[0])} →</a>`
       : `<a class="btn small" href="${esc(s.l[1])}" target="_blank" rel="noopener noreferrer">${esc(s.l[0])} ↗</a>`}</li>`;
@@ -110,7 +116,25 @@ function renderTubeGuide() {
     <p class="muted small">Websites change: a button can have a slightly different name. Official guide:
       <a href="https://support.google.com/cloud/answer/15544987" target="_blank" rel="noopener noreferrer">support.google.com/cloud ↗</a> · Steps checked on 12 Dec 2026.</p>`;
 }
+function renderBufferGuide() {
+  $("#main").innerHTML = `
+    <div class="head"><div><div class="eyebrow">Settings · Connections</div><h1>How to connect X, LinkedIn and TikTok</h1>
+      <div class="sub">Once, about 10 minutes, in your browser. All three go through one service: Buffer.</div></div>
+      <a class="btn" href="#/settings/connections">← Back to Connections</a></div>
+    <section class="card guide">
+      <div class="sys"><div><span>You need</span><b>Your X, LinkedIn and TikTok logins.</b></div>
+        <div><span>Cost</span><b>Free for 3 accounts.</b></div></div>
+      <ol class="guide-steps">${BUFFER_STEPS.map(guideStep).join("")}</ol></section>
+    <section class="card guide"><h2>Good to know</h2>
+      <div class="gs-d"><ul>
+        <li>The video and the text go through Buffer's servers, and Buffer may post to these accounts.</li>
+        <li>An account is missing in Client Studio: connect it at Buffer, then click <b>Check again</b>.</li>
+        <li>“The key may not do this”: make a new key with all permissions from step 3.</li></ul></div></section>
+    <p class="muted small">Websites change: a button can have a slightly different name. Official guide:
+      <a href="https://developers.buffer.com/guides/authentication.html" target="_blank" rel="noopener noreferrer">developers.buffer.com ↗</a> · Steps checked on 15 Dec 2026.</p>`;
+}
 function renderGuide() {
+  if (route.agent === "buffer") return renderBufferGuide();
   if (route.agent === "youtube") return renderTubeGuide();
   const g = GUIDES[route.agent];
   const install = [

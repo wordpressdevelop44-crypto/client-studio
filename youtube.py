@@ -295,7 +295,7 @@ class Client(meta.Client):
 
 class YouTube:
     """Private upload -> wait until processed -> switch to public. The same steps as Instagram."""
-    waits_before_publish = True
+    waits_before_publish = live_at_once = True
 
     def __init__(self, client):
         self.c = client
@@ -306,9 +306,9 @@ class YouTube:
         """Always the whole set: an update replaces everything in "status"."""
         return {"privacyStatus": privacy, "containsSyntheticMedia": True, "selfDeclaredMadeForKids": False}
 
-    def create(self, account, caption, title=""):
+    def create(self, account, caption, extra=""):
         rid = f"upload:{secrets.token_hex(8)}"
-        self.sessions = {rid: {"title": title, "description": caption}}
+        self.sessions = {rid: {"title": extra, "description": caption}}
         return rid
 
     def upload(self, rid, file):

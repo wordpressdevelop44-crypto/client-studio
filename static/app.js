@@ -117,7 +117,7 @@ function niceDate(s) {
 /* ---------------------------------------------------------------- list */
 document.querySelectorAll('.subnav[data-sub="social"] .snav').forEach((a) => a.insertAdjacentHTML("afterbegin", `<span class="pf" aria-hidden="true">${PF_SVG[a.dataset.key]}</span>`));
 const MENU_OF = { short: "shorts", shorts: "shorts", post: "posts", guide: "settings" };      // page -> menu item
-const subKey = () => ({ short: route.step, social: route.pf, settings: route.tab, guide: route.agent === "youtube" ? "connections" : "agent" }[route.page]);
+const subKey = () => ({ short: route.step, social: route.pf, settings: route.tab, guide: ["youtube", "buffer"].includes(route.agent) ? "connections" : "agent" }[route.page]);
 let subClosed = false;             // the person clicked the open main item again: its sub menu is folded away
 $("#menu").addEventListener("click", (e) => {
   const a = e.target.closest(".nav"); if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -652,7 +652,7 @@ function parseRoute() {
     const tab = a === "setup" ? "setup" : b === "publishing" ? "connections" : SET_TABS.includes(b) ? b : SET_TABS[0];
     return to("#/settings/" + tab, { page: "settings", tab });
   }
-  if (a === "guide" && (GUIDES[b] || b === "youtube")) return { page: "guide", agent: b, way: c };
+  if (a === "guide" && (GUIDES[b] || b === "youtube" || b === "buffer")) return { page: "guide", agent: b, way: c };
   if (/^[a-z0-9]+(-[a-z0-9]+)+$/.test(a)) return to("#/shorts/" + a, { page: "short", slug: a, step: null });   // old links
   return { page: "dashboard" };
 }
@@ -1118,15 +1118,16 @@ const PF_HINT = {
 const pendingCount = (pf) => ready.reduce((n, it) => n + Object.entries(it.platforms).filter(([k, p]) => (!pf || k === pf) && !p.posted).length, 0);
 
 /* publishing a Short to the platforms that can be connected */
-const PUB_PF = ["instagram", "facebook", "youtube"];
-const PUB_BUSY = { preparing: "Preparing…", uploading: "Uploading the video…", processing: "processing", publishing: "Publishing…" };
-const pubBusy = (pf, status) => status === "processing" ? `${pf === "youtube" ? "YouTube" : "Meta"} is processing the video…` : PUB_BUSY[status];
+const PUB_TEXT_PF = ["x", "linkedin"];              // posts without a video: only through Buffer
+const PUB_SITE = { instagram: "Meta", facebook: "Meta", youtube: "YouTube" };      // the others go through Buffer
+const pubSite = (pf) => PUB_SITE[pf] || "Buffer";
+const PUB_BUSY = { preparing: "Preparing…", uploading: "Sending it to the platform…", processing: "processing", publishing: "Publishing…" };
+const pubBusy = (pf, status) => status === "processing" ? (PUB_SITE[pf] ? `${PUB_SITE[pf]} is processing the video…` : "Buffer is sending it…") : PUB_BUSY[status];
 /* The Publish button is on every platform; it works only where an API is connected. off = why it does not. */
 function pubState(pf, it) {
-  if (!PUB_PF.includes(pf)) return { off: `${PF_NAME[pf]} is not connected to an API yet` };
   if (phoneInfo?.blocked) return { off: "Publishing works only on the computer itself" };
   if (!pubOn(pf)) return { off: `${PF_NAME[pf]} is not connected yet`, link: `<a class="small" href="#/settings/connections">Connect it in Settings →</a>` };
-  if (it.kind !== "short") return { off: "Only Shorts can be published from here for now" };
+  if (it.kind !== "short" && !PUB_TEXT_PF.includes(pf)) return { off: `Text posts for ${PF_NAME[pf]} are posted by hand` };
   const status = it.platforms[pf].publish?.status;
   return PUB_BUSY[status] || status === "unknown" ? { off: "See the message below" } : {};
 }
@@ -1149,7 +1150,7 @@ const pubSeen = () => { try { return JSON.parse(localStorage.getItem(PUB_SEEN)) 
 function pubDone(pf) {
   const seen = pubSeen(), since = Date.now() - 864e5;
   return ready.map((it) => {
-    const pfs = it.kind !== "short" ? [] : PUB_PF.filter((k) => k === pf).filter((k) => {
+    const pfs = [pf].filter((k) => {
       const v = it.platforms[k];
       return v?.posted && v.publish?.status === "published" && new Date(v.posted.replace(" ", "T")) > since
         && !seen.includes(`${it.slug}|${k}|${v.posted}`);
@@ -1159,30 +1160,34 @@ function pubDone(pf) {
     return `<div class="auto-box ok pub-done" role="status">
       <span class="pub-done-tx"><b>✓ Published on ${pfs.map((k) => PF_NAME[k]).join(" and ")}.</b> ${esc(it.title)}${pubInfo.test ? " (test mode: nothing is really online)" : ""}</span>
       ${links.map(([k, l]) => `<a class="btn small" href="${esc(l)}" target="_blank" rel="noopener">See it on ${PF_NAME[k]} ↗</a>`).join("")}
-      <button class="btn small ghost" data-ract="pub-close" data-pf="${pf}" data-id="${esc(`short:${it.slug}`)}">Close</button></div>`;
+      <button class="btn small ghost" data-ract="pub-close" data-pf="${pf}" data-id="${esc(`${it.kind}:${it.slug}`)}">Close</button></div>`;
   }).join("");
 }
 
 let pub = null;                     // the open publish window: {confirmId, platforms, problems, title}
 async function openPublish(it, btn, only) {        // only: the platform whose page the button is on; the others can be ticked too
   const label = btn.textContent;
-  btn.disabled = true; btn.textContent = "Checking the video…";
-  try { pub = await post("/api/publish/prepare", { slug: it.slug }); }
+  btn.disabled = true; btn.textContent = it.kind === "short" ? "Checking the video…" : "Checking the text…";
+  try { pub = await post("/api/publish/prepare", { kind: it.kind, slug: it.slug }); }
   catch (e) { return toast(e.message, true); }
   finally { btn.disabled = false; btn.textContent = label; }
+  $("#pubTitle").textContent = pub.video ? "Publish this Short" : "Publish this post";
   $("#pubSub").textContent = pub.title;
   $("#pubBody").innerHTML = `${pubInfo.test ? `<div class="notice">Test mode: this goes to pretend accounts on this computer, not to the internet.</div>` : ""}
     ${pub.problems.map((x) => `<p class="pub-bad">${esc(x)}</p>`).join("")}
-    <div class="pub-grid"><video controls preload="metadata" src="/api/publish/preview/${esc(pub.confirmId)}.mp4"></video>
-    <div>${Object.entries(pub.platforms).map(([k, p]) => `<fieldset class="pub-pf" data-pf="${k}">
+    <div class="${pub.video ? "pub-grid" : ""}">${pub.video ? `<video controls preload="metadata" src="/api/publish/preview/${esc(pub.confirmId)}.mp4"></video>` : ""}
+    <div>${Object.entries(pub.platforms).sort(([a], [b]) => (b === only) - (a === only)).map(([k, p]) => `<fieldset class="pub-pf" data-pf="${k}">
       <label class="pub-pick"><input type="checkbox" name="pf" value="${k}" ${p.blocked ? "disabled" : k === only ? "checked" : ""}>${pfIcon(k)}<b>${esc(PF_NAME[k])}</b><span class="muted">${esc(p.account)}</span></label>
       ${p.blocked ? `<p class="muted">${esc(p.blocked)}</p>` : `${k === "youtube" ? `<label class="pub-title">Title<input name="title" maxlength="100" value="${esc(p.title)}"></label>` : ""}
       ${k === "youtube" ? `<label class="pub-title" for="pubDesc">Description</label>` : ""}
-      <textarea rows="6" ${k === "youtube" ? `id="pubDesc"` : `aria-label="${esc(PF_NAME[k])} caption"`}>${esc(p.caption)}</textarea>
+      ${p.options?.length > 1 ? `<div class="pub-opts" role="group" aria-label="Choose one of the texts">${p.options.map((o, i) => `<button type="button" class="btn small ${i ? "" : "primary"}" aria-pressed="${!i}" data-pubopt="${i}">Option ${i + 1}</button>`).join("")}</div>` : ""}
+      <textarea rows="6" data-main ${k === "youtube" ? `id="pubDesc"` : `aria-label="${esc(PF_NAME[k])} caption"`}>${esc(p.caption)}</textarea>
       ${k === "youtube" ? `<p class="muted">Goes public as soon as YouTube has processed it. Audience: not made for kids.</p>` : ""}
+      ${k === "x" ? `<label class="pub-title" for="pubReply">First reply, with the link</label><textarea rows="3" id="pubReply">${esc(p.reply)}</textarea>` : ""}
+      ${k === "linkedin" && pub.video ? `<p class="muted">LinkedIn offers no AI label here, so the text itself has to say it.</p>` : ""}
       <div class="pub-notes">${p.problems.map((x) => `<p class="pub-bad">${esc(x)}</p>`).join("")}${p.warnings.map((x) => `<p class="muted">Check: ${esc(x)}</p>`).join("")}</div>`}
     </fieldset>`).join("")}</div></div>
-    <p class="pub-ai">AI-content label: <b>on</b> for every platform.</p>`;
+    <p class="pub-ai">AI-content label: <b>on</b>${pub.platforms.linkedin ? " wherever the platform has one (not LinkedIn)" : " for every platform"}.</p>`;
   $("#pubErr").hidden = true;
   pubButton();
   $("#pubDlg").showModal();
@@ -1191,22 +1196,29 @@ async function openPublish(it, btn, only) {        // only: the platform whose p
 const pubPicked = () => [...document.querySelectorAll("#pubBody input[name=pf]:checked")].map((x) => x.value);
 function pubButton() {
   const names = pubPicked().map((k) => PF_NAME[k]);
-  $("#pubOk").textContent = names.length ? `Publish to ${names.join(" and ")}` : "Choose a platform";
+  $("#pubOk").textContent = names.length ? `Publish to ${names.join(", ").replace(/, ([^,]*)$/, " and $1")}` : "Choose a platform";
   $("#pubOk").disabled = !names.length || pub.problems.length > 0;
 }
 $("#pubBody").addEventListener("change", (e) => { if (e.target.name === "pf") pubButton(); });
 $("#pubBody").addEventListener("input", (e) => {            // the server checks the new text again before publishing
   if (e.target.tagName === "TEXTAREA" || e.target.name === "title") { $(".pub-notes", e.target.closest(".pub-pf")).innerHTML = ""; $("#pubErr").hidden = true; }
 });
+$("#pubBody").addEventListener("click", (e) => {            // X: one of the texts
+  const b = e.target.closest("[data-pubopt]"); if (!b) return;
+  for (const x of b.parentElement.children) { x.classList.toggle("primary", x === b); x.setAttribute("aria-pressed", x === b); }
+  const box = b.closest(".pub-pf"), t = $("[data-main]", box);
+  t.value = pub.platforms[box.dataset.pf].options[+b.dataset.pubopt].text;
+  t.dispatchEvent(new Event("input", { bubbles: true }));
+});
 $("#pubForm").addEventListener("submit", (e) => { if (e.submitter !== $("#pubCancel")) e.preventDefault(); });
 $("#pubDlg").addEventListener("close", () => { $("#pubBody").innerHTML = ""; pub = null; });
 $("#pubOk").addEventListener("click", async () => {
   const platforms = pubPicked(), captions = {};
-  for (const k of platforms) captions[k] = $(`.pub-pf[data-pf="${k}"] textarea`, $("#pubBody")).value;
+  for (const k of platforms) captions[k] = $(`.pub-pf[data-pf="${k}"] [data-main]`, $("#pubBody")).value;
   $("#pubOk").disabled = true; $("#pubErr").hidden = true;
   try {
     await post("/api/publish/start", { confirmId: pub.confirmId, platforms, captions,
-      title: $("#pubBody input[name=title]")?.value });
+      title: $("#pubBody input[name=title]")?.value, reply: $("#pubReply")?.value });
     $("#pubDlg").close();
     toast("Publishing started");
     await refresh(true);
@@ -1244,7 +1256,7 @@ function renderSocial() {
   const auto = pubOn(pf);
   $("#main").innerHTML = `
     <div class="head"><div><div class="eyebrow">Post to Social Media</div><h1 class="pf-title">${pfIcon(pf)}${esc(PF_NAME[pf])}</h1>
-      <div class="sub">${auto ? "Publish Shorts from here, or post by hand and mark them as posted." : "Copy the text, post it by hand, then mark it as posted."}</div></div>
+      <div class="sub">${auto ? "Publish from here, or post by hand and mark it as posted." : "Copy the text, post it by hand, then mark it as posted."}</div></div>
       <span class="badge ${auto ? "ready" : ""}">${auto ? "Connected" : "By hand"}</span></div>
     ${pubDone(pf)}
     <div class="notice"><b>By hand:</b> ${esc(PF_HINT[pf])}</div>
@@ -1273,12 +1285,12 @@ document.addEventListener("click", async (e) => {
         `${slug}|${b.dataset.pf}|${it.platforms[b.dataset.pf].posted}`].slice(-100)));
       pageSig = ""; return refresh(false);
     case "pub-retry":
-      if (!(await ask(`Try again: publish “${it.title}” on ${PF_NAME[b.dataset.pf]}?\n\nSame video, caption and account (${it.platforms[b.dataset.pf].publish.account}) as you confirmed before.`, { ok: "Publish" }))) return;
-      return act(() => post("/api/publish/retry", { slug, platform: b.dataset.pf }), "Trying again");
-    case "pub-check": return act(() => post("/api/publish/check", { slug, platform: b.dataset.pf }), b.dataset.pf === "youtube" ? "Asking YouTube" : "Asking Meta");
+      if (!(await ask(`Try again: publish “${it.title}” on ${PF_NAME[b.dataset.pf]}?\n\nSame content and account (${it.platforms[b.dataset.pf].publish.account}) as you confirmed before.`, { ok: "Publish" }))) return;
+      return act(() => post("/api/publish/retry", { kind, slug, platform: b.dataset.pf }), "Trying again");
+    case "pub-check": return act(() => post("/api/publish/check", { kind, slug, platform: b.dataset.pf }), `Asking ${pubSite(b.dataset.pf)}`);
     case "pub-not-there":
       if (!(await ask(`Is “${it.title}” really not on ${PF_NAME[b.dataset.pf]}?\n\nLook at ${it.platforms[b.dataset.pf].publish.account} first. If the post is there and you publish again, it can appear twice.`, { ok: "It is not there", danger: true }))) return;
-      return act(() => post("/api/publish/not-there", { slug, platform: b.dataset.pf }), "Noted. You can try again now.");
+      return act(() => post("/api/publish/not-there", { kind, slug, platform: b.dataset.pf }), "Noted. You can try again now.");
     case "unmark":
       return act(() => post("/api/ready/mark", { kind, slug, platform: b.dataset.pf, posted: false }), "Undone");
   }
@@ -1310,10 +1322,10 @@ function renderSettingsPage() {
   if (route.tab === "setup") return loadSetup();
   if (!settings) { $("#main").innerHTML = skeletonHtml(); return; }
   const [title, sub] = SET_PAGES[route.tab];
-  const body = { user: userPage, agent: agentPage, connections: () => metaCard() + tubeCard(), mobile: phoneCard }[route.tab]();
+  const body = { user: userPage, agent: agentPage, connections: () => metaCard() + tubeCard() + bufferCard(), mobile: phoneCard }[route.tab]();
   $("#main").innerHTML = `<div class="head"><div><div class="eyebrow">Settings</div><h1>${esc(title)}</h1><div class="sub">${esc(sub)}</div></div></div>${body}`;
   if (route.tab === "agent") { if (!agentsInfo) loadAgents(); loadModels(); }
-  if (route.tab === "connections") { loadMeta(); loadTube(); }
+  if (route.tab === "connections") { loadMeta(); loadTube(); loadBuffer(); }
   if (route.tab === "mobile") loadPhone();
 }
 
@@ -1520,6 +1532,60 @@ document.addEventListener("click", async (e) => {
     tubeInfo = await post(`/api/youtube/${what === "forget" ? "disconnect" : what}`, { forgetApp: what === "forget" });
     drawTube();
   } catch (err) { b.disabled = false; toast(err.message, true); }
+});
+
+// Connection to X, LinkedIn and TikTok through Buffer (/api/buffer): one key, pasted here
+let bufferInfo = null;
+function drawBuffer() { const box = $("#bufferCard"); if (box) box.outerHTML = bufferCard(); }
+async function loadBuffer() {
+  try { bufferInfo = await api("/api/buffer"); } catch (e) { bufferInfo = { blocked: true }; }
+  drawBuffer();
+}
+function bufferCard() {
+  const m = bufferInfo, wrap = (html) => `<section class="card" id="bufferCard"><h2>X + LinkedIn + TikTok <span class="muted small">through Buffer</span></h2>${html}</section>`;
+  if (!m) return wrap(`<p class="muted">Loading…</p>`);
+  if (m.blocked) return wrap(`<p class="muted" style="margin-top:0">The connection is managed on the computer.</p>`);
+  const note = m.note ? `<p class="meta-note ${m.note.ok ? "ok" : "bad"}" role="status">${esc(m.note.text)}</p>` : "";
+  const form = (label) => `<form id="bufferForm" autocomplete="off">
+      <label>Buffer API key<input name="key" type="password" autocomplete="new-password" spellcheck="false" required></label>
+      <div class="row"><button type="submit" class="btn primary">${label}</button></div></form>`;
+  if (m.connected) return wrap(`${note}
+    ${m.problem ? `<p class="bad-note">Needs a new key: ${esc(m.problem)}</p>${form("Save the new key")}` : ""}
+    <div class="sys">${m.accounts.map((a) => `<div><span>${esc(PF_NAME[a.platform])}</span>${a.found.length > 1
+      ? `<select data-bufpick="${a.platform}" aria-label="${esc(PF_NAME[a.platform])} account">${a.id ? "" : `<option value="">Choose the account…</option>`}${a.found.map((f) => `<option value="${esc(f.id)}" ${f.id === a.id ? "selected" : ""}>${esc(f.name)}</option>`).join("")}</select>`
+      : a.name ? `<b>${esc(a.name)}</b>` : `<span class="muted">Not connected at Buffer</span>`}</div>`).join("")}
+      ${m.since ? `<div><span>Connected since</span>${esc(m.since)}</div>` : ""}</div>
+    <p class="muted small">Nothing is posted by itself. Every post needs your confirmation in Post to Social Media.</p>
+    <div class="row"><button type="button" class="btn" data-buffer="test">Check again</button>
+      <a class="btn" href="https://publish.buffer.com/" target="_blank" rel="noopener noreferrer">Open Buffer ↗</a>
+      <button type="button" class="btn ghost danger" data-buffer="disconnect">Disconnect</button></div>`);
+  return wrap(`${note}
+    <p class="muted" style="margin-top:0">Not connected. Buffer is a posting service with a free plan for 3 accounts. Connect your accounts there, make an API key and paste it here.
+      The key is encrypted on this computer and never shown again.</p>
+    <p><a class="btn small" href="#/guide/buffer">How to get the key</a></p>${form("Save key")}`);
+}
+document.addEventListener("submit", async (e) => {
+  if (e.target.id !== "bufferForm") return;
+  e.preventDefault();
+  const btn = e.target.querySelector("[type=submit]");
+  btn.disabled = true;
+  try {
+    bufferInfo = await post("/api/buffer/app", { key: e.target.key.value });
+    drawBuffer(); toast("Key saved");
+  } catch (err) { btn.disabled = false; toast(err.message, true); }
+});
+document.addEventListener("change", async (e) => {
+  const pf = e.target.dataset?.bufpick; if (!pf || !e.target.value) return;
+  try { bufferInfo = await post("/api/buffer/choose", { platform: pf, account: e.target.value }); }
+  catch (err) { toast(err.message, true); }
+  drawBuffer();
+});
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-buffer]"); if (!b) return;
+  if (b.dataset.buffer === "disconnect" && !(await ask("Disconnect X, LinkedIn and TikTok?\n\nThe key is deleted from this computer. Posts that are already online stay online. Your Buffer account stays too.", { ok: "Disconnect", danger: true }))) return;
+  b.disabled = true;
+  try { bufferInfo = await post(`/api/buffer/${b.dataset.buffer}`, {}); drawBuffer(); }
+  catch (err) { b.disabled = false; toast(err.message, true); }
 });
 
 // Mobile access over the home Wi-Fi: switched on/off and the code shown only on the computer (the server refuses

@@ -2,7 +2,7 @@
 
 A local dashboard for the whole client Short workflow, separate from AgentOS.
 It runs on this computer (`127.0.0.1:3838`), is not reachable from the internet, and **posts nothing by itself**:
-publishing to Instagram, Facebook and YouTube needs a connected account and your confirmation for every post.
+publishing to Instagram, Facebook, YouTube, X, LinkedIn and TikTok needs a connected account and your confirmation for every post.
 Optional: Settings > Mobile access opens it to phones on the same home Wi-Fi, after an 8-digit access code (off by default).
 
 ## Starting it
@@ -36,7 +36,7 @@ An approved video is never overwritten: before a re-render, a copy is saved as `
 
 Text posts (**X & text posts**) work the same way: AI draft → automatic client-rule check → edit or revise → approve.
 Everything approved is collected under **Post to Social Media**, with one page per platform. **Publish** works on platforms that are
-connected in Settings → Connections (Instagram, Facebook and YouTube); on the others it is switched off and you copy the text, post by hand and
+connected in Settings → Connections (Instagram, Facebook and YouTube directly; X, LinkedIn and TikTok through Buffer's free plan); on the others it is switched off and you copy the text, post by hand and
 click **Mark as posted**.
 
 ## Where the files are

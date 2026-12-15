@@ -397,12 +397,12 @@ class Client:
 
 class Instagram:
     """Container -> upload -> wait until ready -> publish."""
-    waits_before_publish = True
+    waits_before_publish = live_at_once = True
 
     def __init__(self, client):
         self.c = client
 
-    def create(self, account, caption, title=""):
+    def create(self, account, caption, extra=""):
         return self.c._id(self.c._graph(f"{account}/media", {
             "upload_type": "resumable", "media_type": "REELS", "caption": caption,
             "share_to_feed": "true", "is_ai_generated": "true"}, True), "id")
@@ -424,12 +424,12 @@ class Instagram:
 
 class Facebook:
     """Start -> upload -> finish (= publish) -> wait until it is live."""
-    waits_before_publish = False
+    waits_before_publish = live_at_once = False
 
     def __init__(self, client):
         self.c = client
 
-    def create(self, account, caption, title=""):
+    def create(self, account, caption, extra=""):
         return self.c._id(self.c._graph(f"{account}/video_reels", {"upload_phase": "start"}, True), "video_id")
 
     def upload(self, rid, file):
