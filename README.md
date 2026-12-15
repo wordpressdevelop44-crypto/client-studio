@@ -76,5 +76,8 @@ The agent cannot render, download, post, install or delete anything. Those only 
 do not need; the rule about pay and the AI-content label are locked. *Checked automatically* = the dashboard stops a text that breaks
 it. *Told to the AI* = the AI gets the instruction, so read the result. For words that must never appear, use *Extra blocked words*.
 
+*Writing voice* on the same page says who reads the texts, what the user stands for, which words to use and which to avoid, with examples
+of the user's own writing. A line that uses a word to avoid is rewritten once by itself; this never stops a video.
+
 ## Not built yet
-- Publishing to TikTok, X and LinkedIn from the dashboard.
+- Scheduled publishing: every post is confirmed and sent by a person.

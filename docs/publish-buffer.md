@@ -2,7 +2,7 @@
 
 Status (2026-12-15): built, tested against a pretend Buffer (`tests/fake_buffer.py`), and **tried once with the real Buffer**: one neutral
 test video to X (with a reply) and TikTok, both reported as published at the first try (about 2 minutes and 1 minute).
-LinkedIn is not tried: Agus's LinkedIn account is blocked.
+LinkedIn is not tried: Agus's own LinkedIn account is blocked. That is a problem of the account, not of Buffer or Client Studio.
 
 Why Buffer: Agus wants free ways only. X's own API is paid per post, TikTok refuses apps for own use, and LinkedIn's company Pages need
 an approval. Buffer's free plan has an API and 3 accounts, exactly the three that were missing. Instagram, Facebook and YouTube stay on
@@ -52,7 +52,7 @@ platform the person chooses. "Check again" reads the list again. The person's st
 ## Real test
 
 2026-12-15, `tests/trial_meta.py`, Agus's test accounts on Buffer's free plan. The key and the accounts were accepted, and both posts got a link back.
-Still to look at in the posts themselves: the AI label on X and TikTok, the video in the first part on X and the link in the reply, the sound.
+Agus looked at both posts (AI label, sound, reply with the link) and found them fine.
 Still to try: LinkedIn (profile, and a company Page on the free plan) and text posts without a video.
 
 Channels are connected at `publish.buffer.com/settings/channels`, only there: Buffer's API documents no way to do it. A key without

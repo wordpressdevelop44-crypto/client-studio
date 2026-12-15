@@ -36,6 +36,10 @@ Brief format: `README.md` next to the template the request names (scene types, f
    for which no picture can be found or made get a moving design background, so every scene must read well on a navy or cream card. Your check
    command must therefore pass with no PROBLEM (other than missing photos/captures), or the video is not made. Rendering is not your job.
 
+## Voice (Shorts and posts)
+How everything you write should sound:
+{{VOICE}}
+
 ## Story (Shorts)
 The look is fixed (colours, fonts, source line); the story is not. Two Shorts in a row must not feel like the same video.
 - **Format**: the request lists the formats you may use now. Pick the one that fits the topic, set `"format"` to its id and build

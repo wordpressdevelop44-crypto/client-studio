@@ -391,7 +391,7 @@ function renderDetail(d) {
 /* The Short runs by itself after the script is written; this says where it is, or why it stopped. */
 const FORMAT_NAME = { "price-tour": "Price tour", "one-question": "One question", "step-by-step": "Step by step", "check-first": "Check first",
   "myth-or-fact": "Myth or fact", "a-or-b": "A or B" };
-const AUTO_STEP = { checking: "checking the script against the client rules", fixing: "correcting the script, so it does not look like the last Shorts", pictures: "finding or making the background pictures",
+const AUTO_STEP = { checking: "checking the script against the client rules", fixing: "correcting the script, so it does not look like the last Shorts", wording: "rewriting lines that do not sound like the user", pictures: "finding or making the background pictures",
   render: "making the voice, video and quality check" };
 function autoBox(d) {
   const a = d.state.auto;
@@ -1341,6 +1341,24 @@ function userPage() {
         <textarea name="cabout" rows="3" required>${esc(st.client.about)}</textarea></label>
     </section>
 
+    <section class="card"><h2>Writing voice</h2>
+      <p class="muted" style="margin-top:0">How scripts and posts should sound. The AI reads this every time. All fields are optional; the rules below always win.</p>
+      <label>Who reads it <span class="muted small">(their situation and what they want to know)</span>
+        <textarea name="vaudience" rows="3" maxlength="600" placeholder="e.g. Salespeople who think about working abroad and want straight answers first">${esc(st.voice.audience)}</textarea></label>
+      <label>What the user stands for <span class="muted small">(one belief per line, about 3)</span>
+        <textarea name="vbeliefs" rows="3" maxlength="1000" placeholder="e.g. People decide better when they know the facts first">${esc(st.voice.beliefs)}</textarea></label>
+      <label>The user's own writing <span class="muted small">(2 or 3 real texts or replies; the AI copies the tone, not the content)</span>
+        <textarea name="vexamples" rows="6" maxlength="3000" placeholder="Paste real texts, not made-up ones">${esc(st.voice.examples)}</textarea></label>
+      <div class="grid2">
+        <label>Words to use <span class="muted small">(one per line)</span>
+          <textarea name="vuse" rows="7">${esc(st.voice.use.join("\n"))}</textarea></label>
+        <label>Words to avoid <span class="muted small">(one per line)</span>
+          <textarea name="vavoid" rows="7">${esc(st.voice.avoid.join("\n"))}</textarea></label>
+      </div>
+      <p class="muted small" style="margin-bottom:0">Words to avoid are checked automatically, also in other forms (unlock, unlocked): only the lines that use one are rewritten, once.
+        This never stops a video. For words that must never appear, use “Extra blocked words” below.</p>
+    </section>
+
     <section class="card"><h2>Fact sources</h2>
       <p class="muted" style="margin-top:0">The AI starts from these pages when it suggests topics or writes without a link. Any public website works.
         Pages below an address are read too: <code>https://example.com/blog/</code> also covers its articles.</p>
@@ -1815,10 +1833,11 @@ document.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target;
   const list = (sel) => [...f.querySelectorAll(sel)];
+  const lines = (field) => field.value.split("\n").map((w) => w.trim()).filter(Boolean);
   const body = route.tab === "user" ? {
     client: { name: f.cname.value, brand: f.cbrand.value, about: f.cabout.value },
     sources: list("input[name=src]").map((i) => i.value.trim()).filter(Boolean),
-    blockedWords: f.blocked.value.split("\n").map((w) => w.trim()).filter(Boolean),
+    blockedWords: lines(f.blocked), voice: { audience: f.vaudience.value, beliefs: f.vbeliefs.value, examples: f.vexamples.value, use: lines(f.vuse), avoid: lines(f.vavoid) },
     rules: { removed: list(".rule.off").map((x) => x.dataset.rule), own: list(".rule[data-own]").map((x) => x.dataset.own) },
   } : {
     agentAccess: Object.fromEntries(list(".agent-ways input[type=radio]:checked").map((r) => [r.name.slice(4), r.value])),

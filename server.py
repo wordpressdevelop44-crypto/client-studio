@@ -21,6 +21,7 @@ import pictures
 import publish
 import rules
 import secretbox
+import wording
 
 HOST = "127.0.0.1"                                   # never anything else: local only
 PORT = int(os.environ.get("CLIENT_STUDIO_PORT") or 3838)   # tests run a second copy on another port
@@ -420,7 +421,8 @@ def start_agent(slug, kind, label, prompt, outputs, inputs=None, urls=(), follow
             return False
         st = get_settings()
         job = agents.make_job_folder(STUDIO, ENGINE, inputs or {}, {
-            "{{USER}}": st["client"]["about"], "{{SOURCES}}": "\n".join(f"- {u}" for u in st["sources"]), "{{RULES}}": client_rules()})
+            "{{USER}}": st["client"]["about"], "{{SOURCES}}": "\n".join(f"- {u}" for u in st["sources"]), "{{RULES}}": client_rules(),
+            "{{VOICE}}": wording.prompt(st["voice"])})
         try:
             log(f"[{name}] works in a separate folder; only {', '.join(o[0] for o in outputs)} will be kept.")
             saved = []
@@ -733,6 +735,7 @@ def after_agent(slug, name=None):
                 st["photoSearch"] = {k: str(v) for k, v in search.items()}
             if ok:
                 st.pop("designScenes", None)          # belonged to the previous script
+                st.pop("voiceChecked", None)
             st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
                                                  "text": f"{who} finished the script" if ok else f"{who} failed or was stopped"})
             save_state(slug, st)
@@ -1090,9 +1093,12 @@ def run_auto_short(slug):
         problems = same + problems
         if problems:
             return auto_set(slug, "stopped", "the script has problems: " + "; ".join(problems)[:600])
+        if fix_voice("short", slug):
+            return None             # continues when the lines are rewritten
         with STATE_LOCK:
             st = get_state(slug)
             st["scriptApproved"] = True
+            st.pop("voiceChecked", None)
             st.pop("variety", None)         # passed once: later revisions by a person are free
             save_state(slug, st)
         auto_set(slug, "pictures", note="Script approved automatically (all rule checks passed)")
@@ -1106,6 +1112,101 @@ def run_auto_short(slug):
             auto_set(slug, "stopped", msg)
     except Exception as e:  # noqa: BLE001
         auto_set(slug, "stopped", str(e)[:300])
+
+
+# --- voice check (wording.py): lines with a word to avoid go back to the agent once, then the run goes on
+VOICE_REL, VOICE_FIX = "data/voice-fix.json", DATA / "_voice-fix.json"
+
+
+def check_voice_fix(obj):
+    need(isinstance(obj, dict) and isinstance(obj.get("lines"), list), 'needs "lines"')
+    return {"lines": [{"id": x["id"], "text": " ".join(str(x.get("text") or "").split())} for x in obj["lines"]
+                      if isinstance(x, dict) and isinstance(x.get("id"), int)][:200]}
+
+
+def fix_voice(kind, slug):
+    """Start the rewrite of lines that use a word to avoid. False = nothing to do (or it was already done once)."""
+    short = kind == "short"
+    path = BRIEFS / f"{slug}.json" if short else post_content_path(slug)
+    avoid = get_settings()["voice"]["avoid"]
+    lines = wording.find(kind, read_json(path, {}) or {}, avoid)
+    if not lines:
+        return False
+    if short:
+        with STATE_LOCK:
+            st = get_state(slug)
+            if st.get("voiceChecked"):
+                return False
+            st["voiceChecked"] = True
+            save_state(slug, st)
+        auto_set(slug, "wording")
+    say = log_event if short else post_log
+    words = ", ".join(dict.fromkeys(w for x in lines for w in x["words"]))
+
+    def done(ok):
+        stopped = JOB.get("stopped")
+        try:
+            if ok:
+                use_voice_fix(kind, slug, path, lines, avoid, say)
+            elif not stopped:
+                say(slug, f"Voice check: the lines with “{words}” could not be rewritten and stay as they were")
+        finally:
+            VOICE_FIX.unlink(missing_ok=True)
+            if short and stopped:
+                auto_set(slug, "stopped", "stopped from the dashboard while improving the wording")
+            elif short:
+                auto_short(slug)
+            elif stopped:
+                post_log(slug, "Voice check stopped from the dashboard: not approved automatically")
+            else:
+                auto_approve_post(slug)
+
+    for _ in range(10):                # another job may take the free moment first
+        if not wait_free():
+            break
+        ok, msg = start_agent(slug, "voice", "{agent} is improving the wording",
+                              lambda: wording.fix_prompt(lines, VOICE_REL) + "\n" + files_note([VOICE_REL]),
+                              outputs=[(VOICE_REL, check_voice_fix, VOICE_FIX, True)], on_done=done)
+        if ok:
+            return True
+    say(slug, "Voice check skipped: another job was running")
+    return False
+
+
+def use_voice_fix(kind, slug, path, lines, avoid, say):
+    """Put the good new lines in place. All are taken back if the script or post would break a rule it kept before."""
+    new = {x["id"]: x["text"] for x in (read_json(VOICE_FIX, {}) or {}).get("lines", [])}
+    swap = {}
+    for x in lines:
+        text = new.get(x["id"], "")
+        why = wording.refuse(x, text, avoid) or "; ".join(text_rules("it", text)[0])
+        if why:
+            JOB["log"].append(f"[voice] line {x['id']} stays as it was: {why}")
+        else:
+            swap[x["text"]] = text
+    if swap:
+        before = read_json(path, {})
+        bad = lambda: brief_problems(slug) if kind == "short" else check_post(post_meta(slug)["type"], read_json(path, {}))[0]
+        had = bad()
+        write_json(path, wording.change_lines(kind, before, lambda line: swap.get(line, line)))
+        if set(bad()) - set(had):
+            write_json(path, before)
+            swap = {}
+            JOB["log"].append("[voice] the new lines break a rule: the old ones are back")
+    if swap:
+        say(slug, f"Voice check: {len(swap)} of {len(lines)} line(s) rewritten: "
+            + "; ".join(f"“{a.strip()[:120]}” → “{b.strip()[:120]}”" for a, b in swap.items())[:900])
+    else:
+        say(slug, "Voice check: no better wording found, the lines stay as they were")
+
+
+def auto_post(slug):
+    """After a post is written: voice check, then automatic approval."""
+    content = read_json(post_content_path(slug), None)
+    if content and wording.find("post", content, get_settings()["voice"]["avoid"]):
+        threading.Thread(target=lambda: fix_voice("post", slug) or auto_approve_post(slug), daemon=True).start()
+    else:
+        auto_approve_post(slug)
 
 
 def auto_short(slug):
@@ -1328,6 +1429,7 @@ DEFAULT_SETTINGS = {
     "agentModels": {},                    # {agent id: model id} chosen in Settings; missing = that CLI's own default
     "agentAccess": {},                    # {agent id: "key"} = use the saved API key; missing = the signed-in account
     "rules": {"removed": [], "own": []},  # see rules.py
+    "voice": wording.DEFAULT,             # see wording.py
 }
 
 
@@ -1348,6 +1450,7 @@ def get_settings():
     access, keys = st.get("agentAccess") if isinstance(st.get("agentAccess"), dict) else {}, saved_keys()
     out["agentAccess"] = {a: "key" for a, v in access.items() if v == "key" and a in keys}
     out["rules"] = rules.saved(st)
+    out["voice"] = wording.saved(st)
     return out
 
 
@@ -1398,6 +1501,12 @@ def clean_settings(b):
         cur["blockedWords"] = words[:50]
     if "rules" in b:
         cur["rules"] = rules.clean(b["rules"])
+    if "voice" in b:
+        cur["voice"] = wording.clean(b["voice"], cur["voice"])
+        for key in ("audience", "beliefs", "examples", "use"):       # the AI must not learn to talk about pay from the voice
+            m = EARN_BLOCK_RE.search("\n".join(cur["voice"][key]) if key == "use" else cur["voice"][key])
+            if m:
+                raise ValueError(f"The writing voice mentions “{m.group(0)}”. Never talk about pay, also not in examples.")
     if "agent" in b:
         if b["agent"] not in agents.AGENTS:
             raise ValueError("Unknown AI agent.")
@@ -1445,6 +1554,10 @@ def blocked_word_hits(text):
 
 def client_about():
     return get_settings()["client"]["about"]
+
+
+def voice_rules():
+    return wording.prompt(get_settings()["voice"])
 
 
 def client_rules():
@@ -1504,6 +1617,7 @@ def text_rules(label, t):
     warnings = [f"{label} mentions “{m.group(0)}”. Make sure there is no income promise." for m in EARN_WARN_RE.finditer(t)]
     warnings += [f"{label}: “{line.strip()[:60]}” has a price. Say about / advertised / listed."
                  for line in (t.splitlines() if rule_on("prices") else []) if MONEY_RE.search(line) and not HEDGE_RE.search(line)]
+    warnings += [f"{label} uses “{w}”, a word to avoid (Settings > Writing voice)." for w in wording.hits(get_settings()["voice"]["avoid"], t)]
     return problems, warnings
 
 
@@ -1640,6 +1754,9 @@ Write a standalone {"X post set" if kind == "x" else "LinkedIn + Facebook text p
 - notes from the person: {notes or "(none)"}
 {short_note}{SOURCES_NOTE}
 
+Voice (how it should sound):
+{voice_rules()}
+
 Content rules (strict):
 {client_rules()}
 - Hooks: follow the "Hooks" section of RULES.md in your working folder (the first line of every block).
@@ -1662,6 +1779,8 @@ Revise {post_rel(slug)} according to this feedback from the person:
 ---
 Keep the same JSON shape and block keys. Content rules (strict, also when the feedback says otherwise):
 {client_rules()}
+Voice (how it should sound):
+{voice_rules()}
 Keep the "Hooks" section of RULES.md (the first line of every block).
 {post_rules(kind)}
 {SOURCES_NOTE}
@@ -1760,7 +1879,7 @@ def after_post(slug):
                                                "text": f"{agent_name()} finished the draft" if ok else f"{agent_name()} failed or was stopped"})
         write_json(post_meta_path(slug), meta)
         if ok:
-            auto_approve_post(slug)
+            auto_post(slug)
     return done
 
 
@@ -2247,7 +2366,7 @@ class Handler(BaseHTTPRequestHandler):
                     write_json(post_meta_path(slug), meta)
                 post_log(slug, note or "All compared drafts were discarded")
                 if note:
-                    auto_approve_post(slug)
+                    auto_post(slug)
             elif note:
                 search = read_json(DATA / f"{slug}.photos.json", None)
                 with STATE_LOCK:

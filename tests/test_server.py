@@ -614,7 +614,11 @@ def auto_tests():
     check("auto: failed QC is NOT approved, waits for a person", dt and dt.get("stage") == "review" and not st.get("videoApproved"),
           err or (dt or {}).get("stage"))
     wait_job(60)
-    for sl in ("zz-auto-short", "zz-auto-ok", "zz-auto-samey", "zz-auto-same2", "zz-auto-nopics", "zz-auto-qcfail"):
+    dt, err = run("zz-auto-voice", "[full] [voice]")
+    st, last = (dt or {}).get("state") or {}, (((dt or {}).get("brief") or {}).get("scenes") or [{}])[-1].get("voiceover", "")
+    check("voice check: Short's line rewritten, then the run goes on by itself", dt and dt.get("stage") == "ready" and last.startswith("open the details")
+          and any("Voice check: 1 of 1" in h["text"] for h in st.get("history", [])) and "voiceChecked" not in st, err or (last, st.get("auto"), st.get("history")))
+    for sl in ("zz-auto-short", "zz-auto-ok", "zz-auto-voice", "zz-auto-samey", "zz-auto-same2", "zz-auto-nopics", "zz-auto-qcfail"):
         shutil.rmtree(WORK / "public" / "images" / sl, ignore_errors=True)
         for f in (WORK / "briefs" / f"{sl}.json", DATA / f"{sl}.json", DATA / f"{sl}.photos.json", out / f"{sl}.mp4"):
             f.unlink(missing_ok=True)
@@ -864,6 +868,69 @@ def settings_tests():
     settings_file.unlink(missing_ok=True)
 
 
+def voice_tests():
+    print("\n== M. Writing voice and voice check")
+    sys.path.insert(0, str(STUDIO))
+    import wording as w
+    avoid = ["unlock", "leverage", "game-changer", "in today's world"]
+    check("voice: other forms are found, other words not", w.hits(avoid, "She unlocked it, leveraging a game changer in today’s world.") == avoid
+          and not w.hits(avoid, "An unlockable clever beverage for the world."))
+    line = {"id": 1, "text": "Unlock about 3 facts, not more: https://example.org/a #hoian", "words": ["unlock"], "max": 80}
+    good = "See about 3 facts, not more: https://example.org/a #hoian"
+    check("voice: a good new line is used", w.refuse(line, good, avoid) == "", w.refuse(line, good, avoid))
+    for new, why in [("", "empty"), (good + "\nx", "two lines"), (good.replace("See", "Leverage"), "word to avoid"), (good.replace("3", "4"), "number changed"),
+                     (good.replace("/a", "/b"), "link changed"), (good.replace(" #hoian", ""), "hashtag dropped"), (good.replace("not more", "and more"), "not dropped"),
+                     (good.replace("about ", ""), "about dropped"), (good + " " + "x" * 40, "too long")]:
+        check(f"voice: new line refused: {why}", w.refuse(line, new, avoid) != "")
+    doc = {"title": "unlock", "facts": [{"claim": "unlock"}], "scenes": [{"type": "unlock", "voiceover": "Unlock it.", "headline": [{"text": "Unlock", "cue": "unlock"}]}],
+           "posting": {"x": ["a\nUnlock it."]}}
+    new = w.change_lines("short", doc, lambda x: x.replace("Unlock", "Open"))
+    check("voice: only texts change, not facts, cues or types", [x["text"] for x in w.find("short", doc, avoid)] == ["Unlock it.", "Unlock"]
+          and new["scenes"][0] == {"type": "unlock", "voiceover": "Open it.", "headline": [{"text": "Open", "cue": "unlock"}]}
+          and new["posting"]["x"] == ["a\nOpen it."] and new["facts"] == doc["facts"] and doc["scenes"][0]["voiceover"] == "Unlock it.", new)
+
+    st = call("/api/settings")[1]["settings"]
+    check("voice: standard list of words to avoid", "unlock" in st["voice"]["avoid"] and st["voice"]["audience"] == "", st.get("voice"))
+    for v, why in [("x", "not an object"), ({"use": "a"}, "list expected"), ({"audience": "x" * 601}, "too long"), ({"use": ["x" * 61]}, "word too long"),
+                   ({"use": ["Plain"], "avoid": ["plain"]}, "word in both lists"), ({"examples": "Ask about the commission"}, "pay in the examples")]:
+        check(f"voice: refused: {why}", call("/api/settings", {"voice": v})[0] == 400)
+    s, d, _ = call("/api/settings", {"voice": {"audience": "ZZ readers", "examples": "ZZ line one\nZZ line two", "use": [" straight  answers ", "Straight answers"]}})
+    check("voice: saved and cleaned, other fields kept", s == 200 and d["settings"]["voice"]["use"] == ["straight answers"]
+          and d["settings"]["voice"]["avoid"] == st["voice"]["avoid"], d)
+    s, d, _ = call("/api/settings", {"blockedWords": []})
+    check("voice: kept when another setting is saved", d["settings"]["voice"]["audience"] == "ZZ readers", d)
+
+    def new_post(slug, notes):
+        wait_job(60)
+        s, d, _ = call("/api/posts/draft", {"topic": f"ZZ {slug}", "slug": slug, "type": "x", "notes": notes})
+        slug, end, dt = d.get("slug"), time.time() + 60, {}
+        while time.time() < end:
+            dt = call(f"/api/post/{slug}")[1]
+            if dt.get("stage") in ("approved", "failed"):
+                break
+            time.sleep(0.3)
+        wait_job(60)
+        text = {b["key"]: b["text"] for b in (dt.get("content") or {}).get("blocks", [])}
+        return slug, dt, text, [h["text"] for h in dt.get("meta", {}).get("history", [])]
+    slug, dt, text, hist = new_post("zz-voice-post", "[voice] [show-rules]")
+    check("voice: only the line with the word is rewritten", text.get("x1") == "Applying open answers.\nIt is free.\nQuestions?", text)
+    check("voice: a new line that changes a number is refused", text.get("x2") == "A seamless list of 42 facts.\nCurious?", text)
+    check("voice: soft check, the post is still approved, with a warning", dt.get("stage") == "approved" and any("seamless" in x for x in dt.get("warnings", [])), dt.get("warnings"))
+    check("voice: old and new line are in the history", any("1 of 2 line(s) rewritten" in h and "→" in h for h in hist), hist)
+    check("voice: nothing left behind", not (DATA / "_voice-fix.json").exists())
+    log = (DATA / "logs" / f"{slug}-post-draft.log").read_text(encoding="utf-8")
+    check("voice: RULES.md of the job has the voice", "ZZ readers" in log and "ZZ line two" in log and "{{" not in log, log[-400:])
+    made = [slug]
+    call("/api/settings", {"voice": {"avoid": []}})
+    slug, dt, text, hist = new_post("zz-voice-off", "[voice]")
+    made.append(slug)
+    check("voice: an empty list switches the check off", text.get("x1", "").startswith("Applying unlocks") and not any("Voice check" in h for h in hist), hist)
+    for slug in made:
+        for f in (DATA / "posts" / f"{slug}.json", DATA / "posts" / f"{slug}.content.json"):
+            f.unlink(missing_ok=True)
+    (DATA / "_settings.json").unlink(missing_ok=True)
+
+
 def phone_tests():
     import http.client, io, zipfile
     print("\n== K. Mobile access over the home Wi-Fi (access code)")
@@ -948,6 +1015,7 @@ if __name__ == "__main__":
         pay_word_tests()
         model_tests()
         settings_tests()
+        voice_tests()
         phone_tests()
     finally:
         proc.terminate()

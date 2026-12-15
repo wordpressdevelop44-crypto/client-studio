@@ -114,6 +114,8 @@ if "[silent]" not in prompt:
                     sc["bg"] = {"color": "navy"}
             b.update({"slug": slug, "status": "approved",                                 # status must be reset to draft
                       "title": "Fake agent brief" + (" QCFAIL" if "QCFAIL" in prompt else "")})
+            if "[voice]" in prompt:     # a word to avoid in the last scene's voiceover
+                b["scenes"][-1]["voiceover"] = "Unlock the details. " + b["scenes"][-1]["voiceover"]
             if "[pay]" in prompt:       # a script that talks about pay must stop the automatic run
                 b["scenes"][-1]["voiceover"] += " Ask how the commission works."
             if "[full]" in prompt:      # long enough to pass the length check (automatic-run tests)
@@ -127,9 +129,10 @@ if "[silent]" not in prompt:
         elif rel.startswith("data/posts/"):
             if (job / "reference" / "short-brief.json").exists():   # "posts from this Short": the approved brief is given
                 emit("tool", "reference/short-brief.json")
+            odd = "[voice]" in prompt
             write(rel, {"title": "Fake post", "blocks": [
-                {"key": "x1", "label": "X post 1", "text": "Applying is free.\nQuestions?"},
-                {"key": "x2", "label": "X post 2", "text": "Two sales roles in Hoi An.\nCurious?"},
+                {"key": "x1", "label": "X post 1", "text": ("Applying unlocks answers.\nIt is free.\nQuestions?" if odd else "Applying is free.\nQuestions?")},
+                {"key": "x2", "label": "X post 2", "text": ("A seamless list of 42 facts.\nCurious?" if odd else "Two sales roles in Hoi An.\nCurious?")},
                 {"key": "x3", "label": "X post 3", "text": "Check the contract first.\nWhat else?"},
                 {"key": "reply", "label": "X first reply (link)", "text": "Facts: https://dreamsalesjobs.com/recruitment-facts"},
                 {"key": "evil", "label": "not allowed", "text": "dropped"}],
@@ -145,6 +148,10 @@ if "[silent]" not in prompt:
             write(rel, {"items": [{"topic": "Fake topic one", "type": "short", "url": "https://dreamsalesjobs.com/blog/x", "why": "Helps."},
                                   {"topic": "Fake topic two", "type": "x", "url": "https://evil.example/", "why": "Link is dropped."},
                                   {"topic": "", "type": "short"}, {"topic": "Wrong type", "type": "long"}]})
+        elif rel == "data/voice-fix.json":      # the voice check; it also changes a number (42), which must be refused
+            lines = json.loads(prompt[prompt.index("[\n {"):prompt.index("\n]") + 2])
+            write(rel, {"lines": [{"id": x["id"], "text": re.sub(r"(?i)unlock(?:s|ed)?", "open", x["text"]).replace("seamless", "easy")
+                                   .replace("42", "43")} for x in lines] + [{"id": 99, "text": "INJECTED"}]})
         elif rel == "test/hello.json":
             write(rel, {"ok": True, "agent": f"fake {agent}"})
 
