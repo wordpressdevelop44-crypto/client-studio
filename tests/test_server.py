@@ -564,8 +564,9 @@ def auto_tests():
         time.sleep(0.3)
     dt, err = run("zz-auto-nopics", "[full] [nopics]")
     st = (dt or {}).get("state") or {}
-    check("auto: no picture -> design background, video still made", dt and dt.get("stage") == "ready"
-          and all("photo" not in s["bg"] for s in dt["brief"]["scenes"]) and st.get("designScenes"), err or (dt or {}).get("stage"))
+    check("auto: no picture -> design background, video made but held for a person", dt and dt.get("stage") == "review"
+          and st["auto"] == {"step": "held", "error": None} and not st.get("videoApproved") and st.get("pictureProblem")
+          and all("photo" not in s["bg"] for s in dt["brief"]["scenes"]) and st.get("designScenes"), err or [(dt or {}).get("stage"), st.get("auto"), st.get("pictureProblem"), [h["text"] for h in st.get("history", [])][-6:]])
     wait_job(60)          # the server may still be writing this state file
     sp = DATA / "zz-auto-nopics.json"
     x = json.loads(sp.read_text(encoding="utf-8"))
@@ -609,6 +610,12 @@ def auto_tests():
     dt = call("/api/video/zz-auto-nopics")[1]
     check("pictures: Find pictures fills those scenes later", dt["photos"] and all(p["exists"] for p in dt["photos"])
           and not dt["state"].get("designScenes"), [ps, pd, (pj or {}).get("kind"), ((pj or {}).get("log") or [])[-6:], dt["photos"]])
+    end = time.time() + 60
+    while time.time() < end and dt.get("stage") != "ready":
+        time.sleep(0.3)
+        dt = call("/api/video/zz-auto-nopics")[1]
+    check("auto: pictures found later -> video made again and approved", dt.get("stage") == "ready" and dt["state"]["auto"]["step"] == "done"
+          and not dt["state"].get("pictureProblem"), dt["state"].get("auto"))
     dt, err = run("zz-auto-qcfail", "[full] QCFAIL")
     st = (dt or {}).get("state") or {}
     check("auto: failed QC is NOT approved, waits for a person", dt and dt.get("stage") == "review" and not st.get("videoApproved"),
@@ -693,6 +700,23 @@ def picture_tests():
                     check(f"pictures: {bad} is not replaced by another picture", True)
         finally:
             px.made_folder = real_made
+        # the picture maker fails: quota used up, or a short problem
+        full = "HTTP 429 RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Your quota will reset after 3h55m4s."
+        note = px.quota_note(full)
+        check("pictures: used-up quota in plain words, with the time", note.startswith(px.QUOTA_NOTE + " (free again around ")
+              and time.strftime("%H:%M", time.localtime(time.time() + 3 * 3600 + 55 * 60)) in note and px.quota_note("HTTP 503: No capacity available") == "", note)
+        two = {n: scenes[n] for n in ("bg-1.jpg", "bg-2.jpg")}
+        def fails(problem, *closest):
+            return lambda text: {"pictures": [{"name": n, "choice": 0, "path": "", "closest": c, "problem": problem} for n, c in zip(two, closest)]}
+        keep = lambda n, data, info: None
+        why = {}
+        done = px.find(two, job, fails(full, 2, 2), keep, lines.append, settle=False, why=why)
+        check("pictures: quota used up -> closest free photo at once, never twice", list(done) == ["bg-1.jpg"] and done["bg-1.jpg"]["closest"]
+              and done["bg-1.jpg"]["page"] == "https://p.example/4" and list(why) == ["bg-2.jpg"] and why["bg-2.jpg"].startswith(px.QUOTA_NOTE), [done, why])
+        busy = "HTTP 503: No capacity available"
+        check("pictures: short problem -> try again first", px.find(two, job, fails(busy, 1, 2), keep, lines.append, settle=False) == {})
+        check("pictures: second try takes the closest free photos", set(px.find(two, job, fails(busy, 1, 2), keep, lines.append)) == set(two))
+        check("pictures: no candidate is good enough -> none is used", px.find(two, job, fails(full, 0, 9), keep, lines.append) == {})
         check("pictures: no answer -> nothing saved", px.find(scenes, job, lambda t: None, None, lines.append) == {})
     finally:
         px.fetch = real

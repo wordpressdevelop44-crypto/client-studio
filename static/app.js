@@ -244,7 +244,7 @@ function pictureOrigin(o) {
   if (!o) return "";
   if (o.from === "ai") return `<div class="hint">Made by AI</div>`;
   if (o.from !== "photo") return "";
-  const label = `Free photo${o.source ? " · " + esc(o.source) : ""}`;
+  const label = `${o.closest ? "Closest free photo" : "Free photo"}${o.source ? " · " + esc(o.source) : ""}`;
   return `<div class="hint">${/^https:\/\//.test(o.page || "") ? `<a href="${esc(o.page)}" target="_blank" rel="noopener noreferrer">${label} ↗</a>` : label}</div>`;
 }
 
@@ -397,6 +397,11 @@ function autoBox(d) {
   const a = d.state.auto;
   if (!a) return "";
   if (a.error) return `<div class="auto-box stop"><b>Automatic run stopped:</b> ${esc(a.error)}<br><span class="small">Fix it in the step marked orange above (or ask ${AGENT} for a revision in Script); the run starts again by itself after a revision.</span></div>`;
+  if (a.step === "held" && d.stage === "review") {
+    const n = Object.keys(d.state.designScenes || {}).length, why = d.state.pictureProblem;
+    return `<div class="auto-box stop"><b>Video made, but ${n === 1 ? "1 scene has" : n + " scenes have"} no picture of ${n === 1 ? "its" : "their"} own.</b>${why ? " " + esc(why) + "." : ""}<br>
+      <span class="small">Open Background photos and click “Find pictures”: when all are found, the video is made again by itself. Or watch this one and approve it as it is.</span></div>`;
+  }
   if (AUTO_STEP[a.step]) return `<div class="auto-box run"><span class="spin"></span><b>Running by itself:</b> ${esc(AUTO_STEP[a.step])}. Nothing for you to do.</div>`;
   if (a.step === "done" && d.stage === "ready") return `<div class="auto-box ok"><b>✓ Made automatically.</b> All checks passed. Watch it once before you post.</div>`;
   return "";

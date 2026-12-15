@@ -120,7 +120,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   `DesignBg` in OrangeShort.tsx) →
   `render(auto=True)` → if render + all QC checks pass, `videoApproved` (stage *ready*); a QC failure stays in *review* for a person.
   Post drafts with 0 rule problems are approved automatically (`auto_approve_post`). Posting itself stays manual. The approve
-  buttons remain as the fallback when a run stops. `state.auto = {step: checking|pictures|render|done|stopped, error}` shows on the
+  buttons remain as the fallback when a run stops. `state.auto = {step: checking|fixing|wording|pictures|render|held|done|stopped, error}` shows on the
   Short page (`autoBox` in app.js). Tests use `tests/fake_render.py` (`CLIENT_STUDIO_FAKE_RENDER`). State writes from threads
   go through `STATE_LOCK`; `read_json`/`write_json` retry on Windows sharing errors.
 
@@ -135,6 +135,11 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   A wrong path in the answer is looked up by file name (`locate`), missing pictures get a second try after 45 s, and a hook
   without a picture borrows another photo of the same Short instead of a plain card.
   Needs Antigravity installed, also when another agent writes the script.
+  **No picture could be made** (2026-12-15: the picture quota of Antigravity runs out after a few Shorts a day): the answer also names the
+  `closest` free photo and the `problem`. Quota used up → the closest photo at once, no second try; another problem → second try first, then
+  the closest photo. `closest` is 0 when nothing really suits. `state.pictureProblem` = the reason in plain words. A video with scenes that
+  still miss their picture (`designScenes`) is not approved: `auto.step` = `held`, stage *review*; "Find pictures" finds them later and then
+  makes the video again by itself.
 
 - **Story formats** (`formats.py`, user decision 2026-12-12: "creative but professional", the look stays, the story changes):
   `engine/briefs/formats/<id>.json` = price-tour, one-question, step-by-step, myth-or-fact, a-or-b, check-first (example scenes, "useFor", "must").
@@ -224,7 +229,7 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 348 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 354 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_publish.py     # 114 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
 python tests\test_youtube.py     # 62 checks; the same for YouTube against tests/fake_youtube.py
 python tests\test_buffer.py      # 68 checks; X, LinkedIn and TikTok against tests/fake_buffer.py

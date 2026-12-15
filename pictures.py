@@ -4,7 +4,8 @@ For every scene that names a photo (bg-N.jpg) and has none yet:
   1. search Openverse for real, portrait, public-domain (CC0 / PDM) photos: free, no account, no credit needed;
   2. Antigravity looks at a numbered sheet of the candidates and picks the one that fits the scene;
   3. when none fits, Antigravity makes a picture with its own image generator.
-A scene that still has nothing gets the moving design background (server.py).
+  4. when that fails too (picture quota used up), the closest free photo is used.
+A scene that still has nothing gets the moving design background, and the video waits for a person (server.py).
 
 Antigravity runs read-only (agents.picture_command). Nothing it answers is trusted: a number must be on our own
 candidate list, and a file must be a fresh image in its own output folder or in the job folder.
@@ -25,8 +26,9 @@ MAX_BYTES = 25 * 1024 * 1024
 HEADERS = {"User-Agent": "client-studio-dashboard/1.0"}
 SMALL_WORDS = set("a an the of on in at by for with and or to from near under over into through".split())
 SCHEMA = {"type": "object", "required": ["pictures"], "properties": {"pictures": {"type": "array", "items": {
-    "type": "object", "required": ["name", "choice", "path"], "properties": {
-        "name": {"type": "string"}, "choice": {"type": "integer"}, "path": {"type": "string"}}}}}}
+    "type": "object", "required": ["name", "choice", "path", "closest", "problem"], "properties": {
+        "name": {"type": "string"}, "choice": {"type": "integer"}, "path": {"type": "string"},
+        "closest": {"type": "integer"}, "problem": {"type": "string"}}}}}}
 
 
 def fetch(url, limit=MAX_BYTES, timeout=30):
@@ -116,9 +118,31 @@ For each picture:
    for it (one picture, no second version). Vertical 9:16, realistic editorial travel photo, natural light, calm upper half.
    No text, letters, logos, flags, money, readable documents or recognisable faces. Show people only from behind or far away.
    Show the general subject; never imitate a specific real office, hotel, person or landmark.
+3. Always give "closest": the number of the best candidate for this scene that follows the rules in step 1 about text, logos, flags,
+   faces and places. It may differ in details, but its main subject must suit the scene and look professional behind it. Be strict:
+   0 when the main subject is something else (an animal, a bare wall, an unrelated object), or when a certain town or country is
+   wanted and the photo does not clearly look like it. 0 is a good answer: a person then looks at the scene.
+   It is used only when no picture could be made. Never give the same photo for two scenes.
+4. When a picture could not be made, "path" is "" and "problem" is the exact error message; otherwise "problem" is "".
 Do not run commands and do not read or write any other files.
 Answer with one entry per picture: "name" (as above), "choice" (the number, or 0) and "path" (the full path of the picture
-you made, or "" when you chose a number)."""
+you made, or "" when you chose a number), "closest" and "problem"."""
+
+
+QUOTA_RE = re.compile(r"quota|exhausted|\b429\b", re.I)
+RESET_RE = re.compile(r"reset\w*\s+(?:after|in)\s+(?:(\d+)\s*h[a-z]*)?\s*(?:(\d+)\s*m)?", re.I)
+
+
+def quota_note(problem):
+    """A plain sentence when the picture quota is used up, else ""."""
+    if not QUOTA_RE.search(problem or ""):
+        return ""
+    m = RESET_RE.search(problem)
+    wait = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 if m else 0
+    return QUOTA_NOTE + (f" (free again around {time.strftime('%H:%M', time.localtime(time.time() + wait))})" if 0 < wait < 86400 else "")
+
+
+QUOTA_NOTE = "Antigravity's picture quota is used up"
 
 
 def made_folder():
@@ -157,10 +181,13 @@ def made_picture(path, job, since):
     return p.read_bytes()
 
 
-def find(scenes, job, run, save, log, skip=None, offline=False):
+def find(scenes, job, run, save, log, skip=None, offline=False, settle=True, why=None):
     """Find or make the pictures. scenes: {file: {"search", "text"}}, job: an empty folder,
     run(prompt) -> the agent's structured answer or None, save(file, bytes, info) keeps one (may raise).
+    settle: take the closest free photo when no picture could be made (always done when the quota is used up).
+    why: a dict that gets {file: reason} for the pictures not found.
     Returns {file: info} of the pictures saved; info = {"from": "photo"|"ai", ...}."""
+    why = {} if why is None else why
     skip, cands, sheets = skip or {}, {}, {}
     (Path(job) / "pictures").mkdir(parents=True, exist_ok=True)
     used = {u for urls in skip.values() for u in urls}
@@ -177,23 +204,47 @@ def find(scenes, job, run, save, log, skip=None, offline=False):
         log(f"[pictures] {name}: “{s['search']}” · {sheets[name]} free photo(s) to choose from")
     since = time.time()
     answer = run(prompt(scenes, sheets)) or {}
-    done = {}
+    done, closest = {}, {}
+
+    def free_photo(name, n, **extra):
+        c = cands[name][n - 1]
+        if any(d.get("url") == c["url"] for d in done.values()):
+            raise ValueError("this photo is already used in another scene")
+        info = {"from": "photo", **{k: c[k] for k in ("url", "page", "title", "source", "license")}, **extra}
+        save(name, fetch(c["url"]), info)
+        done[name] = info
+
+    def number(a, key, name):
+        n = a.get(key)
+        return n if type(n) is int and 1 <= n <= len(cands[name]) else 0
     for a in answer.get("pictures") or []:
         name = a.get("name") if isinstance(a, dict) else None
-        if name not in scenes or name in done:
+        if name not in scenes or name in done or name in closest:
             continue
+        problem = " ".join(str(a.get("problem") or "").split())
         try:
-            n = a.get("choice")
-            if isinstance(n, int) and 1 <= n <= len(cands[name]):
-                c = cands[name][n - 1]
-                if any(d.get("url") == c["url"] for d in done.values()):
-                    raise ValueError("this photo is already used in another scene")
-                info = {"from": "photo", **{k: c[k] for k in ("url", "page", "title", "source", "license")}}
-                data = fetch(c["url"])
+            if number(a, "choice", name):
+                free_photo(name, number(a, "choice", name))
+            elif not a.get("path") and problem:
+                raise ValueError(quota_note(problem) or "it could not be made: " + problem)
+            elif not a.get("path"):
+                raise ValueError("no photo was chosen and no picture was made")
             else:
-                info, data = {"from": "ai"}, made_picture(a.get("path") or "", job, since)
-            save(name, data, info)
-            done[name] = info
+                info = {"from": "ai"}
+                save(name, made_picture(a["path"], job, since), info)
+                done[name] = info
         except Exception as e:  # noqa: BLE001
-            log(f"[pictures] {name} not used: {str(e)[:160]}")
+            why[name], closest[name] = quota_note(problem) or str(e)[:160], number(a, "closest", name)
+            log(f"[pictures] {name}: {why[name]}")
+    for name, n in closest.items():             # last, so a photo that was really chosen keeps its scene
+        if n and (settle or why[name].startswith(QUOTA_NOTE)):
+            try:
+                free_photo(name, n, closest=True)
+                log(f"[pictures] {name}: the closest free photo is used instead")
+                del why[name]
+            except Exception as e:  # noqa: BLE001
+                log(f"[pictures] {name}: the closest free photo was not used either: {str(e)[:160]}")
+    for name in scenes:
+        if name not in done:
+            why.setdefault(name, "no answer from Antigravity")
     return done

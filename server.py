@@ -736,6 +736,7 @@ def after_agent(slug, name=None):
             if ok:
                 st.pop("designScenes", None)          # belonged to the previous script
                 st.pop("voiceChecked", None)
+                st.pop("pictureProblem", None)
             st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
                                                  "text": f"{who} finished the script" if ok else f"{who} failed or was stopped"})
             save_state(slug, st)
@@ -885,6 +886,9 @@ def render(slug, auto=False):
         if not auto:
             log_event(slug, "Render finished")
             return
+        if get_state(slug).get("designScenes"):         # good enough to look at, not to post without a person
+            auto_set(slug, "held", note="Video made, but not approved automatically: " + missing_pictures(get_state(slug)))
+            return
         with STATE_LOCK:
             st = get_state(slug)
             st["videoApproved"] = True
@@ -894,6 +898,12 @@ def render(slug, auto=False):
             save_state(slug, st)
     return start_job(slug, "render", "Making the video automatically" if auto else "Render video", cmd, str(ENGINE),
                      on_done=done)
+
+
+def missing_pictures(st):
+    n = len(st.get("designScenes") or {})
+    return f"{n} scene{' has' if n == 1 else 's have'} no picture of {'its' if n == 1 else 'their'} own" + (
+        f" ({st['pictureProblem']})" if st.get("pictureProblem") else "")
 
 
 # ------------------------------------------------------------ automatic run ----
@@ -942,12 +952,15 @@ def wanted_pictures(slug, names):
     return out
 
 
-def find_pictures(slug, names, again=False, on_done=None):
-    """Job: free photos from the internet, else pictures made by Antigravity, for these files. again = not the same photo."""
+def find_pictures(slug, names, again=False, on_done=None, settle=True):
+    """Job: free photos from the internet, else pictures made by Antigravity, for these files. again = not the same photo.
+    settle = take the closest free photo when no picture could be made. state.pictureProblem says why one is missing."""
     scenes = wanted_pictures(slug, names)
     if not scenes:
         return False, "No scene uses this picture."
-    tried = {n: list(v) for n, v in (get_state(slug).get("pictureTried") or {}).items()}
+    now = get_state(slug)
+    tried = {n: list(v) for n, v in (now.get("pictureTried") or {}).items()} if again else {}
+    tried["in use"] = [v["url"] for n, v in (now.get("pictures") or {}).items() if v.get("url") and (IMAGES / slug / n).exists()]
 
     def work(log):
         try:
@@ -968,12 +981,22 @@ def find_pictures(slug, names, again=False, on_done=None):
                          "parser": parser, "secret": key}, log)
             return None if JOB.get("stopped") else parser.structured
         def save(name, data, info):
-            kb = save_photo(slug, name, data, "free photo, " + info["source"] if info["from"] == "photo" else "made by AI", info)
+            kb = save_photo(slug, name, data, "made by AI" if info["from"] == "ai" else
+                            ("closest free photo, " if info.get("closest") else "free photo, ") + info["source"], info)
             log(f"[saved] {name} ({'free photo: ' + info['title'] if info['from'] == 'photo' else 'made by AI'}, {kb} KB)")
         try:
             offline = agents.TESTING and os.environ.get("CLIENT_STUDIO_OFFLINE") == "1"
-            done = pictures.find(scenes, job, run, save, log, tried if again else None, offline)
-            return len(done) == len(scenes)
+            why = {}
+            done = pictures.find(scenes, job, run, save, log, tried, offline, settle, why)
+            missing = [n for n in scenes if n not in done]
+            with STATE_LOCK:
+                st = get_state(slug)
+                st.pop("pictureProblem", None)
+                if missing and not again:
+                    reasons = list(dict.fromkeys(why[n] for n in missing))
+                    st["pictureProblem"] = next((r for r in reasons if r.startswith(pictures.QUOTA_NOTE)), reasons[0])
+                save_state(slug, st)
+            return not missing
         finally:
             shutil.rmtree(job, ignore_errors=True)
     return start_job(slug, "pictures", "Finding background pictures", None, None, work=work, on_done=on_done)
@@ -990,16 +1013,27 @@ def auto_pictures(slug):
         missing = [n for n in photo_names(brief) if not (IMAGES / slug / n).exists()]
         if not missing:
             break
+        if n_try and str(get_state(slug).get("pictureProblem")).startswith(pictures.QUOTA_NOTE):
+            break                       # that takes hours, not seconds
         if n_try and not agents.TESTING:
-            time.sleep(PICTURE_PAUSE)   # "capacity" errors of the picture maker pass quickly
-        stopped = []
-        ok, msg = find_pictures(slug, missing, on_done=lambda ok: stopped.append(bool(JOB.get("stopped"))))
+            time.sleep(PICTURE_PAUSE)   # "no capacity" errors of the picture maker pass quickly
+        stopped, ok, msg = [], False, "another job took too long"
+        for _ in range(20):             # another job may take the free moment first: wait for the next one
+            if not wait_free():
+                break
+            ok, msg = find_pictures(slug, missing, on_done=lambda ok: stopped.append(bool(JOB.get("stopped"))), settle=n_try > 0)
+            if ok or not busy():
+                break
         if ok:
             wait_free()
             if any(stopped):
                 return False
         else:
             log_event(slug, f"Pictures were not searched: {msg}")
+            with STATE_LOCK:
+                st = get_state(slug)
+                st["pictureProblem"] = "the pictures were not searched: " + msg.rstrip(".")
+                save_state(slug, st)
             break
     for pg in page_scenes(brief):
         if not (IMAGES / slug / pg["file"]).exists():
@@ -2618,7 +2652,12 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 restore_wanted(slug)
                 names = [n for n in photo_names(read_json(brief_path)) if not (IMAGES / slug / n).exists()]
-                ok, msg = find_pictures(slug, names, on_done=lambda ok: design_fallback(slug))
+                def found(ok):
+                    design_fallback(slug)
+                    now = get_state(slug)
+                    if not now.get("designScenes") and (now.get("auto") or {}).get("step") == "held":
+                        auto_short(slug)            # everything is there now: make the video again and finish the run
+                ok, msg = find_pictures(slug, names, on_done=found)
                 if not ok:
                     design_fallback(slug)
             return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
