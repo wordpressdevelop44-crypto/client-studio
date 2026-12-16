@@ -1134,6 +1134,51 @@ def schedule_tests():
     (DATA / "_schedule.json").unlink(missing_ok=True)
 
 
+def report_tests():
+    import datetime
+    sys.path.insert(0, str(STUDIO))
+    import report
+    print("\n== O. One-line run report (counts only, never posts)")
+    now = datetime.datetime(2030, 1, 10, 12, 0)
+    check("report: window starts 7 days back", report.since(now) == "2030-01-03 12:00")
+    check("report: voice lines read from history", report.voice_lines("Voice check: 3 of 5 line(s) rewritten: “a” → “b”") == 3
+          and report.voice_lines("Video approved") == 0 and report.voice_lines(None) == 0)
+    base = {"shorts": 0, "posts": 0, "platform_posts": 0, "replies": 0, "leads": 0, "lines": 0, "posted": 0}
+    check("report: a quiet week", report.sentence(base)[0] == "Last 7 days: nothing posted yet", report.sentence(base)[0])
+    full = {"shorts": 1, "posts": 2, "platform_posts": 6, "replies": 4, "leads": 2, "lines": 1, "posted": 0}
+    check("report: full sentence", report.sentence(full)[0] == "Last 7 days: 1 Short and 2 posts made for 6 platform posts · "
+          "4 replies drafted, 2 leads flagged · 1 line rewritten to the voice · nothing posted yet", report.sentence(full)[0])
+    check("report: posted by the person is counted", report.sentence({**base, "posted": 2})[0].endswith("2 posted by you"))
+
+    s, d, _ = call("/api/report")
+    check("report: empty folder is all zeros", s == 200 and d["shorts"] == d["posts"] == d["replies"] == d["lines"] == d["posted"] == 0, d)
+    stamp = time.strftime("%Y-%m-%d %H:%M")
+    old = (datetime.datetime.now() - datetime.timedelta(days=9)).strftime("%Y-%m-%d %H:%M")
+    path = DATA / f"{fixtures.READY}.json"
+    st = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    st["history"] = [{"at": stamp, "text": "Video approved automatically (render and all QC checks passed)"},
+                     {"at": stamp, "text": "Voice check: 2 of 3 line(s) rewritten: “a” → “b”"},
+                     {"at": old, "text": "Voice check: 5 of 5 line(s) rewritten: “c” → “d”"}]
+    path.write_text(json.dumps(st), encoding="utf-8")
+    (DATA / "_replies.json").write_text(json.dumps({"batches": [
+        {"id": "r1", "platform": "instagram", "post": "", "at": stamp, "status": "ready", "items": [
+            {"id": 1, "comment": "a", "reply": "Thanks!", "lead": True}, {"id": 2, "comment": "b", "reply": "", "lead": False},
+            {"id": 3, "comment": "c", "reply": "Happy to help", "lead": False}]},
+        {"id": "r0", "platform": "x", "post": "", "at": old, "status": "ready", "items": [{"id": 1, "comment": "z", "reply": "Old", "lead": True}]}]}),
+        encoding="utf-8")
+    d = call("/api/report")[1]
+    check("report: a Short approved this week is counted with its platforms", d["shorts"] == 1 and d["platform_posts"] >= 1, d)
+    check("report: voice lines count only this week", d["lines"] == 2, d)
+    check("report: replies with text and leads (old batches left out)", d["replies"] == 2 and d["leads"] == 1, d)
+    check("report: sentence mentions them", "1 Short made" in d["text"] and "2 replies drafted, 1 lead flagged" in d["text"]
+          and "2 lines rewritten" in d["text"] and d["text"].endswith("nothing posted yet"), d["text"])
+    call("/api/ready/mark", {"kind": "short", "slug": fixtures.READY, "platform": "youtube", "posted": True})
+    check("report: a post marked by the person is counted", call("/api/report")[1]["posted"] == 1 and call("/api/report")[1]["text"].endswith("1 posted by you"))
+    call("/api/ready/mark", {"kind": "short", "slug": fixtures.READY, "platform": "youtube", "posted": False})
+    for f in ("_replies.json",):
+        (DATA / f).unlink(missing_ok=True)
+
+
 def phone_tests():
     import http.client, io, zipfile
     print("\n== K. Mobile access over the home Wi-Fi (access code)")
@@ -1220,6 +1265,7 @@ if __name__ == "__main__":
         settings_tests()
         voice_tests()
         schedule_tests()
+        report_tests()
         phone_tests()
     finally:
         proc.terminate()

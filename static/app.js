@@ -36,6 +36,7 @@ let posts = [];
 let postDetail = null;
 let plan = { items: [], suggestions: {}, job: null };
 let replies = { batches: [], job: null };
+let runReport = null;
 let sched = { slots: [], unscheduled: [], times: {}, due: 0, now: "" };
 let detail = null;
 let detailSig = "";
@@ -495,6 +496,8 @@ function renderDashboard(job) {
       ${stat(postedWeek, "Posted this week", `${postedOn.length} platform post${postedOn.length === 1 ? "" : "s"} in total`, "#/social")}
     </div>
 
+    ${runReport ? `<p class="run-report" title="Counted from what the dashboard did in the last 7 days. It never posts by itself.">${esc(runReport.text)}</p>` : ""}
+
     ${running ? `<section class="card"><h2>Running now</h2>
       <div class="running"><span class="dot busy"></span><b>${esc(job.label)}…</b>
       ${job.slug === "content-plan" ? `<a href="#/plan">Open content plan</a>`
@@ -738,10 +741,10 @@ async function refresh(force = false) {
   const inForm = route.page === "settings" && ["user", "agent"].includes(route.tab);
   const needSettings = !settings || (force && inForm && !settingsDirty.on);
   const soft = (p) => p.catch(() => null);
-  const [vRes, pRes, rRes, planRes, , schRes] = await Promise.all([
+  const [vRes, pRes, rRes, planRes, , schRes, repRes] = await Promise.all([
     api("/api/videos").catch((e) => ({ error: e })), soft(api("/api/posts")), soft(api("/api/ready")),
     needPlan ? api("/api/plan").catch((e) => { toast(e.message, true); return null; }) : null,
-    needSettings ? soft(loadSettings()) : null, soft(api("/api/schedule"))]);
+    needSettings ? soft(loadSettings()) : null, soft(api("/api/schedule")), soft(api("/api/report"))]);
   if (stale(tok)) return;
   if (vRes.error) { $("#main").innerHTML = `<div class="empty">Server unreachable: ${esc(vRes.error.message)}</div>`; return; }
   const data = vRes;
@@ -749,6 +752,7 @@ async function refresh(force = false) {
   videos = data.videos;
   if (pRes) posts = pRes.posts;
   if (schRes) sched = schRes;
+  if (repRes) runReport = repRes;
   if (rRes) { ready = rRes.items; pubInfo = rRes.publish || pubInfo; }
   if (planRes) { plan = planRes; refresh.planLoaded = true; }
   if (route.page === "replies") {
@@ -773,7 +777,7 @@ async function refresh(force = false) {
   if (route.page === "settings") { if (force && !settingsDirty.on) renderSettingsPage(); return; }
   if (route.page === "guide") { if (force) renderGuide(); return; }
   const job = route.page === "plan" ? (plan.job || data.job) : route.page === "replies" ? replies.job : data.job;
-  const sig = JSON.stringify([route, planFilter, planView, calMonth, schedWeek, today(), videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions, replySig(), sched,
+  const sig = JSON.stringify([route, planFilter, planView, calMonth, schedWeek, today(), videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions, replySig(), sched, runReport && runReport.text,
     job && [job.id, job.running, job.ok, ["plan", "replies"].includes(route.page) ? (job.log || []).length : 0]]);
   if (!force && sig === pageSig) return;
   if (["plan", "replies"].includes(route.page) && job && job.running && !force && pageSig) {   // only the log moved
