@@ -962,3 +962,10 @@ a.step:hover .step-l { color: var(--ink); text-decoration: underline; }
 .rp-act { align-items: center; }
 .rp-act .grow { flex: 1; }
 .rp-post pre { white-space: pre-wrap; font-size: 12.5px; margin: 6px 0 0; }
+
+/* carousel slides */
+.slides { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 10px; }
+.slides.small { grid-template-columns: repeat(7, minmax(0, 1fr)); max-width: 640px; }
+.slides a { display: block; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); line-height: 0; }
+.slides img { width: 100%; height: auto; aspect-ratio: 4 / 5; object-fit: cover; }
+.pblocks.carousel { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }

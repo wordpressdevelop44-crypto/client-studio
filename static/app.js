@@ -10,7 +10,7 @@ const STEPS = [["script", "Script", "What the video says and shows, and the fact
                ["review", "Review", "Watch the video once before it goes out."],
                ["captions", "Captions", "The text for every platform, and posts made from this Short."]];
 const stepOf = (stage) => (stage === "ready" ? "review" : STEPS.some(([k]) => k === stage) ? stage : "script");
-const TYPES = { short: "Short", x: "X post", text: "Text post" };
+const TYPES = { short: "Short", x: "X post", text: "Text post", carousel: "Carousel" };
 const PLATFORMS = [["youtube", "YouTube", "YT"], ["tiktok", "TikTok", "TT"], ["instagram", "Instagram", "IG"],
                    ["facebook", "Facebook", "FB"], ["x", "X", "X"], ["linkedin", "LinkedIn", "in"]];
 const DEFAULT_PLATFORMS = { short: ["youtube", "tiktok", "instagram", "facebook"], x: ["x"], text: ["linkedin", "facebook"] };
@@ -333,7 +333,7 @@ function captionsCard(d) {
 }
 
 /* One Short -> an X set and a LinkedIn + Facebook post, written from the approved brief's facts only. */
-const SHORT_POST_TYPES = [["x", "X posts", "3 X posts + a reply with the link"], ["text", "LinkedIn + Facebook", "one post for each"]];
+const SHORT_POST_TYPES = [["x", "X posts", "3 X posts + a reply with the link"], ["text", "LinkedIn + Facebook", "one post for each"], ["carousel", "Instagram carousel", "7 slides + a caption"]];
 const POST_STATUS = { writing: "Being written", choose: "Choose a draft", draft: "Draft · needs approval", approved: "Approved", failed: "Not written" };
 function shortPostsCard(d) {
   if (!d.brief) return "";
@@ -1084,7 +1084,8 @@ async function refreshPost(data, force) {
 }
 
 const isX = (key) => ["x1", "x2", "x3", "reply"].includes(key);
-const limitOf = (key) => (isX(key) ? 280 : key === "linkedin" ? 3000 : 5000);
+const isSlide = (key) => /^s[1-7]$/.test(key);
+const limitOf = (key) => (isX(key) ? 280 : isSlide(key) ? 160 : key === "caption" ? 2200 : key === "linkedin" ? 3000 : 5000);
 const countOf = (key, text) => (isX(key) ? xWeight(text) : (text || "").length);
 const draftKey = (slug, key) => `post:${slug}:${key}`;
 
@@ -1097,7 +1098,20 @@ function blockCard(d, spec) {
     <div class="pblock-h"><b>${esc(spec.label)}</b>
       <span class="cnt ${cntState(n, lim)}" data-cnt="${esc(spec.key)}" title="${n} of ${lim} characters">${cntHtml(n, lim)}</span>
       <button class="btn small" data-xact="copy" data-key="${esc(spec.key)}">${copyLabel()}</button></div>
-    <textarea data-pkey="${esc(spec.key)}" rows="${isX(spec.key) ? (spec.key === "reply" ? 2 : 7) : 12}">${esc(text)}</textarea></div>`;
+    <textarea data-pkey="${esc(spec.key)}" rows="${isSlide(spec.key) ? 4 : spec.key === "caption" ? 9 : isX(spec.key) ? (spec.key === "reply" ? 2 : 7) : 12}" ${isSlide(spec.key) ? `placeholder="Headline (5 words or less)&#10;Key word (one word of the headline)&#10;One short line"` : ""}>${esc(text)}</textarea></div>`;
+}
+
+function slidesCard(d, dirty, running) {
+  const im = d.images || { files: [] }, has = im.files.length > 0;
+  const status = !has ? `<p class="muted">The pictures are made from the text above, in the same look as the Shorts (1080 × 1350, the 4:5 feed size). It takes about a minute.</p>`
+    : im.stale ? `<div class="checks-box warn"><b>The text changed after these pictures were made.</b> Make them again before you post.</div>`
+    : `<p class="muted">Made ${esc(im.made || "")}. Click a slide to see it full size.</p>`;
+  return `<section class="card"><h2>Slides</h2>${status}
+    ${has ? `<div class="slides">${im.files.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="Slide ${i + 1}"><img src="${esc(u)}" alt="Slide ${i + 1}" loading="lazy"></a>`).join("")}</div>` : ""}
+    <div class="row" style="margin-top:12px">
+      <button class="btn ${has && !im.stale ? "" : "primary"}" data-xact="images" ${running || dirty || d.problems.length ? "disabled" : ""}
+        title="${d.problems.length ? "Fix the problems first" : dirty ? "Save your edits first" : ""}">${has ? "Make the slides again" : "Make the slides"}</button>
+      ${has ? `<button class="btn ghost" data-xact="open-slides">Open folder</button>` : ""}</div></section>`;
 }
 
 function renderPost(d) {
@@ -1128,6 +1142,7 @@ function renderPost(d) {
         ${dirty ? `<button class="btn ghost" data-xact="discard">Discard edits</button>` : ""}
         <span class="muted small">Edits are checked again after saving. Saving removes an approval.</span></div>
     </section>
+    ${d.type === "carousel" ? slidesCard(d, dirty, running) : ""}
     <section class="card"><h2><span class="n">2</span>Facts &amp; sources</h2>
       <table class="facts"><thead><tr><th>Claim</th><th>Source</th></tr></thead><tbody>${facts || `<tr><td colspan="2" class="muted">No facts listed.</td></tr>`}</tbody></table>
       <ul class="sources">${sources}</ul></section>
@@ -1190,6 +1205,8 @@ document.addEventListener("click", async (e) => {
     }
     case "redraft": return act(() => post(`/api/post/${s}/redraft`), `${AGENT} started writing the draft`);
     case "approve": return act(() => post(`/api/post/${s}/approve`), "Post approved");
+    case "images": return act(() => post(`/api/post/${s}/images`), "Making the slides…");
+    case "open-slides": return act(() => post(`/api/post/${s}/open-folder`));
     case "unapprove": return act(() => post(`/api/post/${s}/unapprove`), "Approval removed");
   }
 });
@@ -1230,6 +1247,7 @@ const pubBusy = (pf, status) => status === "processing" ? (PUB_SITE[pf] ? `${PUB
 /* The Publish button is on every platform; it works only where an API is connected. off = why it does not. */
 function pubState(pf, it) {
   if (phoneInfo?.blocked) return { off: "Publishing works only on the computer itself" };
+  if (it.type === "carousel") return { off: "Carousels are posted by hand: download the 7 slides and paste the caption" };
   if (!pubOn(pf)) return { off: `${PF_NAME[pf]} is not connected yet`, link: `<a class="small" href="#/settings/connections">Connect it in Settings →</a>` };
   if (it.kind !== "short" && !PUB_TEXT_PF.includes(pf)) return { off: `Text posts for ${PF_NAME[pf]} are posted by hand` };
   const status = it.platforms[pf].publish?.status;
@@ -1347,6 +1365,8 @@ function readyCard(it, pf) {
       ${it.video ? `<div class="rvid"><video controls preload="metadata" src="${esc(it.video)}"></video>
         <a class="btn small" href="${esc(it.video)}" download="${esc(it.slug)}.mp4">Download video</a></div>` : ""}</div>
     ${pubRow(id, pf, v)}
+    ${(it.images || []).length ? `<div class="slides small">${it.images.map((u, i) => `<a href="${esc(u)}" download="${esc(it.slug)}-slide-${i + 1}.png" title="Download slide ${i + 1}"><img src="${esc(u)}" alt="Slide ${i + 1}" loading="lazy"></a>`).join("")}</div>
+      <p class="muted small">Post the 7 slides as one Instagram carousel, in this order. Click a slide to download it.</p>` : it.type === "carousel" ? `<p class="hint muted">The slides are not made yet. Open the post and click “Make the slides”.</p>` : ""}
     <div class="rtexts">${v.texts.map((t, i) => `<div class="rtext"><div class="rtext-h">${esc(t.label)}
         <button class="btn small" data-ract="copy" ${at} data-i="${i}">${copyLabel()}</button></div>
         <pre>${esc(t.text)}</pre></div>`).join("")}</div>

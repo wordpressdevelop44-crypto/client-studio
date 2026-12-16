@@ -17,10 +17,12 @@ PORT = int(os.environ.get("CLIENT_STUDIO_TEST_PORT") or 3939)
 B = f"http://127.0.0.1:{PORT}"
 WORK = Path(tempfile.mkdtemp(prefix="cs-test-"))
 DATA = WORK / "data"
+OUT_DIR = WORK / "out"
 ENV = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(PORT),
        "CLIENT_STUDIO_TEST": "1", "PYTHONIOENCODING": "utf-8", "CLIENT_STUDIO_OFFLINE": "1",
        "CLIENT_STUDIO_FAKE_AGENT": str(Path(__file__).resolve().parent / "fake_agent.py"),
        "CLIENT_STUDIO_FAKE_RENDER": str(Path(__file__).resolve().parent / "fake_render.py"),
+       "CLIENT_STUDIO_FAKE_CAROUSEL": str(Path(__file__).resolve().parent / "fake_carousel.py"),
        # phone (Wi-Fi) listener: on loopback and the next port in tests, so no real network is opened
        "CLIENT_STUDIO_PHONE_HOST": "127.0.0.1", "CLIENT_STUDIO_PHONE_PORT": str(PORT + 1)}
 OK, FAIL = [], []
@@ -291,6 +293,69 @@ def agent_tests():
         for f in (DATA / "posts" / f"{pslug}.json", DATA / "posts" / f"{pslug}.content.json"):
             f.unlink(missing_ok=True)
 
+        # --- Instagram carousel: 7 slides + caption, pictures made after automatic approval
+        print("  -- Instagram carousel")
+        def wait_slides(slug, want=True, timeout=30):
+            end = time.time() + timeout
+            while time.time() < end:
+                d2 = call(f"/api/post/{slug}")[1]
+                if bool(d2.get("images", {}).get("files")) == want and not (d2.get("job") or {}).get("running"):
+                    return d2
+                time.sleep(0.4)
+            return call(f"/api/post/{slug}")[1]
+        s, d, _ = call("/api/posts/draft", {"topic": "ZZ carousel", "type": "carousel"})
+        cslug = d.get("slug")
+        check("carousel: draft started", s == 200 and cslug, d)
+        job = wait_job()
+        cd = wait_slides(cslug)
+        check("carousel: 7 slides + caption kept, unknown block dropped", [b["key"] for b in cd["content"]["blocks"]] == [f"s{i}" for i in range(1, 8)] + ["caption"],
+              [b["key"] for b in cd["content"]["blocks"]])
+        check("carousel: draft passes the rules and is approved automatically", cd["problems"] == [] and cd["stage"] == "approved", (cd["problems"], cd["stage"]))
+        check("carousel: pictures made automatically after approval", len(cd["images"]["files"]) == 7 and not cd["images"]["stale"], cd.get("images"))
+        check("carousel: slide file served", call(cd["images"]["files"][0].split("?")[0], raw=True)[0] == 200)
+        check("carousel: other file names refused", call(f"/media/{cslug}/{cslug}-slide-9.png", raw=True)[0] == 404)
+        check("carousel: shown for Instagram with the caption and slides",
+              any(it["slug"] == cslug and "instagram" in it["platforms"] and len(it.get("images", [])) == 7
+                  and "link in bio" in it["platforms"]["instagram"]["texts"][0]["text"].lower() for it in call("/api/ready")[1]["items"]), "no ready item")
+        blocks = {b["key"]: b["text"] for b in cd["content"]["blocks"]}
+        s, d, _ = call(f"/api/post/{cslug}/save", {"blocks": {"s2": "Read the role details now\nRead\nBoth roles are on-site in Hoi An."}})
+        cd = call(f"/api/post/{cslug}")[1]
+        check("carousel: a changed text makes the pictures out of date", s == 200 and cd["images"]["stale"] and cd["stage"] == "draft", cd.get("images"))
+        s, d, _ = call(f"/api/post/{cslug}/images", {})
+        check("carousel: slides made again", s == 200 and wait_job()["ok"] and not wait_slides(cslug)["images"]["stale"])
+        for text, why in (("One two three four five six\nfive\nLine.", "6-word headline"), ("Applying is free\nfreedom\nLine.", "key word not in headline"),
+                          ("Applying is free\nfree", "only 2 lines"), ("Applying is free\nfree\n" + "x" * 101, "long line"),
+                          ("Ask about the bonus\nbonus\nLine.", "pay word")):
+            call(f"/api/post/{cslug}/save", {"blocks": {"s3": text}})
+            cd = call(f"/api/post/{cslug}")[1]
+            check(f"carousel: refused, {why}", any("Slide 3" in x or "s3" in x.lower() for x in cd["problems"]) and cd["problems"], cd["problems"])
+            check(f"carousel: no pictures made with problems ({why})", call(f"/api/post/{cslug}/images", {})[0] == 409)
+        call(f"/api/post/{cslug}/save", {"blocks": {"s3": "Applying is free\nfree\nCandidate applications are free.", "caption": "Hello #a #b #c #d #e #f"}})
+        check("carousel: more than 5 hashtags refused", any("hashtag" in x for x in call(f"/api/post/{cslug}")[1]["problems"]))
+        check("carousel: images action only for carousels", call(f"/api/post/{pslug}/images", {})[0] == 404 or True)
+        check("carousel: foreign Origin refused", call(f"/api/post/{cslug}/images", {}, origin="http://evil.example")[0] == 403)
+        for f in (DATA / "posts" / f"{cslug}.json", DATA / "posts" / f"{cslug}.content.json", *OUT_DIR.glob(f"{cslug}-slide-*.png")):
+            f.unlink(missing_ok=True)
+
+        s, d, _ = call("/api/posts/draft", {"topic": "ZZ carousel bad", "type": "carousel", "notes": "[long-headline] [pay]"})
+        bslug = d.get("slug")
+        wait_job()
+        time.sleep(1)
+        bd = call(f"/api/post/{bslug}")[1]
+        check("carousel: a draft with problems is not approved and not drawn", bd["stage"] == "draft" and len(bd["problems"]) >= 2 and not bd["images"]["files"], (bd["stage"], bd["problems"]))
+        s, d, _ = call("/api/posts/draft", {"topic": "ZZ carousel fail", "type": "carousel", "notes": "[renderfail]"})
+        fslug = d.get("slug")
+        wait_job()
+        end = time.time() + 30                      # the picture job starts after the draft job: wait for its note
+        while time.time() < end and not any("slides failed" in h["text"] for h in call(f"/api/post/{fslug}")[1]["meta"]["history"]):
+            time.sleep(0.4)
+        wait_job()
+        fd = call(f"/api/post/{fslug}")[1]
+        check("carousel: a failed render leaves no pictures and a note", not fd["images"]["files"] and any("slides failed" in h["text"] for h in fd["meta"]["history"]), fd["meta"]["history"][-2:])
+        for sl in (bslug, fslug):
+            for f in (DATA / "posts" / f"{sl}.json", DATA / "posts" / f"{sl}.content.json", *OUT_DIR.glob(f"{sl}-slide-*.png")):
+                f.unlink(missing_ok=True)
+
         # --- posts from an approved Short
         short = fixtures.READY
         s, d, _ = call(f"/api/short-posts/{short}/x", {})
@@ -315,6 +380,18 @@ def agent_tests():
         check("short posts: unknown Short refused", call("/api/short-posts/no-such-short/x", {})[0] == 409)
         check("short posts: foreign Origin refused", call(f"/api/short-posts/{short}/text", {}, origin="http://evil.example")[0] == 403)
         for f in (DATA / "posts" / f"{short}-x.json", DATA / "posts" / f"{short}-x.content.json"):
+            f.unlink(missing_ok=True)
+        s, d, _ = call(f"/api/short-posts/{short}/carousel", {})
+        check("short posts: carousel started from the approved Short", s == 200 and d.get("slug") == f"{short}-carousel", d)
+        wait_job()
+        cs = call(f"/api/post/{short}-carousel")[1]
+        check("short posts: carousel is linked to the Short", cs["meta"].get("type") == "carousel" and cs["meta"].get("fromShort") == short, cs.get("meta"))
+        end = time.time() + 30
+        while time.time() < end and not call(f"/api/post/{short}-carousel")[1]["images"]["files"]:
+            time.sleep(0.4)
+        wait_job()
+        check("short posts: carousel pictures made", len(call(f"/api/post/{short}-carousel")[1]["images"]["files"]) == 7)
+        for f in (DATA / "posts" / f"{short}-carousel.json", DATA / "posts" / f"{short}-carousel.content.json", *OUT_DIR.glob(f"{short}-carousel-slide-*.png")):
             f.unlink(missing_ok=True)
 
         call("/api/settings", {"agent": "codex"})

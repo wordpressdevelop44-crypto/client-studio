@@ -129,6 +129,24 @@ if "[silent]" not in prompt:
         elif rel.startswith("data/posts/"):
             if (job / "reference" / "short-brief.json").exists():   # "posts from this Short": the approved brief is given
                 emit("tool", "reference/short-brief.json")
+            if "Instagram carousel" in prompt:      # 7 slides (headline / key word / line) + caption
+                texts = [("Check before you move", "move", "Five things to confirm first."), ("Read the role details", "Read", "Both roles are on-site in Hoi An."),
+                         ("Applying is free", "free", "Candidate applications are free."), ("Keep your receipt", "receipt", "Save the reference after you apply."),
+                         ("Expect two interviews", "interviews", "A video call, then the director."), ("Ask about visas", "visas", "The employer covers the visa."),
+                         ("Save this and follow", "Save", "Save this post and follow for more.")]
+                blocks = [{"key": f"s{i}", "label": f"Slide {i}", "text": "\n".join(t)} for i, t in enumerate(texts, 1)]
+                if "[long-headline]" in prompt:
+                    blocks[1]["text"] = "This headline has far too many words\nheadline\nOne line."
+                if "[pay]" in prompt:
+                    blocks[2]["text"] = "Ask about the commission\ncommission\nIt is good."
+                if "[renderfail]" in prompt:
+                    blocks[3]["text"] = "RENDERFAIL receipt\nreceipt\nSave it."
+                blocks.append({"key": "caption", "label": "Instagram caption", "text": "Five checks before you move abroad.\nLink in bio.\n#hoian #salesjobs"})
+                blocks.append({"key": "evil", "label": "not allowed", "text": "dropped"})
+                write(rel, {"title": "Fake carousel", "blocks": blocks,
+                            "facts": [{"claim": "Applying is free", "source": "Recruitment Facts"}],
+                            "sources": [{"name": "Recruitment Facts", "url": "https://dreamsalesjobs.com/recruitment-facts", "checked": "2026-12-10"}]})
+                continue
             odd = "[voice]" in prompt
             write(rel, {"title": "Fake post", "blocks": [
                 {"key": "x1", "label": "X post 1", "text": ("Applying unlocks answers.\nIt is free.\nQuestions?" if odd else "Applying is free.\nQuestions?")},
