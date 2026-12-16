@@ -114,7 +114,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   `data/_replies.json` and one agent run (`data/replies-out.json`, sources read like a post) drafts a reply per comment in the Settings voice, with
   per-platform rules (`replies.RULES`, `LIMITS`) and a `lead` flag + reason for commenters who could become candidates (shown first). The server keeps the
   comments as pasted (never from the agent) and refuses/flags: pay (`EARN_BLOCK_RE`; a comment about pay gets NO reply, only a note), links, job promises
-  (`PROMISE_RE`), too long (X counted the X way), blocked words; warnings for words to avoid and hashtags. Problems are worked out when shown, so a hand
+  (`replies.promises()`: `PROMISE_RE` minus denials such as "does not guarantee" / "no guarantee", a negation in the 4 words before it in the same clause), too long (X counted the X way), blocked words; warnings for words to avoid and hashtags. Problems are worked out when shown, so a hand
   edit is re-checked (`POST /api/replies/<id>/item`); a reply with a problem cannot be copied. Per item: To reply / Posted / Skipped.
   **Nothing is ever posted from here**; the person copies each reply and posts it by hand. Routes: `GET /api/replies`, `POST /api/replies/draft`
   `{platform, post, comments}`, `POST /api/replies/<id>/item` `{item, reply?, status?}`, `POST /api/replies/<id>/delete`. Not built: importing comments from a
@@ -264,7 +264,7 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 452 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 465 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_publish.py     # 114 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
 python tests\test_youtube.py     # 62 checks; the same for YouTube against tests/fake_youtube.py
 python tests\test_buffer.py      # 68 checks; X, LinkedIn and TikTok against tests/fake_buffer.py

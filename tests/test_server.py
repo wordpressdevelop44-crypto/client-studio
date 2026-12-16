@@ -435,6 +435,20 @@ def agent_tests():
         check("replies: a reply with a link is a problem", any("link" in x for x in items[3]["problems"]), items[3]["problems"])
         check("replies: pay comment is never answered", items[4]["reply"] == "" and "pay" in items[4]["note"] and items[4]["lead"], items[4])
         check("replies: job promise is a problem", any("promise" in x.lower() or "guarantee" in x for x in items[5]["problems"]), items[5]["problems"])
+        sys.path.insert(0, str(STUDIO))
+        import replies as rp
+        for t in ("No, applying does not guarantee an interview or a job.", "Applying doesn’t guarantee a job.", "There is no guarantee of a job.",
+                  "We can't guarantee anything.", "Nobody can guarantee a job.", "Not guaranteed, but you can apply."):
+            check(f"replies: a denial is not a promise: {t[:38]}", rp.promises(t) == [], rp.promises(t))
+        for t in ("You'll get the job, I guarantee it.", "Guaranteed interview!", "We cannot guarantee a job, but you'll get the job.",
+                  "Don't worry. We guarantee it.", "You're hired."):
+            check(f"replies: a real promise still stops: {t[:38]}", rp.promises(t) != [], t)
+        s, d, _ = call(f"/api/replies/{bid}/item", {"item": 5, "reply": "No, applying does not guarantee an interview or a job."})
+        it5 = d.get("item", {}) if s == 200 else {}
+        check("replies: the denial can be saved and copied (no problem)", s == 200 and it5.get("problems") == [], (s, str(d)[:200]))
+        s, d, _ = call(f"/api/replies/{bid}/item", {"item": 5, "reply": "I guarantee you the job."})
+        it5 = d.get("item", {}) if s == 200 else {}
+        check("replies: a real promise saved by hand is still a problem", s == 200 and any("guarantee" in x for x in it5.get("problems", [])), (s, str(d)[:200]))
         check("replies: empty reply gets a note", items[6]["reply"] == "" and items[6]["note"])
         check("replies: other files untouched", not (DATA / "_replies-out.json").exists() and (DATA / "_plan.json").read_bytes() == plan_before)
         s, d, _ = call(f"/api/replies/{bid}/item", {"item": 2, "reply": "Pay is great, ask about the bonus."})

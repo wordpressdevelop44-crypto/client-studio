@@ -1474,8 +1474,8 @@ def reply_check(platform, text):
     problems, warnings = text_rules("This reply", text)
     if URL_RE.search(text):
         problems.append("This reply has a link. Replies never have links.")
-    for m in replies.PROMISE_RE.finditer(text):
-        problems.append(f"This reply says “{m.group(0)}”. Never promise a job or an outcome.")
+    for said in replies.promises(text):
+        problems.append(f"This reply says “{said}”. Never promise a job or an outcome.")
     limit = replies.LIMITS[platform]
     count = x_weight(text) if platform == "x" else len(text)
     if count > limit:
