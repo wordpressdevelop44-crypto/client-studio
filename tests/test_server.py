@@ -1254,7 +1254,7 @@ def calendar_export_tests():
     check("export: GET /api/schedule.ics is a download with the planned slots", r.status == 200 and "text/calendar" in r.headers["Content-Type"]
           and "attachment" in r.headers["Content-Disposition"] and body.count("BEGIN:VEVENT") >= 1, r.headers)
     r = ur.urlopen(base + "/api/schedule.html")
-    check("export: GET /api/schedule.html is a page", r.status == 200 and "text/html" in r.headers["Content-Type"] and "Nothing is posted by itself" in r.read().decode("utf-8"))
+    check("export: GET /api/schedule.html is a page", r.status == 200 and "text/html" in r.headers["Content-Type"] and "Only posts confirmed in advance" in r.read().decode("utf-8"))
     call("/api/hold", {"kind": "short", "slug": fixtures.READY, "hold": True})
     body = ur.urlopen(base + "/api/schedule.ics").read().decode("utf-8")
     check("export: a held item is left out of the .ics", fixtures.READY not in body, body)

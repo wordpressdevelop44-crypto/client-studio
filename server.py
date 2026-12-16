@@ -133,6 +133,8 @@ def stage_of(slug, brief, st):
     photos = photo_names(brief) + [x["file"] for x in page_scenes(brief)]
     missing = [p for p in photos if not (IMAGES / slug / p).exists()]
     has_video = (OUT / f"{slug}.mp4").exists()
+    if st.get("videoStale") and has_video and st.get("scriptApproved"):     # a picture changed: the video still shows the old one
+        return ("photos" if missing else "render"), missing
     if st.get("videoApproved") and has_video:
         return "ready", missing
     if has_video and brief.get("status") == "approved":
@@ -160,7 +162,8 @@ def summary(slug):
         mtime = (cand_dir(slug) / "_compare.json").stat().st_mtime
     return {"slug": slug, "title": brief.get("title") or (st.get("request") or {}).get("topic") or slug, "stage": stage,
             "stageLabel": "Choose a draft" if choose else STAGE_LABEL[stage], "missingPhotos": missing,
-            "choose": choose, "updated": mtime, "job": job_info(slug), "auto": st.get("auto"), "hold": st.get("hold")}
+            "choose": choose, "updated": mtime, "job": job_info(slug), "auto": st.get("auto"), "hold": st.get("hold"),
+            "stale": bool(st.get("videoStale"))}
 
 
 def list_slugs():
@@ -803,6 +806,16 @@ def download_photo(slug, name, source):
     return save_photo(slug, name, data, f"Unsplash {pid}")
 
 
+def mark_stale(slug):
+    """A picture was added or changed while a video exists: that video must be made again before it can be used."""
+    if not (OUT / f"{slug}.mp4").exists():
+        return
+    with STATE_LOCK:
+        st = get_state(slug)
+        st["videoStale"] = True
+        save_state(slug, st)
+
+
 def save_photo(slug, name, data, origin, info=None):
     """info: where it came from, shown on the Short page ({"from": "photo"|"ai", ...}); a person's own choice has none."""
     if not re.fullmatch(r"bg-\d+\.jpg", name):
@@ -818,6 +831,7 @@ def save_photo(slug, name, data, origin, info=None):
             tried = st.setdefault("pictureTried", {}).setdefault(name, [])
             tried[:] = ([u for u in tried if u != info["url"]] + [info["url"]])[-30:]
         save_state(slug, st)
+    mark_stale(slug)
     log_event(slug, f"Photo {name} saved ({origin}, {round(len(jpg) / 1024)} KB)")
     return round(len(jpg) / 1024)
 
@@ -867,6 +881,7 @@ def capture_page(slug, name):
         tmp.unlink(missing_ok=True)
     kb = round((folder / name).stat().st_size / 1024)
     where = f'"{scene["section"]}" on ' if scene["section"] else ""
+    mark_stale(slug)
     log_event(slug, f"Page capture {name} saved ({where}{scene['url']}, {kb} KB)")
     return kb
 
@@ -899,7 +914,14 @@ def render(slug, auto=False):
     save_state(slug, st)
     fake = os.environ.get("CLIENT_STUDIO_FAKE_RENDER")      # tests only: no voice / Remotion
     cmd = [sys.executable, fake or str(ENGINE / "scripts" / "make_video.py"), slug]
+    made_before = video.stat().st_mtime_ns if video.exists() else None
+
     def done(ok):
+        if video.exists() and video.stat().st_mtime_ns != made_before:     # a new video, with the pictures as they are now
+            with STATE_LOCK:
+                cur = get_state(slug)
+                if cur.pop("videoStale", None):
+                    save_state(slug, cur)
         if not ok:
             log_event(slug, "Render failed, stopped or QC found problems: check the video and its QC report")
             return
@@ -2325,6 +2347,22 @@ def schedule_save(slots):
     write_json(SCHEDULE_PATH, {"slots": sorted((x for x in slots if x["at"] >= cutoff), key=lambda x: (x["at"], x["platform"]))})
 
 
+def not_ready_slot(sl):
+    """A confirmed (or tried) slot whose item is not ready: shown with the reason. None = not shown."""
+    if not sl.get("confirm") and not sl.get("auto"):
+        return None
+    short = sl["kind"] == "short"
+    if not (BRIEFS / f"{sl['slug']}.json" if short else post_content_path(sl["slug"])).exists():
+        return None
+    info = summary(sl["slug"]) if short else post_summary(sl["slug"])
+    why = ("A picture was changed after the video was made. Render it again." if short and info.get("stale")
+           else "It was edited or its approval was removed. Approve it again.")
+    return {**{k: v for k, v in sl.items() if k != "confirm"}, "confirmed": bool(sl.get("confirm")),
+            "title": info["title"], "type": "short" if short else info["type"],
+            "route": f"{'shorts' if short else 'posts'}/{sl['slug']}", "status": "notready",
+            "why": why + " It will not be posted as it is.", "posted": None, "hold": info.get("hold")}
+
+
 def schedule_view():
     """Slots with their item and status, and the (item, platform) pairs that have no slot yet."""
     now = datetime.datetime.now()
@@ -2333,8 +2371,12 @@ def schedule_view():
     for sl in schedule_slots():
         it = items.get((sl["kind"], sl["slug"]))
         v = (it or {}).get("platforms", {}).get(sl["platform"])
-        if v is None:
-            continue                       # no longer ready (approval removed, deleted): the slot is not shown
+        if v is None:                      # not ready (approval removed, deleted). A time a person confirmed stays visible.
+            gone = not_ready_slot(sl)
+            if gone:
+                have.add((sl["kind"], sl["slug"], sl["platform"]))
+                slots.append(gone)
+            continue
         have.add((sl["kind"], sl["slug"], sl["platform"]))
         slots.append({**{k: v_ for k, v_ in sl.items() if k != "confirm"}, "confirmed": bool(sl.get("confirm")),
                       "title": it["title"], "type": it["type"], "route": it["route"],
@@ -2749,7 +2791,7 @@ class Handler(BaseHTTPRequestHandler):
             slots = schedule_view()["slots"]
             names = {k: v for k, v in PLATFORM_NAMES.items()}
             if kind == "ics":
-                data = schedule.to_ics([x for x in slots if x["status"] not in ("posted", "held")], names, time.strftime("%Y%m%dT%H%M%S")).encode("utf-8")
+                data = schedule.to_ics([x for x in slots if x["status"] not in ("posted", "held", "notready")], names, time.strftime("%Y%m%dT%H%M%S")).encode("utf-8")
                 ctype = "text/calendar; charset=utf-8"
             else:
                 data = schedule.to_html(slots, names, "Dream Sales Jobs: posting plan", time.strftime("%d %B %Y, %H:%M")).encode("utf-8")
@@ -3270,6 +3312,8 @@ class Handler(BaseHTTPRequestHandler):
         if action == "approve-video":
             if not (OUT / f"{slug}.mp4").exists():
                 return self.fail("There is no video yet.")
+            if st.get("videoStale"):
+                return self.fail("A picture was changed after this video was made. Render it again first.", 409)
             st["videoApproved"] = True
             st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Video approved"})
             save_state(slug, st)

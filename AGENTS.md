@@ -135,7 +135,8 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   platform (local time of this computer). `schedule.plan_week()` ("Plan the week" on the Dashboard card **When to post**) gives every ready item without a slot the
   first free day from today (max 7 days, one slot per platform and day) at the platform's usual time (`DEFAULT_TIMES`); each platform page has a date-time box
   to move or clear a slot. `schedule.status_of()` = posted / overdue (a day late) / due (time has come) / scheduled; the card and the page only show them, **nothing is
-  posted by itself**: the person clicks Publish or posts by hand. A slot whose item is no longer ready is hidden; slots older than 30 days are dropped.
+  posted by itself**: the person clicks Publish or posts by hand. A slot whose item is no longer ready is hidden, unless a person confirmed it or the automatic run tried it: then it is shown as `notready` with the reason (left out of the .ics). Slots older than 30 days are dropped.
+  A picture or page capture saved while a video exists sets `state.videoStale`: the Short leaves *ready* (stage render), cannot be approved, published or posted by a slot until a new video is rendered.
   Routes: `GET /api/schedule` (`slots`, `unscheduled`, `due`), `POST /api/schedule/plan`, `/set` `{kind, slug, platform, at}`, `/clear`. Automatic posting
   of a slot a person confirmed in advance: see "Automatic posting of a confirmed slot". Not built: reminders outside the dashboard.
 - **Run report** (`report.py`, 2026-12-16, idea 6 of `HANDOFF/video-social-autopilot-context.md`): one line at the top of the Dashboard, e.g. "Last 7 days: 1 Short and
@@ -290,7 +291,7 @@ Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/med
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
 python tests\test_server.py      # 495 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
-python tests\test_publish.py     # 146 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
+python tests\test_publish.py     # 154 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
 python tests\test_youtube.py     # 62 checks; the same for YouTube against tests/fake_youtube.py
 python tests\test_buffer.py      # 68 checks; X, LinkedIn and TikTok against tests/fake_buffer.py
 python tests\demo_publish.py     # try the Publish window by hand: http://127.0.0.1:3940/#/social, nothing is posted
