@@ -171,6 +171,27 @@ def happy_tests():
     check("no extra posts", len(posts()) == 2)
 
 
+def hold_tests():
+    print("\n== A2. Hold for review: nothing is published while it is held")
+    fresh()
+    s, d = call("/api/hold", {"kind": "short", "slug": SLUG, "hold": True, "note": "Jeff reviews it"})
+    check("hold: set", s == 200 and d["hold"]["note"] == "Jeff reviews it", d)
+    check("hold: shows on the ready item", item().get("hold", {}).get("note") == "Jeff reviews it", item().get("hold"))
+    s, d = prepare()
+    check("hold: Publish is refused before anything is prepared", s == 409 and "hold" in d["error"].lower(), (s, d))
+    check("hold: nothing was posted or recorded", not posts() and not records())
+    s, d = call("/api/hold", {"kind": "short", "slug": SLUG, "hold": False})
+    check("hold: released", s == 200 and not item().get("hold"), d)
+    s, d = prepare()
+    check("hold: after release the same Short can be prepared", s == 200 and d.get("confirmId"), (s, d))
+    cid = d["confirmId"]
+    call("/api/hold", {"kind": "short", "slug": SLUG, "hold": True})
+    s, r = start(cid=cid)
+    check("hold: a confirmation made before the hold cannot be used", s == 409 and not posts(), (s, r))
+    call("/api/hold", {"kind": "short", "slug": SLUG, "hold": False})
+    check("hold: nothing was published in the whole test", not posts() and not records())
+
+
 def rule_tests():
     print("\n== B. What is refused")
     fresh()
@@ -509,6 +530,7 @@ if __name__ == "__main__":
     srv.start()
     try:
         happy_tests()
+        hold_tests()
         rule_tests()
         failure_tests()
         restart_tests(srv)
