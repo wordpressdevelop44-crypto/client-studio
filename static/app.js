@@ -540,7 +540,7 @@ function postingSchedule() {
       <a class="ps-pf" href="#/social/${esc(x.platform)}">${pfIcon(x.platform)}<b>${esc(PF_NAME[x.platform])}</b></a>
       <a class="ps-title" href="#/${esc(x.route)}">${esc(x.title)}</a>
       <span class="slot-chip slot-${esc(x.status)}">${esc(SLOT_LABEL[x.status])}</span>
-      ${x.status === "posted" ? "" : `<a class="small" href="#/social/${esc(x.platform)}">Publish →</a>`}</li>`;
+      ${x.status === "posted" ? "" : x.status === "held" ? `<a class="small" href="#/${esc(x.route)}">Release →</a>` : `<a class="small" href="#/social/${esc(x.platform)}">Publish →</a>`}</li>`;
   const left = sched.unscheduled.length;
   return `<section class="card posting-sched"><div class="card-top"><h2>When to post${sched.due ? ` <span class="slot-chip slot-due">${sched.due} due</span>` : ""}</h2>
       <button class="btn small ${left ? "primary" : ""}" data-sact="plan" ${left ? "" : "disabled"} title="Gives every ready post a day and time in the next 7 days">Plan the week</button></div>
