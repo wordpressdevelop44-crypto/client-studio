@@ -640,7 +640,7 @@ function renderPlan(job) {
           <button class="${planView === "calendar" ? "on" : ""}" data-pact="view" data-v="calendar">▦ Calendar</button></div></div>
       ${planView === "calendar" ? calendarView(items) : items.length ? `<table class="plan"><thead><tr><th>Date</th><th>Topic</th><th>Type</th><th>Platforms</th><th>Status</th><th></th></tr></thead>
         <tbody>${rows}</tbody></table>`
-        : `<div class="empty small">${plan.items.length ? "Nothing with this status." : "No topics yet. Click “+ Add topic”, or let ${AGENT} suggest some."}</div>`}
+        : `<div class="empty small">${plan.items.length ? "Nothing with this status." : `No topics yet. Click “+ Add topic”, or let ${AGENT} suggest some.`}</div>`}
     </section>`;
 }
 

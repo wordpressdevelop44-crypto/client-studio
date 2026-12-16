@@ -276,7 +276,7 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 494 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 495 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_publish.py     # 122 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
 python tests\test_youtube.py     # 62 checks; the same for YouTube against tests/fake_youtube.py
 python tests\test_buffer.py      # 68 checks; X, LinkedIn and TikTok against tests/fake_buffer.py

@@ -1241,6 +1241,9 @@ def calendar_export_tests():
     ics = sc.to_ics([{"kind": "short", "slug": "a-b", "platform": "x", "title": "Hi, there; ok", "at": "2026-12-17 12:30"}], {"x": "X"}, "20261216T100000")
     check("export: .ics has the event, local time, escaped text", "DTSTART:20261217T123000" in ics and "SUMMARY:X: Hi\\, there\\; ok" in ics
           and ics.startswith("BEGIN:VCALENDAR") and ics.rstrip().endswith("END:VCALENDAR") and "\r\n" in ics, ics)
+    long_ics = sc.to_ics([{"kind": "short", "slug": "a-b", "platform": "x", "title": "Long title " * 12 + "caf\u00e9", "at": "2026-12-17 12:30"}], {"x": "X"}, "20261216T100000")
+    check("export: long lines are folded at 75 octets and unfold to the full text", all(len(l.encode("utf-8")) <= 75 for l in long_ics.split("\r\n"))
+          and "caf\u00e9" in long_ics.replace("\r\n ", ""), long_ics)
     page = sc.to_html([{"kind": "post", "slug": "p", "platform": "x", "title": "<b>x</b>", "at": "2026-12-17 12:30", "status": "held"}], {"x": "X"}, "T", "now")
     check("export: page escapes text and shows the hold", "&lt;b&gt;" in page and "<b>x</b>" not in page and "On hold for review" in page and "Thursday 17 December 2026" in page)
     call("/api/schedule/plan", {})

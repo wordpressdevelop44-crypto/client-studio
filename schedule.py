@@ -64,6 +64,20 @@ def _ics_text(text):
     return str(text).replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r", "").replace("\n", "\\n")
 
 
+def _fold(line):
+    """RFC 5545: lines are at most 75 octets; the rest continues on the next line after one space."""
+    raw, parts, cur = line, [], ""
+    for ch in raw:
+        limit = 75 if not parts else 74
+        if len((cur + ch).encode("utf-8")) > limit:
+            parts.append(cur)
+            cur = ch
+        else:
+            cur += ch
+    parts.append(cur)
+    return "\r\n ".join(parts)
+
+
 def to_ics(slots, names, stamp):
     """slots: [{platform, title, at, status, slug, kind}] (not posted, not held). Events last 15 minutes, local time (floating)."""
     out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Client Studio//Posting plan//EN", "CALSCALE:GREGORIAN",
@@ -76,7 +90,7 @@ def to_ics(slots, names, stamp):
                 f"SUMMARY:{_ics_text(names.get(x['platform'], x['platform']) + ': ' + x['title'])}",
                 f"DESCRIPTION:{_ics_text('Planned post. Nothing is posted by itself: a person publishes it.')}", "END:VEVENT"]
     out.append("END:VCALENDAR")
-    return "\r\n".join(out) + "\r\n"
+    return "\r\n".join(_fold(l) for l in out) + "\r\n"
 
 
 def to_html(slots, names, title, generated):
