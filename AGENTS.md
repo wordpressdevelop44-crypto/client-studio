@@ -155,6 +155,7 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   set by `POST /api/hold {kind, slug, hold, note?}` (buttons "Hold for review" / "Release" on the Short and post pages, shown on the platform cards). A held item cannot be
   published (`publish.prepare` and `blocked()` refuse it, also a confirmation made before the hold), gets no time in the schedule (`schedule_set` refuses, slots show
   "On hold", they are never due, "Plan the week" skips it). Nothing else changes: marking as posted by hand still works. The hold is written in the history.
+- **Visual calendar** (2026-12-16, client request): planned post times (the slots of the Posting schedule) show inside both calendars (Dashboard two weeks, Content plan month) as dashed chips with the platform logo and time (`slotChip()`, `calCell()` in app.js); a click opens that platform page. For a client who cannot open the dashboard, the card **When to post** has two downloads that only read the slots: `GET /api/schedule.ics` (any calendar app; held and posted items left out; local "floating" time; `schedule.to_ics`) and `GET /api/schedule.html` (one self-contained page per day with the status, held shown; `schedule.to_html`). Still a plan only: nothing is posted by itself.
 - **Fact sources**: any public http(s) website (`check_source` refuses local and private addresses). `source_hosts()` = sites whose pages may be
   captured, suggested or fetched; `make_video.py` reads the same list from Settings.
 - Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).
@@ -275,7 +276,7 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 489 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 494 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_publish.py     # 122 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
 python tests\test_youtube.py     # 62 checks; the same for YouTube against tests/fake_youtube.py
 python tests\test_buffer.py      # 68 checks; X, LinkedIn and TikTok against tests/fake_buffer.py
