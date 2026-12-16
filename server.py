@@ -2285,7 +2285,8 @@ def run_report(now=None):
     posted = sum(1 for rec in (read_json(POSTED_PATH, {}) or {}).values() for at in rec.values() if (at or "") >= start)
     c = {"shorts": sum(1 for x in items if x["kind"] == "short"), "posts": sum(1 for x in items if x["kind"] == "post"),
          "platform_posts": sum(len(x["platforms"]) for x in items),
-         "replies": sum(1 for b in batches for it in b["items"] if (it.get("reply") or "").strip()),
+         "replies": sum(1 for b in batches for it in b["items"]                 # only replies that can be copied (no link, promise, pay...)
+                        if (it.get("reply") or "").strip() and not reply_check(b["platform"], it["reply"])[0]),
          "leads": sum(1 for b in batches for it in b["items"] if it.get("lead")), "lines": lines, "posted": posted}
     return {**c, "text": report.sentence(c)[0], "since": start}
 

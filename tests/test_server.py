@@ -1175,8 +1175,53 @@ def report_tests():
     call("/api/ready/mark", {"kind": "short", "slug": fixtures.READY, "platform": "youtube", "posted": True})
     check("report: a post marked by the person is counted", call("/api/report")[1]["posted"] == 1 and call("/api/report")[1]["text"].endswith("1 posted by you"))
     call("/api/ready/mark", {"kind": "short", "slug": fixtures.READY, "platform": "youtube", "posted": False})
-    for f in ("_replies.json",):
-        (DATA / f).unlink(missing_ok=True)
+    (DATA / "_replies.json").unlink(missing_ok=True)
+
+    # --- the whole thing for real (fake agent and fake render, but the real pipeline): make things, then the report must count them
+    print("  -- the report follows real work")
+    def idle(timeout=120):
+        end = time.time() + timeout
+        while time.time() < end:
+            if not (call("/api/videos")[1].get("job") or {}).get("running"):
+                return
+            time.sleep(0.4)
+    def done(slug):
+        end = time.time() + 120
+        while time.time() < end:
+            dt = call(f"/api/video/{slug}")[1]
+            a = (dt.get("state") or {}).get("auto") or {}
+            if a.get("error") or a.get("step") == "done":
+                idle()
+                return call(f"/api/video/{slug}")[1]
+            time.sleep(0.4)
+    idle()
+    b0 = call("/api/report")[1]
+    s, d, _ = call("/api/draft", {"topic": "ZZ report short", "slug": "zz-report-short", "notes": "[full] [voice]"})
+    dt = done("zz-report-short")
+    check("report flow: the Short went all the way to ready by itself", s == 200 and dt and dt["stage"] == "ready", (dt or {}).get("stage"))
+    b1 = call("/api/report")[1]
+    check("report flow: the Short and the rewritten line are counted", b1["shorts"] == b0["shorts"] + 1 and b1["lines"] == b0["lines"] + 1, (b0, b1))
+    s, d, _ = call("/api/posts/draft", {"topic": "ZZ report post", "type": "x"})
+    idle()
+    pslug = d.get("slug")
+    check("report flow: the post was approved automatically", call(f"/api/post/{pslug}")[1].get("stage") == "approved")
+    b2 = call("/api/report")[1]
+    check("report flow: the post is counted", b2["posts"] == b1["posts"] + 1 and b2["platform_posts"] > b1["platform_posts"], (b1, b2))
+    comments = "Is this open to people in NZ?\n\nLove this, thanks!\n\nSend me a link please\n\nWhat is the commission and pay?\n\nDo you promise me the job?"
+    s, d, _ = call("/api/replies/draft", {"platform": "x", "post": "Applying is free.", "comments": comments})
+    idle()
+    b3 = call("/api/report")[1]
+    check("report flow: only replies that can be copied count (the link and the promise do not)", b3["replies"] == b2["replies"] + 2, (b2["replies"], b3["replies"]))
+    check("report flow: leads (NZ question and the pay question) are counted", b3["leads"] == b2["leads"] + 2, (b2["leads"], b3["leads"]))
+    s, d, _ = call("/api/ready/mark", {"kind": "post", "slug": pslug, "platform": "x", "posted": True})
+    check("report flow: marking the X post as posted worked", s == 200, d)
+    b4 = call("/api/report")[1]
+    check("report flow: what a person marks as posted is counted", b4["posted"] == b3["posted"] + 1 and "posted by you" in b4["text"], b4)
+    check("report flow: nothing else changed by reading the report", call("/api/report")[1] == b4)
+    call("/api/ready/mark", {"kind": "post", "slug": pslug, "platform": "x", "posted": False})
+    for r in call("/api/replies")[1]["batches"]:
+        call(f"/api/replies/{r['id']}/delete", {})
+    shutil.rmtree(WORK / "public" / "images" / "zz-report-short", ignore_errors=True)
 
 
 def phone_tests():

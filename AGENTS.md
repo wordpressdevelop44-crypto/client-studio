@@ -141,8 +141,8 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   (the rule "every post needs a person's confirmation" in `docs/publish-*.md` must be changed on purpose first). Not built: the scheduler, reminders outside the dashboard.
 - **Run report** (`report.py`, 2026-12-16, idea 6 of `HANDOFF/video-social-autopilot-context.md`): one line at the top of the Dashboard, e.g. "Last 7 days: 1 Short and
   2 posts made for 6 platform posts · 4 replies drafted, 2 leads flagged · 1 line rewritten to the voice · nothing posted yet". `server.run_report()` only reads and counts
-  (`GET /api/report`): Shorts/posts whose history has "Video approved…" / "Post approved…" in the window (and are still ready) with their platforms; replies with text and
-  leads in `ready` reply batches; lines from the history entry "Voice check: N of M line(s) rewritten" (**keep that wording: the report parses it**); platform posts marked
+  (`GET /api/report`): Shorts/posts whose history has "Video approved…" / "Post approved…" in the window (and are still ready) with their platforms; replies that can be copied
+  (text, no problem) and leads in `ready` reply batches; lines from the history entry "Voice check: N of M line(s) rewritten" (**keep that wording: the report parses it**); platform posts marked
   or published by a person (`_posted.json` dates). Nothing is stored for it and nothing is started or posted by it.
 - **Fact sources**: any public http(s) website (`check_source` refuses local and private addresses). `source_hosts()` = sites whose pages may be
   captured, suggested or fetched; `make_video.py` reads the same list from Settings.
@@ -264,7 +264,7 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 443 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 452 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_publish.py     # 114 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
 python tests\test_youtube.py     # 62 checks; the same for YouTube against tests/fake_youtube.py
 python tests\test_buffer.py      # 68 checks; X, LinkedIn and TikTok against tests/fake_buffer.py
