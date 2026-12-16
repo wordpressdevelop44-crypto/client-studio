@@ -136,9 +136,8 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   first free day from today (max 7 days, one slot per platform and day) at the platform's usual time (`DEFAULT_TIMES`); each platform page has a date-time box
   to move or clear a slot. `schedule.status_of()` = posted / overdue (a day late) / due (time has come) / scheduled; the card and the page only show them, **nothing is
   posted by itself**: the person clicks Publish or posts by hand. A slot whose item is no longer ready is hidden; slots older than 30 days are dropped.
-  Routes: `GET /api/schedule` (`slots`, `unscheduled`, `due`), `POST /api/schedule/plan`, `/set` `{kind, slug, platform, at}`, `/clear`. Seam for later automatic
-  posting: a scheduler thread would read the due slots and call the existing publish path, but only after a person has confirmed that exact slot
-  (the rule "every post needs a person's confirmation" in `docs/publish-*.md` must be changed on purpose first). Not built: the scheduler, reminders outside the dashboard.
+  Routes: `GET /api/schedule` (`slots`, `unscheduled`, `due`), `POST /api/schedule/plan`, `/set` `{kind, slug, platform, at}`, `/clear`. Automatic posting
+  of a slot a person confirmed in advance: see "Automatic posting of a confirmed slot". Not built: reminders outside the dashboard.
 - **Run report** (`report.py`, 2026-12-16, idea 6 of `HANDOFF/video-social-autopilot-context.md`): one line at the top of the Dashboard, e.g. "Last 7 days: 1 Short and
   2 posts made for 6 platform posts · 4 replies drafted, 2 leads flagged · 1 line rewritten to the voice · nothing posted yet". `server.run_report()` only reads and counts
   (`GET /api/report`): Shorts/posts whose history has "Video approved…" / "Post approved…" in the window (and are still ready) with their platforms; replies that can be copied
@@ -156,6 +155,20 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   published (`publish.prepare` and `blocked()` refuse it, also a confirmation made before the hold), gets no time in the schedule (`schedule_set` refuses, slots show
   "On hold", they are never due, "Plan the week" skips it). Nothing else changes: marking as posted by hand still works. The hold is written in the history.
 - **Visual calendar** (2026-12-16, client request): planned post times (the slots of the Posting schedule) show inside both calendars (Dashboard two weeks, Content plan month) as dashed chips with the platform logo and time (`slotChip()`, `calCell()` in app.js); a click opens that platform page. For a client who cannot open the dashboard, the card **When to post** has two downloads that only read the slots: `GET /api/schedule.ics` (any calendar app; held and posted items left out; local "floating" time; `schedule.to_ics`) and `GET /api/schedule.html` (one self-contained page per day with the status, held shown; `schedule.to_html`). Still a plan only: nothing is posted by itself.
+- **Automatic posting of a confirmed slot** (2026-12-16, user decision: option A; the rule "every post needs a person's confirmation" is kept but the
+  confirmation is given **once per slot, in advance**, not at the time of posting): on a platform page a slot has "Post automatically…" (needs a time, a connected
+  account, the normal Publish checks). `POST /api/publish/slot-preview` `{kind, slug, platform}` shows exactly what would go out (account, caption, title, reply,
+  time, problems) and a fingerprint `fp` (video + text + account + time); the dialog asks; `POST /api/publish/slot-confirm {..., fp}` stores `confirm: {at, fp}`
+  in the slot only if the fingerprint still matches; `slot-cancel` removes it. All three need `Origin` and are refused from a phone (`/api/publish*`).
+  `auto_publish_loop()` (thread, every 30 s, env `CLIENT_STUDIO_TICK`) calls `auto_publish_tick()`: a confirmed slot whose time has come is re-planned through
+  `PUBLISHER.slot_plan` (= `prepare`) and posted through `PUBLISHER.start` only if the new fingerprint equals the confirmed one. Safety: **one try per slot**
+  (`auto.state` starting → started | stopped | changed | missed; nothing is retried, a crash in "starting" is never repeated), an edit / new video / changed
+  account / moved time = no post (moving or clearing the time removes the confirmation), a hold removes the confirmation and also stops a slot that was held by
+  other means, a slot more than 3 hours late (`AUTO_LATE`, Client Studio was not running) is **not posted late** (`missed`), the duplicate protection of
+  `publish.py` is unchanged. A stopped/changed/missed slot waits for a person to confirm again. The Dashboard rows and the calendars show "Posts by itself" or
+  the reason it did not. Needs Client Studio to be running at that time (no platform-side scheduling; not built, see the research notes: Buffer free = 10
+  scheduled posts per channel, Meta probably cannot). Carousels are still by hand. Tried with the pretend Meta on this computer (tests/test_publish.py section A3
+  and `tests/demo_publish.py`); not tried with a real platform yet.
 - **Fact sources**: any public http(s) website (`check_source` refuses local and private addresses). `source_hosts()` = sites whose pages may be
   captured, suggested or fetched; `make_video.py` reads the same list from Settings.
 - Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).
@@ -277,7 +290,7 @@ Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/med
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
 python tests\test_server.py      # 495 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
-python tests\test_publish.py     # 122 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
+python tests\test_publish.py     # 146 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
 python tests\test_youtube.py     # 62 checks; the same for YouTube against tests/fake_youtube.py
 python tests\test_buffer.py      # 68 checks; X, LinkedIn and TikTok against tests/fake_buffer.py
 python tests\demo_publish.py     # try the Publish window by hand: http://127.0.0.1:3940/#/social, nothing is posted

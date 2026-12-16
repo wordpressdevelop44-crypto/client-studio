@@ -208,6 +208,20 @@ class Publisher:
                                       "ok": not problems, "accounts": {p: dict(conn[p]) for p in pfs}}
         return {"confirmId": cid, "title": item["title"], "video": bool(file), "platforms": out, "problems": problems}
 
+    def slot_plan(self, key, pf, at):
+        """What would be posted on one platform, and a fingerprint of it (video, text, account and time).
+        Used when a person confirms a scheduled slot and again when its time comes: only if both are the same is it posted."""
+        p = self.prepare(key)
+        x = p["platforms"].get(pf)
+        if x is None:
+            raise ValueError(f"{NAMES.get(pf, pf)} is not connected.")
+        c = self.confirms[p["confirmId"]]
+        fp = hashlib.sha256(json.dumps([key, pf, at, c["sha"], c["accounts"][pf]["id"], x["caption"], x.get("title", ""), x.get("reply", "")],
+                                       ensure_ascii=False).encode("utf-8")).hexdigest()
+        return {"cid": p["confirmId"], "title": p["title"], "video": p["video"], "platform": pf, "at": at,
+                "account": x["account"], "caption": x["caption"], "postTitle": x.get("title", ""), "reply": x.get("reply", ""),
+                "blocked": x["blocked"], "problems": list(p["problems"]) + list(x["problems"]), "warnings": x["warnings"], "fp": fp}
+
     def freeze(self, key):
         """A private copy of the video in the format Meta asks for (no edit lists, 128 kbps sound; picture untouched).
         A text post has no video: nothing to copy."""

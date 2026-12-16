@@ -34,7 +34,8 @@ Facebook Page Reels through Meta's official API with the AI label on.
 
 Rules that stay true:
 - The server stays on `127.0.0.1`. The computer calls Meta; nothing on the internet calls the computer.
-- **Nothing is published without a person confirming that exact video, caption and account.** The automatic run still stops
+- **Nothing is published without a person confirming that exact video, caption and account.** (Since 2026-12-16 the confirmation may be given
+  once for a scheduled slot instead of at the time of posting: see "Automatic posting of a confirmed slot" in AGENTS.md. The same exact-match rule holds.) The automatic run still stops
   at *Ready to post*.
 - Without a connected account, everything else works as today.
 

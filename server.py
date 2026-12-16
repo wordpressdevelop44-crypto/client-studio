@@ -2336,7 +2336,8 @@ def schedule_view():
         if v is None:
             continue                       # no longer ready (approval removed, deleted): the slot is not shown
         have.add((sl["kind"], sl["slug"], sl["platform"]))
-        slots.append({**sl, "title": it["title"], "type": it["type"], "route": it["route"],
+        slots.append({**{k: v_ for k, v_ in sl.items() if k != "confirm"}, "confirmed": bool(sl.get("confirm")),
+                      "title": it["title"], "type": it["type"], "route": it["route"],
                       "status": "held" if it.get("hold") and not v["posted"] else schedule.status_of(sl["at"], now, v["posted"]),
                       "posted": v["posted"], "hold": it.get("hold")})
     left = [{"kind": it["kind"], "slug": it["slug"], "platform": pf, "title": it["title"], "type": it["type"], "route": it["route"]}
@@ -2382,6 +2383,9 @@ def hold_set(kind, slug, on, note=""):
     note = " ".join(str(note or "").split())[:200]
     when = {"at": time.strftime("%Y-%m-%d %H:%M"), "note": note}
     text = ("Put on hold for review" + (f": {note}" if note else "")) if on else "Released from hold"
+    if on:                      # a hold wins over a confirmed automatic post: the confirmation is taken back
+        for sl in [x for x in schedule_slots() if x["kind"] == kind and x["slug"] == slug and x.get("confirm")]:
+            slot_change(sl, confirm=None, auto=None)
     with STATE_LOCK:
         if kind == "short":
             if not (BRIEFS / f"{slug}.json").exists():
@@ -2408,6 +2412,112 @@ def hold_set(kind, slug, on, note=""):
             write_json(post_meta_path(slug), meta)
             post_log(slug, text)
     return when if on else None
+
+
+# ------------------------------------------------ automatic posting (user decision 2026-12-16, option A) ----
+# A person confirms ONE slot (sees the platform, account, time and exact text); at that time the dashboard publishes it through the
+# normal Publish path, but only if everything is still exactly what was confirmed (fingerprint of video, text, account and time).
+# Safe by design: an edit, a new video, a hold, a changed account or a time moved = no post. A slot is tried once (no retry loop);
+# if the dashboard was off for more than AUTO_LATE the post is NOT sent late. Failed or stopped slots wait for a person.
+AUTO_LATE = datetime.timedelta(hours=3)
+
+
+def slot_pair(kind, slug, platform):
+    if kind not in ("short", "post") or platform not in PLATFORM_ORDER or not SLUG_RE.match(slug or ""):
+        raise ValueError("Unknown item or platform.")
+    sl = next((x for x in schedule_slots() if (x["kind"], x["slug"], x["platform"]) == (kind, slug, platform)), None)
+    if sl is None:
+        raise ValueError("This has no time yet. Give it a time first.")
+    return f"{kind}:{slug}", sl
+
+
+def slot_change(sl, **values):
+    """Update one slot (found by item, platform and time) under the lock; None removes a key."""
+    with SCHEDULE_LOCK:
+        slots = schedule_slots()
+        for x in slots:
+            if (x["kind"], x["slug"], x["platform"], x["at"]) == (sl["kind"], sl["slug"], sl["platform"], sl["at"]):
+                for k, v_ in values.items():
+                    if v_ is None:
+                        x.pop(k, None)
+                    else:
+                        x[k] = v_
+        schedule_save(slots)
+
+
+def slot_preview(kind, slug, platform):
+    """Exactly what would be posted at the slot's time. Nothing is saved."""
+    key, sl = slot_pair(kind, slug, platform)
+    if platform not in PUBLISHER.platforms_of(key):
+        raise ValueError("This cannot be posted automatically on that platform.")
+    if schedule.parse_at(sl["at"]) + AUTO_LATE < datetime.datetime.now():
+        raise ValueError("This time is more than 3 hours ago. Give it a new time first.")
+    plan = PUBLISHER.slot_plan(key, platform, sl["at"])
+    if plan["blocked"]:
+        raise ValueError(plan["blocked"])
+    plan.pop("cid", None)
+    return plan
+
+
+def slot_confirm(kind, slug, platform, fp):
+    plan = slot_preview(kind, slug, platform)
+    if plan["problems"]:
+        raise ValueError("It has problems and cannot be posted: " + " ".join(plan["problems"]))
+    if not fp or plan["fp"] != fp:
+        raise ValueError("It changed while you were looking at it. Look at it again.")
+    _, sl = slot_pair(kind, slug, platform)
+    if sl["at"] != plan["at"]:
+        raise ValueError("The time was changed. Look at it again.")
+    slot_change(sl, confirm={"at": schedule.fmt(datetime.datetime.now()), "fp": fp}, auto=None)
+    return plan
+
+
+def slot_cancel(kind, slug, platform):
+    _, sl = slot_pair(kind, slug, platform)
+    slot_change(sl, confirm=None, auto=None)
+
+
+def auto_publish_tick(now=None):
+    """Called every few seconds by a thread. Posts confirmed slots whose time has come; at most one try per slot."""
+    now = now or datetime.datetime.now()
+    for sl in schedule_slots():
+        if not sl.get("confirm") or (sl.get("auto") or {}).get("state"):
+            continue
+        try:
+            when = schedule.parse_at(sl["at"])
+        except ValueError:
+            continue
+        if when > now:
+            continue
+        stamp = schedule.fmt(now)
+        if now - when > AUTO_LATE:
+            slot_change(sl, auto={"state": "missed", "at": stamp, "reason": "The time passed while Client Studio was not running, so it was not posted late."})
+            continue
+        slot_change(sl, auto={"state": "starting", "at": stamp})
+        key = f"{sl['kind']}:{sl['slug']}"
+        try:
+            plan = PUBLISHER.slot_plan(key, sl["platform"], sl["at"])
+            if plan["fp"] != sl["confirm"]["fp"]:
+                slot_change(sl, confirm=None, auto={"state": "changed", "at": stamp, "reason": "It was changed after you confirmed it. Look at it and confirm again."})
+                continue
+            if plan["blocked"] or plan["problems"]:
+                raise ValueError(plan["blocked"] or " ".join(plan["problems"]))
+            PUBLISHER.start(plan["cid"], [sl["platform"]], {sl["platform"]: plan["caption"]}, plan["postTitle"], plan["reply"])
+            slot_change(sl, auto={"state": "started", "at": stamp})
+        except ValueError as e:
+            slot_change(sl, auto={"state": "stopped", "at": stamp, "reason": str(e)[:300]})
+        except Exception as e:  # noqa: BLE001      one slot must never stop the others
+            slot_change(sl, auto={"state": "stopped", "at": stamp, "reason": f"Unexpected problem ({type(e).__name__})."})
+
+
+def auto_publish_loop():
+    every = max(1.0, float(os.environ.get("CLIENT_STUDIO_TICK") or 30))
+    while True:
+        time.sleep(every)
+        try:
+            auto_publish_tick()
+        except Exception as e:  # noqa: BLE001
+            print(f"Automatic posting check failed: {type(e).__name__}", flush=True)
 
 
 def schedule_clear(kind, slug, platform):
@@ -3034,6 +3144,14 @@ class Handler(BaseHTTPRequestHandler):
                 key = f"{'post' if b.get('kind') == 'post' else 'short'}:{slug}"
                 if what == "prepare":
                     return self.send_json({"ok": True, **PUBLISHER.prepare(key)})
+                if what in ("slot-preview", "slot-confirm", "slot-cancel"):
+                    kind = "post" if b.get("kind") == "post" else "short"
+                    if what == "slot-cancel":
+                        slot_cancel(kind, slug, pf)
+                        return self.send_json({"ok": True})
+                    if what == "slot-preview":
+                        return self.send_json({"ok": True, **slot_preview(kind, slug, pf)})
+                    return self.send_json({"ok": True, **slot_confirm(kind, slug, pf, str(b.get("fp") or ""))})
                 if pf not in PUBLISHER.platforms_of(key):
                     return self.fail("Unknown platform.")
                 todo = {"retry": PUBLISHER.retry, "check": PUBLISHER.check, "not-there": PUBLISHER.not_there}.get(what)
@@ -3183,6 +3301,7 @@ def main():
     print(f"Client Studio running at http://{HOST}:{PORT}  (Ctrl+C to stop)", flush=True)
     PHONE.boot()
     PUBLISHER.boot()
+    threading.Thread(target=auto_publish_loop, daemon=True).start()
     st = PHONE.status()
     if st["running"]:
         print(f"Mobile access (home Wi-Fi) on: {st['url']}  (access code in Settings > Mobile access)", flush=True)
