@@ -109,6 +109,27 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   changes a number, link, hashtag, "not" or a hedge, or is too long; if the result breaks a rule, all old lines come back. Soft: it never stops
   a run; what is left shows as a warning. Empty `avoid` = off. Hand edits are not rewritten. Old and new lines are in the history.
   Tried with the real Antigravity (3 lines, about 45 s). Examples must be Jeff's real texts: his site has none in his own words.
+- **Replies to comments** (`replies.py`, 2026-12-16, idea 3 of `HANDOFF/video-social-autopilot-context.md`): menu item **Replies** (`#/replies`). The person
+  pastes real comments of one post (platform, optional post text, one comment per paragraph, max 30); `start_replies()` stores a batch in
+  `data/_replies.json` and one agent run (`data/replies-out.json`, sources read like a post) drafts a reply per comment in the Settings voice, with
+  per-platform rules (`replies.RULES`, `LIMITS`) and a `lead` flag + reason for commenters who could become candidates (shown first). The server keeps the
+  comments as pasted (never from the agent) and refuses/flags: pay (`EARN_BLOCK_RE`; a comment about pay gets NO reply, only a note), links, job promises
+  (`PROMISE_RE`), too long (X counted the X way), blocked words; warnings for words to avoid and hashtags. Problems are worked out when shown, so a hand
+  edit is re-checked (`POST /api/replies/<id>/item`); a reply with a problem cannot be copied. Per item: To reply / Posted / Skipped.
+  **Nothing is ever posted from here**; the person copies each reply and posts it by hand. Routes: `GET /api/replies`, `POST /api/replies/draft`
+  `{platform, post, comments}`, `POST /api/replies/<id>/item` `{item, reply?, status?}`, `POST /api/replies/<id>/delete`. Not built: importing comments from a
+  platform, the voice-check rewrite for replies, a second try for a failed batch (remove it and paste again).
+- **Instagram carousel** (2026-12-16, idea 4 of `HANDOFF/video-social-autopilot-context.md`): a third post type `carousel` (`POST_BLOCKS`, so it reuses the whole
+  post flow: New post dialog, "Posts from this Short", compare, revise, save, approve). Blocks `s1`..`s7` + `caption`. Each slide block is 3 lines of plain
+  text: headline (5 words or less), ONE key word of that headline (orange), one short line (max 100 characters); slide 1 = hook, 2-6 one step each, 7 asks to
+  save + follow. `slide_rules()` in server.py checks it (+ pay / blocked words through `text_rules`); caption max 2200 characters, max 5 hashtags, a link is
+  only a warning ("link in bio"). Pictures: `engine/scripts/make_carousel.py <slug>` renders composition `OrangeCarousel`
+  (`engine/src/orange/OrangeCarousel.tsx`, 1080x1350, one frame = one slide, `remotion render --sequence`, same Editorial Orange look: navy, orange key word,
+  swipe pill on the cover, counter + progress bars) to `WORK/out/<slug>-slide-1..7.png`. After a carousel is approved automatically the server makes the
+  pictures too (`auto_carousel`); `POST /api/post/<slug>/images` makes them again, `.../open-folder` opens `out/`. `meta.images.hash` = the slide texts the pictures
+  were made from, so an edit shows "out of date". The finished carousel is listed under **Instagram** in Post to Social Media (caption + 7 slides to download);
+  posting is always by hand (the Publish button is off for carousels). Tests use `tests/fake_carousel.py` (`CLIENT_STUDIO_FAKE_CAROUSEL`). Not built: plan type
+  "carousel", photos on slides, publishing through Meta (needs public image URLs).
 - **Fact sources**: any public http(s) website (`check_source` refuses local and private addresses). `source_hosts()` = sites whose pages may be
   captured, suggested or fetched; `make_video.py` reads the same list from Settings.
 - Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).
@@ -171,10 +192,10 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
 | `GET /api/plan` | content plan items (+ linked Short stage), Claude's topic suggestions, suggest job |
 | `POST /api/plan` · `/api/plan/<id>` · `/api/plan/<id>/delete` | add / update / remove a plan item (`topic, type short\|x\|text, platforms, date, url, status idea\|progress\|ready\|posted, notes`) |
 | `POST /api/plan/<id>/start` | Short / X / text: starts the Claude draft, links the slug, returns `route` |
-| `POST /api/short-posts/<short>/x\|text` `{agents?}` | posts that retell an approved Short (script approved): post slug `<short>-x` / `<short>-text`, meta `fromShort`, agent gets the brief as `reference/short-brief.json` and may use only its facts; one of each type per Short (409 after); redraft/revise keep the link. Short detail returns `shortPosts` |
+| `POST /api/short-posts/<short>/x\|text\|carousel` `{agents?}` | posts that retell an approved Short (script approved): post slug `<short>-x` / `<short>-text`, meta `fromShort`, agent gets the brief as `reference/short-brief.json` and may use only its facts; one of each type per Short (409 after); redraft/revise keep the link. Short detail returns `shortPosts` |
 | `GET /api/posts` · `GET /api/post/<slug>` | text posts list / detail (+ `problems`, `warnings`, X-weighted `counts`) |
-| `POST /api/posts/draft` `{topic, type x\|text, url, notes}` | Claude writes `data/posts/<slug>.content.json` and runs `server.py --check-post <slug>` itself |
-| `POST /api/post/<slug>/save\|revise\|redraft\|approve\|unapprove` | hand edits (remove approval), Claude revision, approve only with 0 problems |
+| `POST /api/posts/draft` `{topic, type x\|text\|carousel, url, notes}` | Claude writes `data/posts/<slug>.content.json` and runs `server.py --check-post <slug>` itself |
+| `POST /api/post/<slug>/save\|revise\|redraft\|approve\|unapprove\|images\|open-folder` | hand edits (remove approval), Claude revision, approve only with 0 problems |
 | `GET /api/ready` · `POST /api/ready/mark` `{kind short\|post, slug, platform, posted}` | approved Shorts (from `-posting.md`) and posts grouped per platform; the user marks each platform as posted by hand (plan row → *posted* when all are done) |
 | `POST /api/publish/prepare\|start\|retry\|check\|not-there` · `GET /api/publish/preview/<id>.mp4` | Publish a ready Short to Instagram + Facebook + YouTube (only the connected ones) after a person confirmed it (`publish.py`; design and rules: `docs/publish-meta.md`, `docs/publish-youtube.md`, `docs/publish-buffer.md`). Also TikTok, X and LinkedIn through Buffer, and with `kind: "post"` text posts to X and LinkedIn. YouTube: `captions.youtube` = description, `title` separately; X: `reply` = first reply. `Origin` header required, refused from a phone |
 | `POST /api/agents/key` `{agent, key}` or `{agent, remove: true}` | save / delete an API key. `Origin` required, refused from a phone and while a job runs |
@@ -229,7 +250,7 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 354 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 405 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_publish.py     # 114 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
 python tests\test_youtube.py     # 62 checks; the same for YouTube against tests/fake_youtube.py
 python tests\test_buffer.py      # 68 checks; X, LinkedIn and TikTok against tests/fake_buffer.py

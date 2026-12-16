@@ -947,3 +947,25 @@ a.step:hover .step-l { color: var(--ink); text-decoration: underline; }
 [data-theme="dark"] .rule-tag { color: #A7B0BE; }
 [data-theme="dark"] .guide-prog.ok { background: #133320; border-color: #326647; color: #A1F0CF; }
 /* ===== DARK-AUTO END ===== */
+
+
+/* comment replies */
+.rp-list { display: grid; gap: 12px; }
+.rp { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; background: transparent; }
+.rp.lead { border-color: var(--accent-strong, var(--orange)); box-shadow: inset 3px 0 0 var(--accent-strong, var(--orange)); }
+.rp.off { opacity: .6; }
+.rp-top { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.rp-comment { margin: 0; padding-left: 10px; border-left: 3px solid var(--line); font-size: 13.5px; white-space: pre-wrap; }
+.rp-note { font-size: 12.5px; background: var(--warn-bg); border-radius: 8px; padding: 6px 10px; }
+.rp textarea { font-size: 13.5px; line-height: 1.5; }
+.rp-issues { list-style: none; margin: 0; padding: 0; font-size: 12.5px; }
+.rp-act { align-items: center; }
+.rp-act .grow { flex: 1; }
+.rp-post pre { white-space: pre-wrap; font-size: 12.5px; margin: 6px 0 0; }
+
+/* carousel slides */
+.slides { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 10px; }
+.slides.small { grid-template-columns: repeat(7, minmax(0, 1fr)); max-width: 640px; }
+.slides a { display: block; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); line-height: 0; }
+.slides img { width: 100%; height: auto; aspect-ratio: 4 / 5; object-fit: cover; }
+.pblocks.carousel { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }

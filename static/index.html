@@ -49,6 +49,8 @@
       </div>
       <a class="nav" href="#/posts" data-route="posts">
         <svg viewBox="0 0 24 24"><path d="M4 4h16v12H7l-3 3zm3 4v2h10V8zm0 4v2h7v-2z"/></svg>X &amp; text posts<span class="count" id="postCount"></span></a>
+      <a class="nav" href="#/replies" data-route="replies">
+        <svg viewBox="0 0 24 24"><path d="M21 6h-3v8H8v2a1 1 0 0 0 1 1h8l4 4zM3 2h12a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6l-4 4V3a1 1 0 0 1 1-1"/></svg>Replies<span class="count" id="replyCount"></span></a>
       <a class="nav" href="#/social" data-route="social">
         <svg viewBox="0 0 24 24"><path d="M2 21l21-9L2 3v7l15 2-15 2z"/></svg>Post to Social Media<span class="count hot" id="readyCount"></span></a>
       <div class="subnav" data-sub="social" hidden>
@@ -145,6 +147,7 @@
         <select name="type">
           <option value="x">X post set (3 options + link reply)</option>
           <option value="text">LinkedIn + Facebook post</option>
+          <option value="carousel">Instagram carousel (7 slides + caption)</option>
         </select>
       </label>
       <label>Source link
@@ -229,6 +232,27 @@
       <div class="row end">
         <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
         <button class="btn primary" value="ok">Suggest topics</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- paste comments: <span class="agent-name">Claude</span> drafts the replies -->
+  <dialog id="replyDlg" class="dlg">
+    <form method="dialog" id="replyForm">
+      <h2>Reply to comments with <span class="agent-name">Claude</span></h2>
+      <p class="muted">Paste real comments from one post. <span class="agent-name">Claude</span> drafts a short reply for each one in your writing voice and marks the people who could become candidates. You read, edit and post the replies yourself. Nothing is posted from here.</p>
+      <label>Platform
+        <select name="platform"><option value="linkedin">LinkedIn</option><option value="x">X</option><option value="facebook">Facebook</option><option value="instagram">Instagram</option><option value="tiktok">TikTok</option><option value="youtube">YouTube</option></select>
+      </label>
+      <label>The post they commented on (optional)
+        <textarea name="post" rows="3" maxlength="3000" placeholder="Paste the text of the post. It helps the replies fit what was said."></textarea>
+      </label>
+      <label>Comments <span class="muted small">(one comment per paragraph: leave a blank line between comments)</span>
+        <textarea name="comments" rows="8" placeholder="Is the job still open for people in New Zealand?&#10;&#10;Love this, thanks for sharing!"></textarea>
+      </label>
+      <div class="row end">
+        <button class="btn ghost" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" value="ok">Write replies</button>
       </div>
     </form>
   </dialog>

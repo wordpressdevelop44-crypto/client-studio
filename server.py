@@ -19,6 +19,7 @@ import maintenance
 import phone
 import pictures
 import publish
+import replies
 import rules
 import secretbox
 import wording
@@ -1257,6 +1258,8 @@ def auto_approve_post(slug):
         post_log(slug, "Not approved automatically: " + "; ".join(problems)[:500])
     else:
         post_set_status(slug, "approved", "Post approved automatically (all client-rule checks passed)")
+        if meta["type"] == "carousel":
+            threading.Thread(target=auto_carousel, args=(slug,), daemon=True).start()
 
 
 # ---------------------------------------------------------------- draft ----
@@ -1281,6 +1284,7 @@ def start_draft(slug, topic, link, notes, compare=None):
 PLAN_PATH, SUGG_PATH = DATA / "_plan.json", DATA / "_suggestions.json"
 PLAN_LOCK = threading.Lock()
 PLAN_ID_RE = re.compile(r"^p[0-9a-z]{6,20}$")
+REPLY_ID_RE = re.compile(r"^r[0-9]{10,16}$")
 SUGGEST_SLUG = "content-plan"
 TYPES = {"short": "Short", "x": "X post", "text": "Text post"}
 PLATFORMS = ["youtube", "tiktok", "instagram", "facebook", "x", "linkedin"]
@@ -1448,6 +1452,133 @@ Write data/_suggestions.json as UTF-8 JSON (no BOM), exactly this shape:
 End with a 1-line summary in English."""
 
 
+# ------------------------------------------------------- comment replies ----
+# data/_replies.json = {"batches": [{id, platform, post, at, status writing|ready|failed, items: [{id, comment, reply, lead, why, note,
+# status draft|done|skipped}]}]}. Problems and warnings of a reply are worked out when it is shown (rules may change). Nothing is posted.
+REPLIES_PATH, REPLY_OUT = DATA / "_replies.json", DATA / "_replies-out.json"
+REPLIES_SLUG, REPLY_REL = "replies", "data/replies-out.json"
+REPLY_STATUS = ("draft", "done", "skipped")
+
+
+def reply_batches():
+    return (read_json(REPLIES_PATH, {}) or {}).get("batches") or []
+
+
+def reply_check(platform, text):
+    """(problems, warnings) of one reply."""
+    text = text or ""
+    if not text.strip():
+        return [], []
+    problems, warnings = text_rules("This reply", text)
+    if URL_RE.search(text):
+        problems.append("This reply has a link. Replies never have links.")
+    for m in replies.PROMISE_RE.finditer(text):
+        problems.append(f"This reply says “{m.group(0)}”. Never promise a job or an outcome.")
+    limit = replies.LIMITS[platform]
+    count = x_weight(text) if platform == "x" else len(text)
+    if count > limit:
+        problems.append(f"This reply is {count}/{limit} characters.")
+    if "#" in text and platform != "x":
+        warnings.append("This reply has a hashtag.")
+    return problems, warnings
+
+
+def reply_view(batch):
+    j = job_info(REPLIES_SLUG)
+    status = batch.get("status")
+    if status == "writing" and not (j and j.get("running")):
+        status = "failed"
+    items = []
+    for it in batch.get("items", []):
+        problems, warnings = reply_check(batch["platform"], it.get("reply", ""))
+        items.append({**it, "problems": problems, "warnings": warnings,
+                      "count": x_weight(it.get("reply", "")) if batch["platform"] == "x" else len(it.get("reply", "")),
+                      "limit": replies.LIMITS[batch["platform"]]})
+    return {**batch, "status": status, "items": items, "platformName": replies.PLATFORMS[batch["platform"]]}
+
+
+def reply_save(fn):
+    """fn(batches) changes the list in place; the file is written under the lock."""
+    with STATE_LOCK:
+        batches = reply_batches()
+        res = fn(batches)
+        write_json(REPLIES_PATH, {"batches": batches[:replies.MAX_BATCHES]})
+        return res
+
+
+def reply_find(batches, bid):
+    for b in batches:
+        if b.get("id") == bid:
+            return b
+    raise KeyError(bid)
+
+
+def use_reply_answer(bid):
+    """The agent is done: put its replies next to the comments (the comments themselves are never taken from the agent)."""
+    answer = {x["id"]: x for x in (read_json(REPLY_OUT, {}) or {}).get("replies", [])}
+
+    def fill(batches):
+        batch = reply_find(batches, bid)
+        for it in batch["items"]:
+            a = answer.get(it["id"]) or {}
+            text = a.get("reply", "")
+            if EARN_BLOCK_RE.search(it["comment"]) or MONEY_RE.search(it["comment"]):    # a pay question is never answered
+                text, note = "", replies.PAY_NOTE
+            else:
+                note = a.get("note", "") or ("" if text else replies.FALLBACK_NOTE)
+            it.update({"reply": text, "lead": bool(a.get("lead")), "why": a.get("why", ""), "note": note})
+        batch["status"] = "ready"
+    reply_save(fill)
+
+
+def start_replies(platform, post, comments):
+    batch = {"id": "r" + str(int(time.time() * 1000)), "platform": platform, "post": post, "at": time.strftime("%Y-%m-%d %H:%M"),
+             "status": "writing",
+             "items": [{"id": i, "comment": c, "reply": "", "lead": False, "why": "", "note": "", "status": "draft"}
+                       for i, c in enumerate(comments, 1)]}
+
+    def done(ok):
+        try:
+            if ok:
+                use_reply_answer(batch["id"])
+            else:
+                reply_save(lambda bs: reply_find(bs, batch["id"]).update(status="failed"))
+        finally:
+            REPLY_OUT.unlink(missing_ok=True)
+
+    def add(batches):
+        batches.insert(0, batch)
+    reply_save(add)
+    ok, msg = start_agent(REPLIES_SLUG, "replies", "{agent} is writing replies",
+                          lambda: replies.prompt(batch, client_rules(), voice_rules(), REPLY_REL) + "\n" + files_note([REPLY_REL]),
+                          outputs=[(REPLY_REL, lambda o: replies.check_answer(o, need), REPLY_OUT, True)],
+                          urls=get_settings()["sources"], follow_max=8, on_done=done)
+    if not ok:
+        reply_save(lambda bs: bs.remove(batch) if batch in bs else None)
+        return None, msg
+    return batch["id"], None
+
+
+def reply_edit(bid, item_id, body):
+    """A hand edit of one reply and/or its status. Returns the item as it is shown."""
+    def change(batches):
+        batch = reply_find(batches, bid)
+        it = next((x for x in batch["items"] if x["id"] == item_id), None)
+        if it is None:
+            raise KeyError(item_id)
+        if "reply" in body:
+            text = str(body["reply"] or "").replace("\r\n", "\n").strip()
+            if len(text) > replies.MAX_COMMENT:
+                raise ValueError(f"A reply can have at most {replies.MAX_COMMENT} characters.")
+            it["reply"] = text
+        if "status" in body:
+            if body["status"] not in REPLY_STATUS:
+                raise ValueError("Unknown status.")
+            it["status"] = body["status"]
+        return reply_view(batch)["items"][batch["items"].index(it)]
+    return reply_save(change)
+
+
 # ------------------------------------------------------------- settings ----
 SETTINGS_PATH = DATA / "_settings.json"
 DEFAULT_SETTINGS = {
@@ -1608,7 +1739,12 @@ POSTS.mkdir(parents=True, exist_ok=True)
 POST_BLOCKS = {
     "x": [("x1", "X post 1"), ("x2", "X post 2"), ("x3", "X post 3"), ("reply", "X first reply (link)")],
     "text": [("linkedin", "LinkedIn post"), ("facebook", "Facebook post")],
+    "carousel": [("s1", "Slide 1 · hook")] + [(f"s{n}", f"Slide {n} · step {n - 1}") for n in range(2, 7)]
+                + [("s7", "Slide 7 · save and follow"), ("caption", "Instagram caption")],
 }
+SLIDE_KEYS = [f"s{n}" for n in range(1, 8)]
+SLIDE_WORDS, SLIDE_LINE, CAPTION_LIMIT, CAPTION_TAGS = 5, 100, 2200, 5
+POST_NAMES = {"x": "X post set", "text": "LinkedIn + Facebook text post", "carousel": "Instagram carousel (7 slides + caption)"}
 POST_STAGE = {"writing": "Being written", "choose": "Choose a draft", "draft": "Draft awaiting approval", "approved": "Approved · ready to post",
               "failed": "Draft failed"}
 X_LIMIT, LINKEDIN_LIMIT, FACEBOOK_LIMIT = 280, 3000, 5000
@@ -1655,13 +1791,47 @@ def text_rules(label, t):
     return problems, warnings
 
 
+def slide_rules(key, label, t):
+    """A carousel slide is 3 lines: headline (5 words or less), the one key word of it, one short line."""
+    problems, warnings = [], []
+    lines = [x.strip() for x in t.splitlines() if x.strip()]
+    if len(lines) != 3:
+        problems.append(f"{label} needs 3 lines: headline, key word, one short line (now {len(lines)}).")
+    else:
+        head, key_word, line = lines
+        words = head.split()
+        norm = lambda w: re.sub(r"[^\w']", "", w.lower())
+        if len(words) > SLIDE_WORDS:
+            problems.append(f"{label}: the headline has {len(words)} words (at most {SLIDE_WORDS}).")
+        if len(key_word.split()) != 1 or norm(key_word) not in [norm(w) for w in words]:
+            problems.append(f"{label}: the key word must be one word from the headline.")
+        if len(line) > SLIDE_LINE:
+            problems.append(f"{label}: the short line is {len(line)}/{SLIDE_LINE} characters.")
+    if key == "s7" and "save" not in t.lower():
+        warnings.append(f"{label} should ask people to save the post.")
+    return problems, warnings
+
+
 def block_rules(key, label, t):
-    """Rules for one block (x1, x2, x3, reply, linkedin, facebook), also for a text changed in the Publish window.
+    """Rules for one block (x1, x2, x3, reply, linkedin, facebook, carousel slides and caption), also for a text changed in the Publish window.
     Returns (problems, warnings, count)."""
     problems, warnings = [], []
     if not t.strip():
         return [f"{label} is empty."], [], None
-    if key in ("x1", "x2", "x3", "reply"):
+    if key in SLIDE_KEYS:
+        problems, warnings = slide_rules(key, label, t)
+        count = len(t)
+    elif key == "caption":
+        count = len(t)
+        if count > CAPTION_LIMIT:
+            problems.append(f"{label} is {count}/{CAPTION_LIMIT} characters.")
+        if t.count("#") > CAPTION_TAGS:
+            problems.append(f"{label} has more than {CAPTION_TAGS} hashtags. Instagram: at most {CAPTION_TAGS}.")
+        if URL_RE.search(t):
+            warnings.append(f"{label} has a link. Links in Instagram captions cannot be tapped: say “link in bio”.")
+        p, w = text_rules(label, t)
+        return problems + p, warnings + w, count
+    elif key in ("x1", "x2", "x3", "reply"):
         count = x_weight(t)
         if count > X_LIMIT:
             problems.append(f"{label} is {count}/{X_LIMIT} characters (X counting).")
@@ -1746,7 +1916,65 @@ def post_detail(slug):
             a["problems"], a["warnings"], a["counts"] = check_post(meta["type"], c) if c else ([], [], {})
     d.update({"meta": meta, "content": content, "problems": problems, "warnings": warnings, "counts": counts, "compare": info,
               "blockSpec": [{"key": k, "label": l} for k, l in POST_BLOCKS[meta["type"]]]})
+    if meta["type"] == "carousel":
+        d["images"] = carousel_images(slug, meta, content)
     return d
+
+
+# ------------------------------------------------------- carousel images ----
+# The slides are rendered to out/<slug>-slide-1..7.png by engine/scripts/make_carousel.py (Remotion "OrangeCarousel", 1080x1350).
+# meta["images"] = {at, hash}: the hash of the slide texts the pictures were made from, so a changed text shows "out of date".
+def carousel_hash(content):
+    import hashlib
+    blocks = {b.get("key"): (b.get("text") or "").strip() for b in (content or {}).get("blocks", [])}
+    return hashlib.sha1("\n--\n".join(blocks.get(k, "") for k in SLIDE_KEYS).encode("utf-8")).hexdigest()[:16]
+
+
+def slide_files(slug):
+    return [f"{slug}-slide-{n}.png" for n in range(1, len(SLIDE_KEYS) + 1)]
+
+
+def carousel_images(slug, meta, content):
+    made = (meta or {}).get("images") or {}
+    files = [f for f in slide_files(slug) if (OUT / f).exists()]
+    complete = len(files) == len(SLIDE_KEYS)
+    return {"files": [f"/media/{slug}/{f}?v={int((OUT / f).stat().st_mtime)}" for f in files] if complete else [],
+            "made": made.get("at") if complete else None,
+            "stale": complete and made.get("hash") != carousel_hash(content)}
+
+
+def start_carousel_images(slug):
+    """Render the 7 slides of an approved-or-draft carousel with no rule problems. Returns (ok, message)."""
+    meta, content = post_meta(slug), read_json(post_content_path(slug), None)
+    if not meta or meta.get("type") != "carousel" or content is None:
+        return False, "There is no carousel draft yet."
+    problems, _, _ = check_post("carousel", content)
+    if problems:
+        return False, "Fix these first:\n- " + "\n- ".join(problems)
+    if busy():
+        return False, f"Another job is already running: {JOB['label']} ({JOB['slug']})."
+    made_from = carousel_hash(content)
+    fake = os.environ.get("CLIENT_STUDIO_FAKE_CAROUSEL")        # tests only: no Remotion
+    cmd = [sys.executable, fake or str(ENGINE / "scripts" / "make_carousel.py"), slug]
+
+    def done(ok):
+        m = post_meta(slug) or {}
+        if ok:
+            m["images"] = {"at": time.strftime("%Y-%m-%d %H:%M"), "hash": made_from}
+            write_json(post_meta_path(slug), m)
+            post_log(slug, "Slides made (7 pictures)")
+        else:
+            post_log(slug, "Making the slides failed or was stopped")
+    return start_job(slug, "carousel", "Making the slides", cmd, str(ENGINE), env=ENV, on_done=done)
+
+
+def auto_carousel(slug):
+    """After a carousel was approved automatically: make its pictures too (no person needed, nothing is posted)."""
+    for _ in range(10):
+        if not wait_free():
+            return
+        if start_carousel_images(slug)[0] or not busy():
+            return
 
 
 def post_log(slug, text):
@@ -1762,6 +1990,18 @@ alternative way to tell the topic, ending with a short question; "reply" = the f
 - Each block max {X_LIMIT} characters the way X counts them (links count 23; emoji and symbols like arrows/bullets count 2: use "-").
 - At most 2 hashtags per post (0-1 is better).
 - "reply" says in a few words what they will find at the link (e.g. "Both roles and confirmed terms: <link>"). No promises."""
+    if kind == "carousel":
+        keys = ", ".join(f'"{k}"' for k in SLIDE_KEYS)
+        return f"""Blocks (keys in this order): {keys} = the 7 slides of an Instagram carousel, then "caption" = the Instagram caption.
+Every slide block is exactly 3 lines of plain text (no markdown, no numbering):
+  line 1 = the headline, {SLIDE_WORDS} words or less; line 2 = ONE word of that headline (the key word, shown in orange);
+  line 3 = one short line that explains the headline, at most {SLIDE_LINE} characters.
+- Slide 1 is the hook: a question people ask or a surprising fact, no more than {SLIDE_WORDS} words. Follow the "Hooks" section of RULES.md.
+- Slides 2 to 6: one step or one fact each, in a logical order, so the person learns something on every swipe.
+- Slide 7: ask people to save the post and follow for more (the headline or the line must say "save").
+- The slides carry the whole story; the caption (max {CAPTION_LIMIT} characters, at most {CAPTION_TAGS} hashtags, 2-3 is better) adds one hook line,
+  a short summary, one line with where to learn more ("link in bio", no clickable link) and a question. Never promise jobs, pay or results.
+- Every number, name and claim on a slide must be in "facts"."""
     return f"""Blocks (keys in this order): "linkedin" = a LinkedIn post (professional, first person as Jeff the recruiter,
 short paragraphs, a list with "-", a question at the end, source link at the end, 2-3 hashtags, max {LINKEDIN_LIMIT} characters);
 "facebook" = a shorter, friendlier Facebook post (3-6 short lines, a question, the source link).
@@ -1782,7 +2022,7 @@ Use ONLY the facts listed in its "facts" (you may re-read its source pages to co
 Copy the facts and sources you use into your file.
 """ if from_short else ""
     return f"""You are working for the Client Studio dashboard (non-interactive). Do NOT write a video brief and do NOT make a video.
-Write a standalone {"X post set" if kind == "x" else "LinkedIn + Facebook text post"} for this client: {client_about()}
+Write a standalone {POST_NAMES[kind]} for this client: {client_about()}
 - topic: {topic}
 - source link: {url or "(none given: use the pages in sources/)"}
 - notes from the person: {notes or "(none)"}
@@ -1858,7 +2098,7 @@ def start_post_draft(slug, kind, topic, url, notes, plan_id=None, compare=None, 
                     lambda: post_prompt(slug, kind, topic, url, notes, from_short=from_short), url, compare=compare)
 
 
-SHORT_POST_KINDS = {"x": "x", "text": "text"}   # post type -> slug suffix
+SHORT_POST_KINDS = {"x": "x", "text": "text", "carousel": "carousel"}   # post type -> slug suffix
 
 
 def short_post_slug(short, kind):
@@ -2002,11 +2242,12 @@ def ready_items():
         plats = {}
         for blk in content.get("blocks", []):
             k = blk.get("key")
-            pf = "x" if k in ("x1", "x2", "x3", "reply") else k if k in ("linkedin", "facebook") else None
+            pf = "x" if k in ("x1", "x2", "x3", "reply") else k if k in ("linkedin", "facebook") else "instagram" if k == "caption" else None
             if pf:
                 plats.setdefault(pf, []).append({"label": labels.get(k, k), "text": blk.get("text", "")})
         items.append({"kind": "post", "slug": slug, "title": s["title"], "type": s["type"], "route": f"posts/{slug}",
-                      "video": None, "updated": s["updated"], "platforms": plats})
+                      "video": None, "updated": s["updated"], "platforms": plats,
+                      **({"images": carousel_images(slug, post_meta(slug), content)["files"]} if s["type"] == "carousel" else {})})
     for it in items:
         rec = posted.get(f"{it['kind']}:{it['slug']}", {})
         it["platforms"] = {pf: {"texts": it["platforms"][pf], "posted": rec.get(pf)}
@@ -2305,11 +2546,15 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "plan"]:
             return self.send_json({"items": plan_view(), "suggestions": read_json(SUGG_PATH, {}) or {},
                                    "job": job_info(SUGGEST_SLUG)})
+        if parts == ["api", "replies"]:
+            return self.send_json({"batches": [reply_view(b) for b in reply_batches()], "job": job_info(REPLIES_SLUG)})
         if len(parts) == 3 and parts[0] == "media" and SLUG_RE.match(parts[1]):
             slug, name = parts[1], parts[2]
             allowed = {f"{slug}.mp4": OUT / f"{slug}.mp4", f"{slug}-qc.jpg": OUT / f"{slug}-qc.jpg"}
             if name in allowed:
                 return self.send_file(allowed[name])
+            if name in slide_files(slug) and (post_meta(slug) or {}).get("type") == "carousel":
+                return self.send_file(OUT / name)
             if re.fullmatch(r"bg-\d+\.jpg", name) or PAGE_RE.fullmatch(name):
                 return self.send_file(IMAGES / slug / name)
         return self.fail("Not found", 404)
@@ -2354,6 +2599,15 @@ class Handler(BaseHTTPRequestHandler):
             r = meta.get("request") or {}
             ok, msg = start_post_draft(slug, kind, r.get("topic") or meta.get("title", slug), r.get("url", ""),
                                        r.get("notes", ""), meta.get("planId"), from_short=meta.get("fromShort"))
+            return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
+        if action == "open-folder":
+            opener = ["explorer"] if WINDOWS else ["open"] if sys.platform == "darwin" else ["xdg-open"]
+            subprocess.Popen([*opener, str(OUT)])
+            return self.send_json({"ok": True})
+        if action == "images":
+            if kind != "carousel":
+                return self.fail("Only carousels have slides.")
+            ok, msg = start_carousel_images(slug)
             return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
         if action == "approve":
             content = read_json(post_content_path(slug), None)
@@ -2446,6 +2700,29 @@ class Handler(BaseHTTPRequestHandler):
                                   outputs=[("data/_suggestions.json", lambda o: check_suggestions(o, week), SUGG_PATH, True)],
                                   urls=get_settings()["sources"], follow_max=12)
             return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
+        if parts == ["api", "replies", "draft"]:
+            try:
+                platform, post_text, comments = replies.clean_new(self.json_body())
+            except ValueError as e:
+                return self.fail(str(e))
+            bid, msg = start_replies(platform, post_text, comments)
+            return self.send_json({"ok": bool(bid), "id": bid, "error": msg}, 200 if bid else 409)
+        if len(parts) == 4 and parts[:2] == ["api", "replies"] and REPLY_ID_RE.match(parts[2]) and parts[3] in ("item", "delete"):
+            bid = parts[2]
+            try:
+                if parts[3] == "delete":
+                    if busy() and JOB.get("slug") == REPLIES_SLUG:
+                        return self.fail("Wait until the replies are written (or stop the job).", 409)
+                    reply_save(lambda bs: bs.remove(reply_find(bs, bid)))
+                    return self.send_json({"ok": True})
+                b = self.json_body()
+                if not isinstance(b.get("item"), int):
+                    return self.fail("Unknown reply.")
+                return self.send_json({"ok": True, "item": reply_edit(bid, b["item"], b)})
+            except KeyError:
+                return self.fail("Reply not found", 404)
+            except ValueError as e:
+                return self.fail(str(e))
         if parts == ["api", "suggestions", "dismiss"]:
             topic = (self.json_body().get("topic") or "").strip()
             sg = read_json(SUGG_PATH, {}) or {}

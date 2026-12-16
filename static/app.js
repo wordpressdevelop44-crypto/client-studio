@@ -10,7 +10,7 @@ const STEPS = [["script", "Script", "What the video says and shows, and the fact
                ["review", "Review", "Watch the video once before it goes out."],
                ["captions", "Captions", "The text for every platform, and posts made from this Short."]];
 const stepOf = (stage) => (stage === "ready" ? "review" : STEPS.some(([k]) => k === stage) ? stage : "script");
-const TYPES = { short: "Short", x: "X post", text: "Text post" };
+const TYPES = { short: "Short", x: "X post", text: "Text post", carousel: "Carousel" };
 const PLATFORMS = [["youtube", "YouTube", "YT"], ["tiktok", "TikTok", "TT"], ["instagram", "Instagram", "IG"],
                    ["facebook", "Facebook", "FB"], ["x", "X", "X"], ["linkedin", "LinkedIn", "in"]];
 const DEFAULT_PLATFORMS = { short: ["youtube", "tiktok", "instagram", "facebook"], x: ["x"], text: ["linkedin", "facebook"] };
@@ -35,6 +35,7 @@ let videos = [];
 let posts = [];
 let postDetail = null;
 let plan = { items: [], suggestions: {}, job: null };
+let replies = { batches: [], job: null };
 let detail = null;
 let detailSig = "";
 let pageSig = "";
@@ -332,7 +333,7 @@ function captionsCard(d) {
 }
 
 /* One Short -> an X set and a LinkedIn + Facebook post, written from the approved brief's facts only. */
-const SHORT_POST_TYPES = [["x", "X posts", "3 X posts + a reply with the link"], ["text", "LinkedIn + Facebook", "one post for each"]];
+const SHORT_POST_TYPES = [["x", "X posts", "3 X posts + a reply with the link"], ["text", "LinkedIn + Facebook", "one post for each"], ["carousel", "Instagram carousel", "7 slides + a caption"]];
 const POST_STATUS = { writing: "Being written", choose: "Choose a draft", draft: "Draft · needs approval", approved: "Approved", failed: "Not written" };
 function shortPostsCard(d) {
   if (!d.brief) return "";
@@ -649,6 +650,7 @@ function parseRoute() {
   if (a === "plan") return { page: "plan" };
   if (a === "shorts") return b ? { page: "short", slug: b, step: STEPS.some(([k]) => k === c) ? c : null } : { page: "shorts" };
   if (a === "posts") return b ? { page: "post", slug: b } : { page: "posts" };
+  if (a === "replies") return { page: "replies" };
   if (a === "social" || a === "ready") {
     const pf = PLATFORMS.some(([k]) => k === b) ? b : PLATFORMS[0][0];
     return to("#/social/" + pf, { page: "social", pf });
@@ -690,6 +692,11 @@ async function refresh(force = false) {
   if (pRes) posts = pRes.posts;
   if (rRes) { ready = rRes.items; pubInfo = rRes.publish || pubInfo; }
   if (planRes) { plan = planRes; refresh.planLoaded = true; }
+  if (route.page === "replies") {
+    const rRep = await soft(api("/api/replies"));
+    if (stale(tok)) return;
+    if (rRep) replies = rRep;
+  }
   if (route.page === "shorts" && videos.length) {                       // main menu "Shorts" = the first step
     route = { page: "short", slug: lastShort(), step: STEPS[0][0] };
     history.replaceState(null, "", `#/shorts/${encodeURIComponent(route.slug)}/${route.step}`);
@@ -706,11 +713,11 @@ async function refresh(force = false) {
   if (route.page === "post") return refreshPost(data, force);
   if (route.page === "settings") { if (force && !settingsDirty.on) renderSettingsPage(); return; }
   if (route.page === "guide") { if (force) renderGuide(); return; }
-  const job = route.page === "plan" ? (plan.job || data.job) : data.job;
-  const sig = JSON.stringify([route, planFilter, planView, calMonth, schedWeek, today(), videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions,
-    job && [job.id, job.running, job.ok, route.page === "plan" ? (job.log || []).length : 0]]);
+  const job = route.page === "plan" ? (plan.job || data.job) : route.page === "replies" ? replies.job : data.job;
+  const sig = JSON.stringify([route, planFilter, planView, calMonth, schedWeek, today(), videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions, replySig(),
+    job && [job.id, job.running, job.ok, ["plan", "replies"].includes(route.page) ? (job.log || []).length : 0]]);
   if (!force && sig === pageSig) return;
-  if (route.page === "plan" && job && job.running && !force && pageSig) {   // only the log moved
+  if (["plan", "replies"].includes(route.page) && job && job.running && !force && pageSig) {   // only the log moved
     if (updateJobOnly(job)) return;
   }
   pageSig = sig;
@@ -718,6 +725,7 @@ async function refresh(force = false) {
   else if (route.page === "plan") renderPlan(job);
   else if (route.page === "shorts") renderShortsHome();
   else if (route.page === "posts") renderPostsHome();
+  else if (route.page === "replies") renderReplies(job);
   else if (route.page === "social") renderSocial();
 }
 
@@ -829,6 +837,97 @@ document.addEventListener("click", async (e) => {
       const p = postingBlocks(detail.posting)[+b.dataset.i];
       await navigator.clipboard.writeText(p.text); return copied(b);
     }
+  }
+});
+
+/* ------------------------------------------------------ comment replies */
+// What makes the page draw again: new batches, a batch that changed state, an item marked. Texts the person is typing are not in it.
+const replySig = () => replies.batches.map((b) => [b.id, b.status, b.items.map((i) => [i.id, i.status, i.lead, i.note, !!i.reply])]);
+const REPLY_STATUS_LABEL = { draft: "To reply", done: "Posted", skipped: "Skipped" };
+
+function replyCard(b, it) {
+  const k = `reply:${b.id}:${it.id}`, text = keep[k] ?? it.reply ?? "";
+  const bad = (it.problems || []).length > 0, off = it.status !== "draft";
+  const issues = [...(it.problems || []).map((x) => `<li class="bad-tx">${esc(x)}</li>`), ...(it.warnings || []).map((x) => `<li class="muted">${esc(x)}</li>`)].join("");
+  return `<div class="rp ${it.lead ? "lead" : ""} ${off ? "off" : ""}" data-b="${esc(b.id)}" data-i="${it.id}">
+    <div class="rp-top">${it.lead ? `<span class="pill">Possible candidate</span>` : ""}<span class="muted small">${esc(REPLY_STATUS_LABEL[it.status] || "")}</span></div>
+    <blockquote class="rp-comment">${esc(it.comment)}</blockquote>
+    ${it.why ? `<div class="muted small rp-why">${esc(it.why)}</div>` : ""}
+    ${it.note ? `<div class="rp-note">${esc(it.note)}</div>` : ""}
+    <textarea data-rtext rows="${Math.max(2, Math.min(6, Math.ceil((text.length || 60) / 70)))}" placeholder="Write the reply here, or leave it empty." ${off ? "disabled" : ""}>${esc(text)}</textarea>
+    <ul class="rp-issues">${issues}</ul>
+    <div class="row rp-act"><span class="cnt ${cntState(it.count, it.limit)}" data-rcnt title="${it.count} of ${it.limit} characters">${cntHtml(it.count, it.limit)}</span>
+      <span class="grow"></span>
+      <button class="btn small" data-ract="copy" ${bad || !text.trim() ? "disabled" : ""}>${copyLabel()}</button>
+      ${it.status === "draft"
+        ? `<button class="btn small primary" data-ract="done" ${text.trim() ? "" : "disabled"}>Mark as posted</button><button class="btn small ghost" data-ract="skipped">Skip</button>`
+        : `<button class="btn small ghost" data-ract="draft">Undo</button>`}</div></div>`;
+}
+
+function replyBatch(b) {
+  const items = b.items.slice().sort((x, y) => (y.lead && y.status === "draft") - (x.lead && x.status === "draft") || x.id - y.id);
+  const leads = b.items.filter((i) => i.lead).length, todo = b.items.filter((i) => i.status === "draft" && i.reply).length;
+  const head = `<div class="card-top"><h2>${esc(b.platformName)}<span class="muted small"> · ${esc(b.at)}</span></h2>
+      <button class="btn small ghost" data-ract="delete-batch" data-b="${esc(b.id)}">Remove</button></div>
+    ${b.post ? `<details class="rp-post"><summary class="muted small">The post they commented on</summary><pre>${esc(b.post)}</pre></details>` : ""}`;
+  if (b.status === "writing") return `<section class="card">${head}<p class="muted">${AGENT} is writing ${b.items.length} repl${b.items.length === 1 ? "y" : "ies"}…</p></section>`;
+  if (b.status === "failed") return `<section class="card">${head}<div class="empty small">The replies could not be written. Remove this and try again.</div></section>`;
+  return `<section class="card">${head}
+    <p class="muted" style="margin-top:0">${b.items.length} comment${b.items.length === 1 ? "" : "s"} · ${leads ? `<b>${leads} possible candidate${leads === 1 ? "" : "s"}</b> at the top · ` : ""}${todo} repl${todo === 1 ? "y" : "ies"} to post by hand</p>
+    <div class="rp-list">${items.map((it) => replyCard(b, it)).join("")}</div></section>`;
+}
+
+function renderReplies(job) {
+  const busy = job && job.running;
+  $("#main").innerHTML = `
+    <div class="head"><div><div class="eyebrow">Replies</div><h1>Replies to comments</h1>
+      <div class="sub">Paste real comments. ${AGENT} drafts a reply for each in your voice and marks possible candidates. You post them yourself.</div></div>
+      <button class="btn primary" data-ract="new" ${busy ? "disabled" : ""}>+ Paste comments</button></div>
+    ${job && (job.running || job.ok === false) ? jobBox(job) : ""}
+    ${replies.batches.length ? replies.batches.map(replyBatch).join("")
+      : `<div class="empty">No comments yet. Click “+ Paste comments” and paste the comments of one post.</div>`}`;
+}
+
+$("#replyForm").addEventListener("submit", async (e) => {
+  if (e.submitter?.value !== "ok") return;
+  e.preventDefault();
+  const f = e.target;
+  try {
+    await post("/api/replies/draft", { platform: f.platform.value, post: f.post.value, comments: f.comments.value });
+    $("#replyDlg").close(); f.reset(); toast(`${AGENT} is writing the replies…`); refresh(true);
+  } catch (err) { toast(err.message, true); }
+});
+
+document.addEventListener("input", (e) => {
+  const t = e.target.closest("[data-rtext]"); if (!t) return;
+  const c = t.closest(".rp"); keep[`reply:${c.dataset.b}:${c.dataset.i}`] = t.value;
+  for (const b of c.querySelectorAll('[data-ract="copy"], [data-ract="done"]')) b.disabled = !t.value.trim();
+});
+document.addEventListener("change", async (e) => {      // saved when the person leaves the box; only that card is updated
+  const t = e.target.closest("[data-rtext]"); if (!t) return;
+  const c = t.closest(".rp"), k = `reply:${c.dataset.b}:${c.dataset.i}`;
+  try {
+    const r = await post(`/api/replies/${encodeURIComponent(c.dataset.b)}/item`, { item: +c.dataset.i, reply: t.value });
+    delete keep[k];
+    const it = replies.batches.find((x) => x.id === c.dataset.b)?.items.find((x) => x.id === +c.dataset.i);
+    if (it) Object.assign(it, r.item);
+    c.querySelector(".rp-issues").innerHTML = [...r.item.problems.map((x) => `<li class="bad-tx">${esc(x)}</li>`), ...r.item.warnings.map((x) => `<li class="muted">${esc(x)}</li>`)].join("");
+    const n = c.querySelector("[data-rcnt]"); n.className = `cnt ${cntState(r.item.count, r.item.limit)}`; n.innerHTML = cntHtml(r.item.count, r.item.limit);
+    c.querySelector('[data-ract="copy"]').disabled = r.item.problems.length > 0 || !t.value.trim();
+  } catch (err) { toast(err.message, true); }
+});
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-ract]"); if (!b || b.disabled) return;
+  const c = b.closest(".rp"), bid = c?.dataset.b || b.dataset.b, item = c ? +c.dataset.i : 0;
+  switch (b.dataset.ract) {
+    case "new": { const f = $("#replyForm"); return $("#replyDlg").showModal(), f.comments.focus(); }
+    case "copy": await navigator.clipboard.writeText(c.querySelector("[data-rtext]").value.trim()); return copied(b);
+    case "done": case "skipped": case "draft":
+      return act(() => post(`/api/replies/${encodeURIComponent(bid)}/item`, { item, status: b.dataset.ract }));
+    case "delete-batch":
+      if (!(await ask("Remove these comments and replies?\n\nNothing was posted from here, so nothing else changes.", { ok: "Remove", danger: true }))) return;
+      return act(() => post(`/api/replies/${encodeURIComponent(bid)}/delete`), "Removed");
   }
 });
 
@@ -985,7 +1084,8 @@ async function refreshPost(data, force) {
 }
 
 const isX = (key) => ["x1", "x2", "x3", "reply"].includes(key);
-const limitOf = (key) => (isX(key) ? 280 : key === "linkedin" ? 3000 : 5000);
+const isSlide = (key) => /^s[1-7]$/.test(key);
+const limitOf = (key) => (isX(key) ? 280 : isSlide(key) ? 160 : key === "caption" ? 2200 : key === "linkedin" ? 3000 : 5000);
 const countOf = (key, text) => (isX(key) ? xWeight(text) : (text || "").length);
 const draftKey = (slug, key) => `post:${slug}:${key}`;
 
@@ -998,7 +1098,20 @@ function blockCard(d, spec) {
     <div class="pblock-h"><b>${esc(spec.label)}</b>
       <span class="cnt ${cntState(n, lim)}" data-cnt="${esc(spec.key)}" title="${n} of ${lim} characters">${cntHtml(n, lim)}</span>
       <button class="btn small" data-xact="copy" data-key="${esc(spec.key)}">${copyLabel()}</button></div>
-    <textarea data-pkey="${esc(spec.key)}" rows="${isX(spec.key) ? (spec.key === "reply" ? 2 : 7) : 12}">${esc(text)}</textarea></div>`;
+    <textarea data-pkey="${esc(spec.key)}" rows="${isSlide(spec.key) ? 4 : spec.key === "caption" ? 9 : isX(spec.key) ? (spec.key === "reply" ? 2 : 7) : 12}" ${isSlide(spec.key) ? `placeholder="Headline (5 words or less)&#10;Key word (one word of the headline)&#10;One short line"` : ""}>${esc(text)}</textarea></div>`;
+}
+
+function slidesCard(d, dirty, running) {
+  const im = d.images || { files: [] }, has = im.files.length > 0;
+  const status = !has ? `<p class="muted">The pictures are made from the text above, in the same look as the Shorts (1080 × 1350, the 4:5 feed size). It takes about a minute.</p>`
+    : im.stale ? `<div class="checks-box warn"><b>The text changed after these pictures were made.</b> Make them again before you post.</div>`
+    : `<p class="muted">Made ${esc(im.made || "")}. Click a slide to see it full size.</p>`;
+  return `<section class="card"><h2>Slides</h2>${status}
+    ${has ? `<div class="slides">${im.files.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="Slide ${i + 1}"><img src="${esc(u)}" alt="Slide ${i + 1}" loading="lazy"></a>`).join("")}</div>` : ""}
+    <div class="row" style="margin-top:12px">
+      <button class="btn ${has && !im.stale ? "" : "primary"}" data-xact="images" ${running || dirty || d.problems.length ? "disabled" : ""}
+        title="${d.problems.length ? "Fix the problems first" : dirty ? "Save your edits first" : ""}">${has ? "Make the slides again" : "Make the slides"}</button>
+      ${has ? `<button class="btn ghost" data-xact="open-slides">Open folder</button>` : ""}</div></section>`;
 }
 
 function renderPost(d) {
@@ -1029,6 +1142,7 @@ function renderPost(d) {
         ${dirty ? `<button class="btn ghost" data-xact="discard">Discard edits</button>` : ""}
         <span class="muted small">Edits are checked again after saving. Saving removes an approval.</span></div>
     </section>
+    ${d.type === "carousel" ? slidesCard(d, dirty, running) : ""}
     <section class="card"><h2><span class="n">2</span>Facts &amp; sources</h2>
       <table class="facts"><thead><tr><th>Claim</th><th>Source</th></tr></thead><tbody>${facts || `<tr><td colspan="2" class="muted">No facts listed.</td></tr>`}</tbody></table>
       <ul class="sources">${sources}</ul></section>
@@ -1091,6 +1205,8 @@ document.addEventListener("click", async (e) => {
     }
     case "redraft": return act(() => post(`/api/post/${s}/redraft`), `${AGENT} started writing the draft`);
     case "approve": return act(() => post(`/api/post/${s}/approve`), "Post approved");
+    case "images": return act(() => post(`/api/post/${s}/images`), "Making the slides…");
+    case "open-slides": return act(() => post(`/api/post/${s}/open-folder`));
     case "unapprove": return act(() => post(`/api/post/${s}/unapprove`), "Approval removed");
   }
 });
@@ -1131,6 +1247,7 @@ const pubBusy = (pf, status) => status === "processing" ? (PUB_SITE[pf] ? `${PUB
 /* The Publish button is on every platform; it works only where an API is connected. off = why it does not. */
 function pubState(pf, it) {
   if (phoneInfo?.blocked) return { off: "Publishing works only on the computer itself" };
+  if (it.type === "carousel") return { off: "Carousels are posted by hand: download the 7 slides and paste the caption" };
   if (!pubOn(pf)) return { off: `${PF_NAME[pf]} is not connected yet`, link: `<a class="small" href="#/settings/connections">Connect it in Settings →</a>` };
   if (it.kind !== "short" && !PUB_TEXT_PF.includes(pf)) return { off: `Text posts for ${PF_NAME[pf]} are posted by hand` };
   const status = it.platforms[pf].publish?.status;
@@ -1248,6 +1365,8 @@ function readyCard(it, pf) {
       ${it.video ? `<div class="rvid"><video controls preload="metadata" src="${esc(it.video)}"></video>
         <a class="btn small" href="${esc(it.video)}" download="${esc(it.slug)}.mp4">Download video</a></div>` : ""}</div>
     ${pubRow(id, pf, v)}
+    ${(it.images || []).length ? `<div class="slides small">${it.images.map((u, i) => `<a href="${esc(u)}" download="${esc(it.slug)}-slide-${i + 1}.png" title="Download slide ${i + 1}"><img src="${esc(u)}" alt="Slide ${i + 1}" loading="lazy"></a>`).join("")}</div>
+      <p class="muted small">Post the 7 slides as one Instagram carousel, in this order. Click a slide to download it.</p>` : it.type === "carousel" ? `<p class="hint muted">The slides are not made yet. Open the post and click “Make the slides”.</p>` : ""}
     <div class="rtexts">${v.texts.map((t, i) => `<div class="rtext"><div class="rtext-h">${esc(t.label)}
         <button class="btn small" data-ract="copy" ${at} data-i="${i}">${copyLabel()}</button></div>
         <pre>${esc(t.text)}</pre></div>`).join("")}</div>

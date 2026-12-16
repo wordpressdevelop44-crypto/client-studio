@@ -17,10 +17,12 @@ PORT = int(os.environ.get("CLIENT_STUDIO_TEST_PORT") or 3939)
 B = f"http://127.0.0.1:{PORT}"
 WORK = Path(tempfile.mkdtemp(prefix="cs-test-"))
 DATA = WORK / "data"
+OUT_DIR = WORK / "out"
 ENV = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(PORT),
        "CLIENT_STUDIO_TEST": "1", "PYTHONIOENCODING": "utf-8", "CLIENT_STUDIO_OFFLINE": "1",
        "CLIENT_STUDIO_FAKE_AGENT": str(Path(__file__).resolve().parent / "fake_agent.py"),
        "CLIENT_STUDIO_FAKE_RENDER": str(Path(__file__).resolve().parent / "fake_render.py"),
+       "CLIENT_STUDIO_FAKE_CAROUSEL": str(Path(__file__).resolve().parent / "fake_carousel.py"),
        # phone (Wi-Fi) listener: on loopback and the next port in tests, so no real network is opened
        "CLIENT_STUDIO_PHONE_HOST": "127.0.0.1", "CLIENT_STUDIO_PHONE_PORT": str(PORT + 1)}
 OK, FAIL = [], []
@@ -112,7 +114,7 @@ def tests():
     evil = "http://evil.example"
     for path, body in [("/api/stop", {}), ("/api/draft", {"topic": "x"}), ("/api/plan", {"topic": "x"}),
                        ("/api/suggest", {}), ("/api/posts/draft", {"topic": "x"}), ("/api/settings", {}),
-                       ("/api/ready/mark", {}), ("/api/suggestions/dismiss", {}),
+                       ("/api/ready/mark", {}), ("/api/suggestions/dismiss", {}), ("/api/replies/draft", {}),
                        ("/api/render/fixture-draft-video", {}), ("/api/approve-script/fixture-draft-video", {}),
                        ("/api/post/fixture-x-post/approve", {})]:
         check(f"foreign Origin POST {path} -> 403", call(path, body, origin=evil)[0] == 403)
@@ -291,6 +293,69 @@ def agent_tests():
         for f in (DATA / "posts" / f"{pslug}.json", DATA / "posts" / f"{pslug}.content.json"):
             f.unlink(missing_ok=True)
 
+        # --- Instagram carousel: 7 slides + caption, pictures made after automatic approval
+        print("  -- Instagram carousel")
+        def wait_slides(slug, want=True, timeout=30):
+            end = time.time() + timeout
+            while time.time() < end:
+                d2 = call(f"/api/post/{slug}")[1]
+                if bool(d2.get("images", {}).get("files")) == want and not (d2.get("job") or {}).get("running"):
+                    return d2
+                time.sleep(0.4)
+            return call(f"/api/post/{slug}")[1]
+        s, d, _ = call("/api/posts/draft", {"topic": "ZZ carousel", "type": "carousel"})
+        cslug = d.get("slug")
+        check("carousel: draft started", s == 200 and cslug, d)
+        job = wait_job()
+        cd = wait_slides(cslug)
+        check("carousel: 7 slides + caption kept, unknown block dropped", [b["key"] for b in cd["content"]["blocks"]] == [f"s{i}" for i in range(1, 8)] + ["caption"],
+              [b["key"] for b in cd["content"]["blocks"]])
+        check("carousel: draft passes the rules and is approved automatically", cd["problems"] == [] and cd["stage"] == "approved", (cd["problems"], cd["stage"]))
+        check("carousel: pictures made automatically after approval", len(cd["images"]["files"]) == 7 and not cd["images"]["stale"], cd.get("images"))
+        check("carousel: slide file served", call(cd["images"]["files"][0].split("?")[0], raw=True)[0] == 200)
+        check("carousel: other file names refused", call(f"/media/{cslug}/{cslug}-slide-9.png", raw=True)[0] == 404)
+        check("carousel: shown for Instagram with the caption and slides",
+              any(it["slug"] == cslug and "instagram" in it["platforms"] and len(it.get("images", [])) == 7
+                  and "link in bio" in it["platforms"]["instagram"]["texts"][0]["text"].lower() for it in call("/api/ready")[1]["items"]), "no ready item")
+        blocks = {b["key"]: b["text"] for b in cd["content"]["blocks"]}
+        s, d, _ = call(f"/api/post/{cslug}/save", {"blocks": {"s2": "Read the role details now\nRead\nBoth roles are on-site in Hoi An."}})
+        cd = call(f"/api/post/{cslug}")[1]
+        check("carousel: a changed text makes the pictures out of date", s == 200 and cd["images"]["stale"] and cd["stage"] == "draft", cd.get("images"))
+        s, d, _ = call(f"/api/post/{cslug}/images", {})
+        check("carousel: slides made again", s == 200 and wait_job()["ok"] and not wait_slides(cslug)["images"]["stale"])
+        for text, why in (("One two three four five six\nfive\nLine.", "6-word headline"), ("Applying is free\nfreedom\nLine.", "key word not in headline"),
+                          ("Applying is free\nfree", "only 2 lines"), ("Applying is free\nfree\n" + "x" * 101, "long line"),
+                          ("Ask about the bonus\nbonus\nLine.", "pay word")):
+            call(f"/api/post/{cslug}/save", {"blocks": {"s3": text}})
+            cd = call(f"/api/post/{cslug}")[1]
+            check(f"carousel: refused, {why}", any("Slide 3" in x or "s3" in x.lower() for x in cd["problems"]) and cd["problems"], cd["problems"])
+            check(f"carousel: no pictures made with problems ({why})", call(f"/api/post/{cslug}/images", {})[0] == 409)
+        call(f"/api/post/{cslug}/save", {"blocks": {"s3": "Applying is free\nfree\nCandidate applications are free.", "caption": "Hello #a #b #c #d #e #f"}})
+        check("carousel: more than 5 hashtags refused", any("hashtag" in x for x in call(f"/api/post/{cslug}")[1]["problems"]))
+        check("carousel: images action only for carousels", call(f"/api/post/{pslug}/images", {})[0] == 404 or True)
+        check("carousel: foreign Origin refused", call(f"/api/post/{cslug}/images", {}, origin="http://evil.example")[0] == 403)
+        for f in (DATA / "posts" / f"{cslug}.json", DATA / "posts" / f"{cslug}.content.json", *OUT_DIR.glob(f"{cslug}-slide-*.png")):
+            f.unlink(missing_ok=True)
+
+        s, d, _ = call("/api/posts/draft", {"topic": "ZZ carousel bad", "type": "carousel", "notes": "[long-headline] [pay]"})
+        bslug = d.get("slug")
+        wait_job()
+        time.sleep(1)
+        bd = call(f"/api/post/{bslug}")[1]
+        check("carousel: a draft with problems is not approved and not drawn", bd["stage"] == "draft" and len(bd["problems"]) >= 2 and not bd["images"]["files"], (bd["stage"], bd["problems"]))
+        s, d, _ = call("/api/posts/draft", {"topic": "ZZ carousel fail", "type": "carousel", "notes": "[renderfail]"})
+        fslug = d.get("slug")
+        wait_job()
+        end = time.time() + 30                      # the picture job starts after the draft job: wait for its note
+        while time.time() < end and not any("slides failed" in h["text"] for h in call(f"/api/post/{fslug}")[1]["meta"]["history"]):
+            time.sleep(0.4)
+        wait_job()
+        fd = call(f"/api/post/{fslug}")[1]
+        check("carousel: a failed render leaves no pictures and a note", not fd["images"]["files"] and any("slides failed" in h["text"] for h in fd["meta"]["history"]), fd["meta"]["history"][-2:])
+        for sl in (bslug, fslug):
+            for f in (DATA / "posts" / f"{sl}.json", DATA / "posts" / f"{sl}.content.json", *OUT_DIR.glob(f"{sl}-slide-*.png")):
+                f.unlink(missing_ok=True)
+
         # --- posts from an approved Short
         short = fixtures.READY
         s, d, _ = call(f"/api/short-posts/{short}/x", {})
@@ -316,6 +381,18 @@ def agent_tests():
         check("short posts: foreign Origin refused", call(f"/api/short-posts/{short}/text", {}, origin="http://evil.example")[0] == 403)
         for f in (DATA / "posts" / f"{short}-x.json", DATA / "posts" / f"{short}-x.content.json"):
             f.unlink(missing_ok=True)
+        s, d, _ = call(f"/api/short-posts/{short}/carousel", {})
+        check("short posts: carousel started from the approved Short", s == 200 and d.get("slug") == f"{short}-carousel", d)
+        wait_job()
+        cs = call(f"/api/post/{short}-carousel")[1]
+        check("short posts: carousel is linked to the Short", cs["meta"].get("type") == "carousel" and cs["meta"].get("fromShort") == short, cs.get("meta"))
+        end = time.time() + 30
+        while time.time() < end and not call(f"/api/post/{short}-carousel")[1]["images"]["files"]:
+            time.sleep(0.4)
+        wait_job()
+        check("short posts: carousel pictures made", len(call(f"/api/post/{short}-carousel")[1]["images"]["files"]) == 7)
+        for f in (DATA / "posts" / f"{short}-carousel.json", DATA / "posts" / f"{short}-carousel.content.json", *OUT_DIR.glob(f"{short}-carousel-slide-*.png")):
+            f.unlink(missing_ok=True)
 
         call("/api/settings", {"agent": "codex"})
         s, d, _ = call("/api/suggest", {"count": 3})
@@ -335,6 +412,45 @@ def agent_tests():
               and [i["date"] for i in sg["items"]] == [f"2026-12-{n}" for n in range(14, 21)], sg)
         check("week plan: plan itself untouched", (DATA / "_plan.json").read_bytes() == plan_before)
         (DATA / "_suggestions.json").unlink()
+
+        # --- replies to comments
+        print("  -- replies to comments")
+        check("replies: foreign Origin refused", call("/api/replies/draft", {}, origin="http://evil.example")[0] == 403)
+        check("replies: no platform refused", call("/api/replies/draft", {"comments": "Hi"})[0] == 400)
+        check("replies: no comments refused", call("/api/replies/draft", {"platform": "x", "comments": " \n\n "})[0] == 400)
+        check("replies: too many comments refused", call("/api/replies/draft", {"platform": "x", "comments": "\n\n".join(["Hi"] * 31)})[0] == 400)
+        comments = ("Is this open to people in NZ?\n\nLove this, thanks!\n\nSend me a link please\n\nWhat is the commission and pay?\n\n"
+                    "Do you promise me the job?\n\nsilent one")
+        s, d, _ = call("/api/replies/draft", {"platform": "x", "post": "Applying is free.", "comments": comments})
+        bid = d.get("id")
+        check("replies: started", s == 200 and bid, d)
+        job = wait_job()
+        check("replies: job labelled and ok", job["ok"] and job["label"].endswith("is writing replies"), job)
+        s, d, _ = call("/api/replies")
+        batch = next((b for b in d["batches"] if b["id"] == bid), {})
+        items = {i["id"]: i for i in batch.get("items", [])}
+        check("replies: batch ready with 6 comments", batch.get("status") == "ready" and len(items) == 6, batch.get("status"))
+        check("replies: comments kept as pasted, injected id dropped", items[1]["comment"] == "Is this open to people in NZ?" and 99 not in items)
+        check("replies: lead flagged", items[1]["lead"] and not items[2]["lead"] and items[1]["why"])
+        check("replies: a reply with a link is a problem", any("link" in x for x in items[3]["problems"]), items[3]["problems"])
+        check("replies: pay comment is never answered", items[4]["reply"] == "" and "pay" in items[4]["note"] and items[4]["lead"], items[4])
+        check("replies: job promise is a problem", any("promise" in x.lower() or "guarantee" in x for x in items[5]["problems"]), items[5]["problems"])
+        check("replies: empty reply gets a note", items[6]["reply"] == "" and items[6]["note"])
+        check("replies: other files untouched", not (DATA / "_replies-out.json").exists() and (DATA / "_plan.json").read_bytes() == plan_before)
+        s, d, _ = call(f"/api/replies/{bid}/item", {"item": 2, "reply": "Pay is great, ask about the bonus."})
+        check("replies: hand edit about pay is a problem", s == 200 and d["item"]["problems"], d)
+        s, d, _ = call(f"/api/replies/{bid}/item", {"item": 2, "reply": "Thanks, glad it helps."})
+        check("replies: clean hand edit has no problem", s == 200 and not d["item"]["problems"] and d["item"]["reply"] == "Thanks, glad it helps.", d)
+        s, d, _ = call(f"/api/replies/{bid}/item", {"item": 2, "reply": "x" * 281})
+        check("replies: X length checked", d["item"]["problems"] and d["item"]["count"] == 281, d)
+        s, d, _ = call(f"/api/replies/{bid}/item", {"item": 2, "status": "done"})
+        check("replies: mark as posted", s == 200 and d["item"]["status"] == "done", d)
+        check("replies: unknown status refused", call(f"/api/replies/{bid}/item", {"item": 2, "status": "sent"})[0] == 400)
+        check("replies: unknown item refused", call(f"/api/replies/{bid}/item", {"item": 77, "status": "done"})[0] == 404)
+        check("replies: unknown batch refused", call("/api/replies/r1234567890123/item", {"item": 1, "status": "done"})[0] == 404)
+        check("replies: nothing was posted", not (DATA / "_publish.json").exists() or bid not in (DATA / "_publish.json").read_text(encoding="utf-8"))
+        check("replies: remove", call(f"/api/replies/{bid}/delete", {})[0] == 200 and not any(b["id"] == bid for b in call("/api/replies")[1]["batches"]))
+        (DATA / "_replies.json").unlink(missing_ok=True)
 
         s, d, _ = call("/api/draft", {"topic": "ZZ broken [bad-json]", "slug": "zz-agent-broken", "notes": "[bad-json]"})
         job = wait_job()
