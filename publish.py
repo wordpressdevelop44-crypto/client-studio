@@ -115,6 +115,8 @@ class Publisher:
     def blocked(self, key, pf, item, sha=None):
         """Why this platform cannot be published now, or None."""
         r = self.rec(key, pf)
+        if item.get("hold"):
+            return "On hold for review."
         if item["platforms"][pf]["posted"]:
             return "Already posted."
         if r.get("status") in ACTIVE:
@@ -165,10 +167,12 @@ class Publisher:
         return problems, warnings
 
     def prepare(self, key):
+        item = self.ready_item(key)
+        if item and item.get("hold"):
+            raise ValueError("This is on hold for review. Release the hold first.")
         conn = self.connections()
         if not conn:
             raise ValueError("No account is connected yet. Open Settings > Connections.")
-        item = self.ready_item(key)
         if not item:
             raise ValueError("This is not ready to post.")
         pfs = [p for p in self.platforms_of(key) if p in item["platforms"] and p in conn]

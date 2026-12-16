@@ -22,6 +22,10 @@ BUILTIN = [
     {"id": "xlink", "auto": True, "text": "X: the link goes only in the first reply",
      "ai": "X: no link in the posts themselves, only in the first reply (`reply` / `xReply`)."},
     {"id": "hashtags", "auto": True, "text": "Instagram: max 5 hashtags", "ai": "Instagram: max 5 hashtags."},
+    {"id": "british", "auto": True, "text": "British English: British spelling and everyday words (organise, colour, holiday, CV)",
+     "ai": "British English throughout, in the script, on-screen text and every caption: British spelling (organise, recognise, colour, "
+           "behaviour, centre, programme, travelling, cancelled) and everyday words (holiday not vacation, flat not apartment, "
+           "mobile not cell phone, CV not resume, film not movie). Dates as 24 November 2026."},
     {"id": "tone", "auto": False, "text": "English, plain and honest: no hype, no clickbait",
      "ai": "English. Plain and honest, no hype, no clickbait."},
 ]

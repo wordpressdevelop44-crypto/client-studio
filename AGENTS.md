@@ -144,6 +144,17 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   (`GET /api/report`): Shorts/posts whose history has "Video approved…" / "Post approved…" in the window (and are still ready) with their platforms; replies that can be copied
   (text, no problem) and leads in `ready` reply batches; lines from the history entry "Voice check: N of M line(s) rewritten" (**keep that wording: the report parses it**); platform posts marked
   or published by a person (`_posted.json` dates). Nothing is stored for it and nothing is started or posted by it.
+- **British English** (`spelling.py`, rule `british` in `rules.BUILTIN`, 2026-12-16, client request): the rule text goes to every agent prompt (British spelling and
+  everyday words: organise, colour, holiday not vacation, flat not apartment, CV not resume). `spelling.find(text)` lists American spellings (-ize / -our / -re families,
+  doubled l, a few everyday words) as `(american, british)`. It is a **warning only**: `text_rules()` adds it for posts, captions, carousels and replies, and
+  `GET /api/video/<slug>` returns `spelling` (script, on-screen text and captions) which the Script step shows. It never stops a run and never rewrites a line.
+  Removing the rule in Settings switches the prompt text and the check off. Tried with the real Antigravity: with the rule on an American-worded topic came out in British
+  English; with it off the agent wrote "apartment". Not built: choosing the voice accent for the video (the voice is still `en-US-AndrewMultilingualNeural`; free `en-GB`
+  voices exist, the client has not chosen yet).
+- **Hold for review** (2026-12-16, client request: keep three Shorts unpublished until he has looked at them): `state.hold` (Short) / `meta.hold` (post) = `{at, note}`,
+  set by `POST /api/hold {kind, slug, hold, note?}` (buttons "Hold for review" / "Release" on the Short and post pages, shown on the platform cards). A held item cannot be
+  published (`publish.prepare` and `blocked()` refuse it, also a confirmation made before the hold), gets no time in the schedule (`schedule_set` refuses, slots show
+  "On hold", they are never due, "Plan the week" skips it). Nothing else changes: marking as posted by hand still works. The hold is written in the history.
 - **Fact sources**: any public http(s) website (`check_source` refuses local and private addresses). `source_hosts()` = sites whose pages may be
   captured, suggested or fetched; `make_video.py` reads the same list from Settings.
 - Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).
@@ -264,8 +275,8 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 465 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
-python tests\test_publish.py     # 114 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
+python tests\test_server.py      # 489 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_publish.py     # 122 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
 python tests\test_youtube.py     # 62 checks; the same for YouTube against tests/fake_youtube.py
 python tests\test_buffer.py      # 68 checks; X, LinkedIn and TikTok against tests/fake_buffer.py
 python tests\demo_publish.py     # try the Publish window by hand: http://127.0.0.1:3940/#/social, nothing is posted

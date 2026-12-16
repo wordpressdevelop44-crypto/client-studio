@@ -1148,6 +1148,92 @@ def schedule_tests():
     (DATA / "_schedule.json").unlink(missing_ok=True)
 
 
+def british_tests():
+    sys.path.insert(0, str(STUDIO))
+    import spelling as sp
+    print("\n== P. British English check (a warning, never a stop)")
+    us = "We organize and recognize the colorful center. A traveling vacation, a canceled movie, the gray apartment. Customize your cell phone."
+    found = dict(sp.find(us))
+    check("british: American spellings and words found", all(found.get(k) == v for k, v in (
+        ("organize", "organise"), ("recognize", "recognise"), ("colorful", "colourful"), ("center", "centre"), ("traveling", "travelling"),
+        ("vacation", "holiday"), ("canceled", "cancelled"), ("movie", "film"), ("gray", "grey"), ("apartment", "flat"),
+        ("Customize", "Customise"), ("cell phone", "mobile phone"))), found)
+    ok = ("We organise and recognise the colourful centre. A travelling holiday, a cancelled film, the grey flat. The size of the prize, "
+          "a parking meter, the colon, a labour of love, the programme, a licence, the CV. Priority and authority.")
+    check("british: British English and look-alikes are left alone", sp.find(ok) == [], sp.find(ok))
+    check("british: capital letters kept", sp.find("Color matters.") == [("Color", "Colour")])
+    # in a real post: a warning, the post can still be saved and approved
+    s, d, _ = call("/api/posts/draft", {"topic": "ZZ british post", "type": "x"})
+    slug = d.get("slug")
+    wait_job(60)
+    s, d, _ = call(f"/api/post/{slug}/save", {"blocks": {"x2": "We organize the center today.\nCurious?"}})
+    w = call(f"/api/post/{slug}")[1]
+    check("british: a post with American spelling gets a warning, no problem", s == 200 and any("organize" in x and "organise" in x for x in w["warnings"])
+          and not any("organize" in x for x in w["problems"]), (w["warnings"], w["problems"]))
+    check("british: the post can still be approved", call(f"/api/post/{slug}/approve", {})[0] == 200)
+    # in a Short: the script page shows the notes
+    br = json.loads((WORK / "briefs" / f"{fixtures.READY}.json").read_text(encoding="utf-8-sig"))
+    br["scenes"][0]["voiceover"] += " Organize your vacation."
+    (WORK / "briefs" / f"{fixtures.READY}.json").write_text(json.dumps(br), encoding="utf-8")
+    d = call(f"/api/video/{fixtures.READY}")[1]
+    check("british: the Short page lists the American spellings", {"organize", "vacation"} <= {x["us"].lower() for x in d["spelling"]}, d["spelling"])
+    # the rule can be switched off in Settings
+    rules_now = call("/api/settings")[1]["settings"]["rules"]
+    call("/api/settings", {"rules": {**rules_now, "removed": rules_now["removed"] + ["british"]}})
+    check("british: switched off = no notes", call(f"/api/video/{fixtures.READY}")[1]["spelling"] == []
+          and not any("organize" in x for x in call(f"/api/post/{slug}")[1]["warnings"]))
+    call("/api/settings", {"rules": rules_now})
+    check("british: the rule is in the list and on by default", any(r["id"] == "british" for r in call("/api/settings")[1]["builtinRules"])
+          and "british" not in call("/api/settings")[1]["settings"]["rules"]["removed"])
+    br["scenes"][0]["voiceover"] = br["scenes"][0]["voiceover"].replace(" Organize your vacation.", "")
+    (WORK / "briefs" / f"{fixtures.READY}.json").write_text(json.dumps(br), encoding="utf-8")
+    call(f"/api/post/{slug}/unapprove", {})
+
+
+def hold_tests():
+    print("\n== Q. Hold for review (keep it unpublished until someone has looked at it)")
+    key = {"kind": "short", "slug": fixtures.READY}
+    check("hold: foreign Origin refused", call("/api/hold", {**key, "hold": True}, origin="http://evil.example")[0] == 403)
+    check("hold: unknown Short", call("/api/hold", {"kind": "short", "slug": "no-such-short", "hold": True})[0] == 404)
+    check("hold: unknown kind", call("/api/hold", {"kind": "video", "slug": fixtures.READY, "hold": True})[0] == 404)
+    call("/api/schedule/plan", {})
+    s, d, _ = call("/api/hold", {**key, "hold": True, "note": "Waiting for the client"})
+    check("hold: set with a note", s == 200 and d["hold"]["note"] == "Waiting for the client", d)
+    it = next(x for x in call("/api/ready")[1]["items"] if x["slug"] == fixtures.READY)
+    check("hold: ready item and Short carry it", it["hold"]["note"] == "Waiting for the client"
+          and call(f"/api/video/{fixtures.READY}")[1]["state"]["hold"]["note"] == "Waiting for the client")
+    check("hold: written in the history", any("Put on hold for review" in h["text"] for h in call(f"/api/video/{fixtures.READY}")[1]["state"]["history"]))
+    sc = call("/api/schedule")[1]
+    mine = [x for x in sc["slots"] if x["slug"] == fixtures.READY]
+    check("hold: its slots show as held and are never due", mine and all(x["status"] == "held" for x in mine) and not any(
+        x["status"] in ("due", "overdue") for x in mine), mine)
+    check("hold: it is not in the list to plan", not any(x["slug"] == fixtures.READY for x in sc["unscheduled"]))
+    s, d, _ = call("/api/schedule/set", {**key, "platform": "youtube", "at": "2031-01-01 10:00"})
+    check("hold: no new time can be set", s == 400 and "hold" in d["error"].lower(), (s, d))
+    call("/api/schedule/clear", {**key, "platform": "youtube"})
+    call("/api/schedule/clear", {**key, "platform": "x"})
+    n = call("/api/schedule/plan", {})[1]
+    check("hold: Plan the week skips it", n["planned"] == 0 and not any(x["slug"] == fixtures.READY for x in call("/api/schedule")[1]["slots"]), n)
+    # a post can be held too
+    s, d, _ = call("/api/posts/draft", {"topic": "ZZ hold post", "type": "x"})
+    pslug = d.get("slug")
+    wait_job(60)
+    call(f"/api/post/{pslug}/approve", {})
+    s, d, _ = call("/api/hold", {"kind": "post", "slug": pslug, "hold": True})
+    check("hold: a post can be held", s == 200 and call(f"/api/post/{pslug}")[1]["meta"].get("hold"), d)
+    check("hold: held post is flagged in the ready list", next(x for x in call("/api/ready")[1]["items"] if x["slug"] == pslug).get("hold"))
+    check("hold: setting it twice changes nothing", call("/api/hold", {"kind": "post", "slug": pslug, "hold": True})[0] == 200
+          and sum("Put on hold" in h["text"] for h in call(f"/api/post/{pslug}")[1]["meta"]["history"]) == 1)
+    s, d, _ = call("/api/hold", {"kind": "post", "slug": pslug, "hold": False})
+    check("hold: released post", s == 200 and not call(f"/api/post/{pslug}")[1]["meta"].get("hold"), d)
+    s, d, _ = call("/api/hold", {**key, "hold": False})
+    check("hold: released", s == 200 and not call(f"/api/video/{fixtures.READY}")[1]["state"].get("hold")
+          and any("Released from hold" in h["text"] for h in call(f"/api/video/{fixtures.READY}")[1]["state"]["history"]), d)
+    check("hold: after release it can be planned again", call("/api/schedule/plan", {})[1]["planned"] >= 1)
+    (DATA / "_schedule.json").unlink(missing_ok=True)
+    call(f"/api/post/{pslug}/unapprove", {})
+
+
 def report_tests():
     import datetime
     sys.path.insert(0, str(STUDIO))
@@ -1325,6 +1411,8 @@ if __name__ == "__main__":
         voice_tests()
         schedule_tests()
         report_tests()
+        british_tests()
+        hold_tests()
         phone_tests()
     finally:
         proc.terminate()

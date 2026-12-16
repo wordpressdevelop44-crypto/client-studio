@@ -24,6 +24,7 @@ import report
 import rules
 import schedule
 import secretbox
+import spelling
 import wording
 
 HOST = "127.0.0.1"                                   # never anything else: local only
@@ -159,7 +160,7 @@ def summary(slug):
         mtime = (cand_dir(slug) / "_compare.json").stat().st_mtime
     return {"slug": slug, "title": brief.get("title") or (st.get("request") or {}).get("topic") or slug, "stage": stage,
             "stageLabel": "Choose a draft" if choose else STAGE_LABEL[stage], "missingPhotos": missing,
-            "choose": choose, "updated": mtime, "job": job_info(slug), "auto": st.get("auto")}
+            "choose": choose, "updated": mtime, "job": job_info(slug), "auto": st.get("auto"), "hold": st.get("hold")}
 
 
 def list_slugs():
@@ -169,6 +170,22 @@ def list_slugs():
         slugs |= {p.parent.name for p in CAND.glob("*/_compare.json")
                   if SLUG_RE.match(p.parent.name) and (read_json(p, {}) or {}).get("kind") == "draft"}
     return sorted(slugs)
+
+
+def british_notes(brief):
+    """American spellings in the script, the on-screen text and the captions of a Short: [{us, uk}] (a warning, never a stop)."""
+    if not rule_on("british"):
+        return []
+    seen, out = set(), []
+
+    def look(line):
+        for us, uk in spelling.find(line):
+            if (us, uk) not in seen:
+                seen.add((us, uk))
+                out.append({"us": us, "uk": uk, "line": line.strip()[:120]})
+        return line
+    wording.change_lines("short", brief, look)
+    return out
 
 
 def detail(slug):
@@ -196,7 +213,7 @@ def detail(slug):
               "hasVideo": (OUT / f"{slug}.mp4").exists(),
               "hasSheet": (OUT / f"{slug}-qc.jpg").exists(),
               "approvedCopies": sorted(p.name for p in OUT.glob(f"{slug}-approved-v*.mp4")),
-              "shortPosts": short_posts(slug)})
+              "shortPosts": short_posts(slug), "spelling": british_notes(brief)})
     return s
 
 
@@ -1790,6 +1807,8 @@ def text_rules(label, t):
     warnings += [f"{label}: “{line.strip()[:60]}” has a price. Say about / advertised / listed."
                  for line in (t.splitlines() if rule_on("prices") else []) if MONEY_RE.search(line) and not HEDGE_RE.search(line)]
     warnings += [f"{label} uses “{w}”, a word to avoid (Settings > Writing voice)." for w in wording.hits(get_settings()["voice"]["avoid"], t)]
+    if rule_on("british"):
+        warnings += spelling.warnings(label, t)
     return problems, warnings
 
 
@@ -1897,7 +1916,7 @@ def post_summary(slug):
         stage = "approved" if status == "approved" else "draft"
     mtime = max([p.stat().st_mtime for p in (post_meta_path(slug), post_content_path(slug)) if p.exists()] or [0])
     return {"slug": slug, "title": (content or {}).get("title") or meta.get("title") or slug, "type": meta.get("type", "x"),
-            "stage": stage, "stageLabel": POST_STAGE[stage], "updated": mtime, "job": j}
+            "stage": stage, "stageLabel": POST_STAGE[stage], "updated": mtime, "job": j, "hold": meta.get("hold")}
 
 
 def list_posts():
@@ -2234,7 +2253,7 @@ def ready_items():
         if len(plats.get("youtube", [])) == 1 and plats.get("facebook"):      # the posting pack has only a title for YouTube
             plats["youtube"].append({"label": "YouTube description", "text": plats["facebook"][0]["text"]})
         items.append({"kind": "short", "slug": slug, "title": s["title"], "type": "short", "route": f"shorts/{slug}",
-                      "video": f"/media/{slug}/{slug}.mp4", "updated": s["updated"], "platforms": plats})
+                      "video": f"/media/{slug}/{slug}.mp4", "updated": s["updated"], "platforms": plats, "hold": s["hold"]})
     for slug in list_posts():
         s = post_summary(slug)
         if s["stage"] != "approved":
@@ -2248,7 +2267,7 @@ def ready_items():
             if pf:
                 plats.setdefault(pf, []).append({"label": labels.get(k, k), "text": blk.get("text", "")})
         items.append({"kind": "post", "slug": slug, "title": s["title"], "type": s["type"], "route": f"posts/{slug}",
-                      "video": None, "updated": s["updated"], "platforms": plats,
+                      "video": None, "updated": s["updated"], "platforms": plats, "hold": s["hold"],
                       **({"images": carousel_images(slug, post_meta(slug), content)["files"]} if s["type"] == "carousel" else {})})
     for it in items:
         rec = posted.get(f"{it['kind']}:{it['slug']}", {})
@@ -2318,10 +2337,11 @@ def schedule_view():
             continue                       # no longer ready (approval removed, deleted): the slot is not shown
         have.add((sl["kind"], sl["slug"], sl["platform"]))
         slots.append({**sl, "title": it["title"], "type": it["type"], "route": it["route"],
-                      "status": schedule.status_of(sl["at"], now, v["posted"]), "posted": v["posted"]})
+                      "status": "held" if it.get("hold") and not v["posted"] else schedule.status_of(sl["at"], now, v["posted"]),
+                      "posted": v["posted"], "hold": it.get("hold")})
     left = [{"kind": it["kind"], "slug": it["slug"], "platform": pf, "title": it["title"], "type": it["type"], "route": it["route"]}
             for it in sorted(items.values(), key=lambda x: x["updated"]) for pf, v in it["platforms"].items()
-            if not v["posted"] and (it["kind"], it["slug"], pf) not in have]
+            if not v["posted"] and not it.get("hold") and (it["kind"], it["slug"], pf) not in have]
     return {"now": schedule.fmt(now), "slots": slots, "unscheduled": left, "times": schedule.DEFAULT_TIMES,
             "due": sum(1 for x in slots if x["status"] in ("due", "overdue"))}
 
@@ -2344,11 +2364,50 @@ def schedule_set(kind, slug, platform, at):
         raise ValueError("This item is not ready for that platform.")
     if item["platforms"][platform]["posted"]:
         raise ValueError("This is already posted.")
+    if item.get("hold"):
+        raise ValueError("This is on hold for review. Release the hold before you give it a time.")
     when = schedule.fmt(schedule.parse_at(at))
     with SCHEDULE_LOCK:
         slots = [x for x in schedule_slots() if (x["kind"], x["slug"], x["platform"]) != (kind, slug, platform)]
         schedule_save(slots + [{"kind": kind, "slug": slug, "platform": platform, "at": when}])
     return when
+
+
+# ------------------------------------------------------- hold for review ----
+# state.hold (Short) / meta.hold (post) = {"at", "note"}: a person keeps it unpublished until it has been reviewed (for example by the client).
+# A held item cannot be published (publish.py), gets no time in the schedule, and is not planned by "Plan the week". Nothing else changes.
+def hold_set(kind, slug, on, note=""):
+    if kind not in ("short", "post") or not SLUG_RE.match(slug or ""):
+        raise ValueError("Unknown Short or post.")
+    note = " ".join(str(note or "").split())[:200]
+    when = {"at": time.strftime("%Y-%m-%d %H:%M"), "note": note}
+    text = ("Put on hold for review" + (f": {note}" if note else "")) if on else "Released from hold"
+    with STATE_LOCK:
+        if kind == "short":
+            if not (BRIEFS / f"{slug}.json").exists():
+                raise ValueError("Unknown Short or post.")
+            st = get_state(slug)
+            if bool(st.get("hold")) == bool(on):
+                return st.get("hold")
+            if on:
+                st["hold"] = when
+            else:
+                st.pop("hold", None)
+            save_state(slug, st)
+            log_event(slug, text)
+        else:
+            meta = post_meta(slug)
+            if meta is None:
+                raise ValueError("Unknown Short or post.")
+            if bool(meta.get("hold")) == bool(on):
+                return meta.get("hold")
+            if on:
+                meta["hold"] = when
+            else:
+                meta.pop("hold", None)
+            write_json(post_meta_path(slug), meta)
+            post_log(slug, text)
+    return when if on else None
 
 
 def schedule_clear(kind, slug, platform):
@@ -2880,6 +2939,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(str(e))
             write_json(SETTINGS_PATH, st)
             return self.send_json({"ok": True, "settings": st})
+        if parts == ["api", "hold"]:
+            b = self.json_body()
+            try:
+                return self.send_json({"ok": True, "hold": hold_set(b.get("kind"), b.get("slug"), bool(b.get("hold")), b.get("note"))})
+            except ValueError as e:
+                return self.fail(str(e), 404 if "Unknown" in str(e) else 400)
         if parts == ["api", "schedule", "plan"]:
             made, left = schedule_plan_week()
             return self.send_json({"ok": True, "planned": made, "left": left})

@@ -228,6 +228,8 @@ function scriptCard(d) {
   const facts = (b.facts || []).map((f) => `<tr><td>${esc(f.claim)}</td><td class="muted">${esc(f.source)}</td></tr>`).join("");
   const sources = (b.sources || []).map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.name)}</a> <span class="muted">(checked ${esc(s.checked)})</span></li>`).join("");
   return `<section class="card"><h2>Script</h2>
+    ${(d.spelling || []).length ? `<div class="hint warn" role="note"><b>British English check:</b> ${d.spelling.map((x) => `“${esc(x.us)}” → “${esc(x.uk)}”`).join(", ")}.
+      <span class="muted">A warning only: nothing is changed or stopped. Edit the line or ask for a revision.</span></div>` : ""}
     <div class="meta">${FORMAT_NAME[b.format] ? `<span class="chip">Format: ${FORMAT_NAME[b.format]}</span>` : ""}<span class="chip">${(b.scenes || []).length} scenes</span><span class="chip">${words(b)} words · ~${Math.round(words(b) / 2.6)} s</span><span class="chip">Voice: ${esc(b.voice)}</span></div>
     <table><thead><tr><th>#</th><th>Label</th><th>Voiceover</th><th>On-screen text</th></tr></thead><tbody>${scenes}</tbody></table>
     <div class="subh">Facts & sources (must match the source)</div>
@@ -384,6 +386,7 @@ function renderDetail(d) {
     ${shortPicker(d.slug)}
     <div class="steps">${steps}</div>
     ${autoBox(d)}
+    ${holdBar("short", d.slug, d.state.hold, d.title)}
     ${jobBox(d.job)}
     ${page()}
     <div class="step-nav">${back ? `<a class="btn" href="${href(back[0])}">← ${esc(back[1])}</a>` : "<span></span>"}
@@ -526,7 +529,7 @@ function renderDashboard(job) {
 
 /* ----------------------------------------------------- posting schedule */
 const slotOf = (it, pf) => sched.slots.find((x) => x.kind === it.kind && x.slug === it.slug && x.platform === pf);
-const SLOT_LABEL = { scheduled: "Scheduled", due: "Due now", overdue: "Overdue", posted: "Posted" };
+const SLOT_LABEL = { scheduled: "Scheduled", due: "Due now", overdue: "Overdue", posted: "Posted", held: "On hold" };
 const slotWhen = (at) => `${niceDate(at.slice(0, 10))} · ${at.slice(11)}`;
 
 function postingSchedule() {
@@ -1177,6 +1180,21 @@ function slidesCard(d, dirty, running) {
       ${has ? `<button class="btn ghost" data-xact="open-slides">Open folder</button>` : ""}</div></section>`;
 }
 
+/* Hold for review: a person keeps a Short or post unpublished (no Publish, no time in the schedule) until it has been looked at */
+function holdBar(kind, slug, hold, title) {
+  const at = `data-hact="${hold ? "release" : "hold"}" data-kind="${kind}" data-slug="${esc(slug)}" data-title="${esc(title || slug)}"`;
+  return hold ? `<div class="hold-bar on" role="status"><span><b>On hold for review</b> since ${esc(hold.at)}. It cannot be published or scheduled.${hold.note ? ` ${esc(hold.note)}` : ""}</span>
+      <button class="btn small" ${at}>Release</button></div>`
+    : `<div class="hold-bar"><span class="muted small">Keep it unpublished until someone has reviewed it.</span><button class="btn small ghost" ${at}>Hold for review</button></div>`;
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-hact]"); if (!b) return;
+  const on = b.dataset.hact === "hold", name = b.dataset.title;
+  if (!(await ask(on ? `Hold “${name}” for review?\n\nIt cannot be published or given a time in the schedule until you release it. Nothing else changes.`
+    : `Release “${name}”?\n\nIt can be published and scheduled again.`, { ok: on ? "Hold for review" : "Release" }))) return;
+  act(() => post("/api/hold", { kind: b.dataset.kind, slug: b.dataset.slug, hold: on }), on ? "On hold for review" : "Released");
+});
+
 function renderPost(d) {
   const running = d.job?.running;
   if (d.compare && !running) return renderPostCompare(d);
@@ -1193,6 +1211,7 @@ function renderPost(d) {
     <div class="head"><div><div class="eyebrow">${esc(TYPES[d.type])}</div><h1>${esc(d.title)}</h1><div class="slug">${esc(d.slug)}</div>
       ${d.meta?.fromShort ? `<div class="small muted">Made from the Short <a href="#/shorts/${esc(d.meta.fromShort)}">${esc(d.meta.fromShort)}</a></div>` : ""}</div>
       <span class="badge p-${esc(d.stage)}">${esc(d.stageLabel)}</span></div>
+    ${d.meta && d.content ? holdBar("post", d.slug, d.meta.hold, d.title) : ""}
     ${jobBox(d.job)}
     ${!d.content ? (running ? `<p class="muted">${AGENT} is reading the source and writing the post. This page fills in automatically.</p>`
         : `<section class="card"><h2>No draft</h2><p class="muted">The draft was not written (${AGENT} failed or was stopped).</p>
@@ -1310,6 +1329,7 @@ const pubBusy = (pf, status) => status === "processing" ? (PUB_SITE[pf] ? `${PUB
 /* The Publish button is on every platform; it works only where an API is connected. off = why it does not. */
 function pubState(pf, it) {
   if (phoneInfo?.blocked) return { off: "Publishing works only on the computer itself" };
+  if (it.hold) return { off: "On hold for review. Release the hold on the Short or post page to publish it" };
   if (it.type === "carousel") return { off: "Carousels are posted by hand: download the 7 slides and paste the caption" };
   if (!pubOn(pf)) return { off: `${PF_NAME[pf]} is not connected yet`, link: `<a class="small" href="#/settings/connections">Connect it in Settings →</a>` };
   if (it.kind !== "short" && !PUB_TEXT_PF.includes(pf)) return { off: `Text posts for ${PF_NAME[pf]} are posted by hand` };
@@ -1428,7 +1448,7 @@ function readyCard(it, pf) {
       ${it.video ? `<div class="rvid"><video controls preload="metadata" src="${esc(it.video)}"></video>
         <a class="btn small" href="${esc(it.video)}" download="${esc(it.slug)}.mp4">Download video</a></div>` : ""}</div>
     ${pubRow(id, pf, v)}
-    ${v.posted ? "" : slotRow(it, pf)}
+    ${it.hold && !v.posted ? `<div class="hold-note"><span class="slot-chip slot-held">On hold for review</span> <span class="muted small">Not published and no time scheduled.${it.hold.note ? ` ${esc(it.hold.note)}` : ""}</span></div>` : v.posted ? "" : slotRow(it, pf)}
     ${(it.images || []).length ? `<div class="slides small">${it.images.map((u, i) => `<a href="${esc(u)}" download="${esc(it.slug)}-slide-${i + 1}.png" title="Download slide ${i + 1}"><img src="${esc(u)}" alt="Slide ${i + 1}" loading="lazy"></a>`).join("")}</div>
       <p class="muted small">Post the 7 slides as one Instagram carousel, in this order. Click a slide to download it.</p>` : it.type === "carousel" ? `<p class="hint muted">The slides are not made yet. Open the post and click “Make the slides”.</p>` : ""}
     <div class="rtexts">${v.texts.map((t, i) => `<div class="rtext"><div class="rtext-h">${esc(t.label)}
