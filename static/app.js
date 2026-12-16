@@ -598,7 +598,7 @@ document.addEventListener("click", async (e) => {
       const sl = slotOf({ kind, slug }, pf), late = sl && sl.status !== "scheduled";
       const text = [p.postTitle && `Title: ${p.postTitle}`, p.caption, p.reply && `First reply: ${p.reply}`].filter(Boolean).join("\n\n");
       const warn = p.warnings && p.warnings.length ? `\n\nPlease note: ${p.warnings.join(" ")}` : "";
-      if (!(await ask(`Post this automatically on ${PF_NAME[pf]}?\n\n${p.title}\nAccount: ${p.account}\n${late ? "The time has come: it is posted within a minute." : `It is posted by itself on ${slotWhen(p.at)}.`}\n\n${text}${warn}\n\nIf the video, the text, the account or the time changes, or you put it on hold, it is NOT posted. If Client Studio is not running at that time (up to 3 hours late) it is not posted either.`,
+      if (!(await ask(`Post this automatically on ${PF_NAME[pf]}?\n\n${p.title}\nAccount: ${p.account}\n${late ? "The time has come: it is posted within a minute." : `It is posted by itself on ${slotWhen(p.at)}.`}\n\n${text}${warn}\n\nIf the video, the text, the account or the time changes, or you put it on hold, it is NOT posted. If Client Studio is not running at that time, it is posted when you start it within 3 hours; later than that it is not posted.`,
         { ok: late ? "Post now" : "Confirm automatic post" }))) return;
       return act(() => post("/api/publish/slot-confirm", { kind, slug, platform: pf, fp: p.fp }), late ? "Confirmed: posting now" : "Confirmed: it posts by itself at that time");
     }
