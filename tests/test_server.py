@@ -435,6 +435,20 @@ def agent_tests():
         check("replies: a reply with a link is a problem", any("link" in x for x in items[3]["problems"]), items[3]["problems"])
         check("replies: pay comment is never answered", items[4]["reply"] == "" and "pay" in items[4]["note"] and items[4]["lead"], items[4])
         check("replies: job promise is a problem", any("promise" in x.lower() or "guarantee" in x for x in items[5]["problems"]), items[5]["problems"])
+        sys.path.insert(0, str(STUDIO))
+        import replies as rp
+        for t in ("No, applying does not guarantee an interview or a job.", "Applying doesn’t guarantee a job.", "There is no guarantee of a job.",
+                  "We can't guarantee anything.", "Nobody can guarantee a job.", "Not guaranteed, but you can apply."):
+            check(f"replies: a denial is not a promise: {t[:38]}", rp.promises(t) == [], rp.promises(t))
+        for t in ("You'll get the job, I guarantee it.", "Guaranteed interview!", "We cannot guarantee a job, but you'll get the job.",
+                  "Don't worry. We guarantee it.", "You're hired."):
+            check(f"replies: a real promise still stops: {t[:38]}", rp.promises(t) != [], t)
+        s, d, _ = call(f"/api/replies/{bid}/item", {"item": 5, "reply": "No, applying does not guarantee an interview or a job."})
+        it5 = d.get("item", {}) if s == 200 else {}
+        check("replies: the denial can be saved and copied (no problem)", s == 200 and it5.get("problems") == [], (s, str(d)[:200]))
+        s, d, _ = call(f"/api/replies/{bid}/item", {"item": 5, "reply": "I guarantee you the job."})
+        it5 = d.get("item", {}) if s == 200 else {}
+        check("replies: a real promise saved by hand is still a problem", s == 200 and any("guarantee" in x for x in it5.get("problems", [])), (s, str(d)[:200]))
         check("replies: empty reply gets a note", items[6]["reply"] == "" and items[6]["note"])
         check("replies: other files untouched", not (DATA / "_replies-out.json").exists() and (DATA / "_plan.json").read_bytes() == plan_before)
         s, d, _ = call(f"/api/replies/{bid}/item", {"item": 2, "reply": "Pay is great, ask about the bonus."})
@@ -1134,6 +1148,96 @@ def schedule_tests():
     (DATA / "_schedule.json").unlink(missing_ok=True)
 
 
+def report_tests():
+    import datetime
+    sys.path.insert(0, str(STUDIO))
+    import report
+    print("\n== O. One-line run report (counts only, never posts)")
+    now = datetime.datetime(2030, 1, 10, 12, 0)
+    check("report: window starts 7 days back", report.since(now) == "2030-01-03 12:00")
+    check("report: voice lines read from history", report.voice_lines("Voice check: 3 of 5 line(s) rewritten: “a” → “b”") == 3
+          and report.voice_lines("Video approved") == 0 and report.voice_lines(None) == 0)
+    base = {"shorts": 0, "posts": 0, "platform_posts": 0, "replies": 0, "leads": 0, "lines": 0, "posted": 0}
+    check("report: a quiet week", report.sentence(base)[0] == "Last 7 days: nothing posted yet", report.sentence(base)[0])
+    full = {"shorts": 1, "posts": 2, "platform_posts": 6, "replies": 4, "leads": 2, "lines": 1, "posted": 0}
+    check("report: full sentence", report.sentence(full)[0] == "Last 7 days: 1 Short and 2 posts made for 6 platform posts · "
+          "4 replies drafted, 2 leads flagged · 1 line rewritten to the voice · nothing posted yet", report.sentence(full)[0])
+    check("report: posted by the person is counted", report.sentence({**base, "posted": 2})[0].endswith("2 posted by you"))
+
+    s, d, _ = call("/api/report")
+    check("report: empty folder is all zeros", s == 200 and d["shorts"] == d["posts"] == d["replies"] == d["lines"] == d["posted"] == 0, d)
+    stamp = time.strftime("%Y-%m-%d %H:%M")
+    old = (datetime.datetime.now() - datetime.timedelta(days=9)).strftime("%Y-%m-%d %H:%M")
+    path = DATA / f"{fixtures.READY}.json"
+    st = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    st["history"] = [{"at": stamp, "text": "Video approved automatically (render and all QC checks passed)"},
+                     {"at": stamp, "text": "Voice check: 2 of 3 line(s) rewritten: “a” → “b”"},
+                     {"at": old, "text": "Voice check: 5 of 5 line(s) rewritten: “c” → “d”"}]
+    path.write_text(json.dumps(st), encoding="utf-8")
+    (DATA / "_replies.json").write_text(json.dumps({"batches": [
+        {"id": "r1", "platform": "instagram", "post": "", "at": stamp, "status": "ready", "items": [
+            {"id": 1, "comment": "a", "reply": "Thanks!", "lead": True}, {"id": 2, "comment": "b", "reply": "", "lead": False},
+            {"id": 3, "comment": "c", "reply": "Happy to help", "lead": False}]},
+        {"id": "r0", "platform": "x", "post": "", "at": old, "status": "ready", "items": [{"id": 1, "comment": "z", "reply": "Old", "lead": True}]}]}),
+        encoding="utf-8")
+    d = call("/api/report")[1]
+    check("report: a Short approved this week is counted with its platforms", d["shorts"] == 1 and d["platform_posts"] >= 1, d)
+    check("report: voice lines count only this week", d["lines"] == 2, d)
+    check("report: replies with text and leads (old batches left out)", d["replies"] == 2 and d["leads"] == 1, d)
+    check("report: sentence mentions them", "1 Short made" in d["text"] and "2 replies drafted, 1 lead flagged" in d["text"]
+          and "2 lines rewritten" in d["text"] and d["text"].endswith("nothing posted yet"), d["text"])
+    call("/api/ready/mark", {"kind": "short", "slug": fixtures.READY, "platform": "youtube", "posted": True})
+    check("report: a post marked by the person is counted", call("/api/report")[1]["posted"] == 1 and call("/api/report")[1]["text"].endswith("1 posted by you"))
+    call("/api/ready/mark", {"kind": "short", "slug": fixtures.READY, "platform": "youtube", "posted": False})
+    (DATA / "_replies.json").unlink(missing_ok=True)
+
+    # --- the whole thing for real (fake agent and fake render, but the real pipeline): make things, then the report must count them
+    print("  -- the report follows real work")
+    def idle(timeout=120):
+        end = time.time() + timeout
+        while time.time() < end:
+            if not (call("/api/videos")[1].get("job") or {}).get("running"):
+                return
+            time.sleep(0.4)
+    def done(slug):
+        end = time.time() + 120
+        while time.time() < end:
+            dt = call(f"/api/video/{slug}")[1]
+            a = (dt.get("state") or {}).get("auto") or {}
+            if a.get("error") or a.get("step") == "done":
+                idle()
+                return call(f"/api/video/{slug}")[1]
+            time.sleep(0.4)
+    idle()
+    b0 = call("/api/report")[1]
+    s, d, _ = call("/api/draft", {"topic": "ZZ report short", "slug": "zz-report-short", "notes": "[full] [voice]"})
+    dt = done("zz-report-short")
+    check("report flow: the Short went all the way to ready by itself", s == 200 and dt and dt["stage"] == "ready", (dt or {}).get("stage"))
+    b1 = call("/api/report")[1]
+    check("report flow: the Short and the rewritten line are counted", b1["shorts"] == b0["shorts"] + 1 and b1["lines"] == b0["lines"] + 1, (b0, b1))
+    s, d, _ = call("/api/posts/draft", {"topic": "ZZ report post", "type": "x"})
+    idle()
+    pslug = d.get("slug")
+    check("report flow: the post was approved automatically", call(f"/api/post/{pslug}")[1].get("stage") == "approved")
+    b2 = call("/api/report")[1]
+    check("report flow: the post is counted", b2["posts"] == b1["posts"] + 1 and b2["platform_posts"] > b1["platform_posts"], (b1, b2))
+    comments = "Is this open to people in NZ?\n\nLove this, thanks!\n\nSend me a link please\n\nWhat is the commission and pay?\n\nDo you promise me the job?"
+    s, d, _ = call("/api/replies/draft", {"platform": "x", "post": "Applying is free.", "comments": comments})
+    idle()
+    b3 = call("/api/report")[1]
+    check("report flow: only replies that can be copied count (the link and the promise do not)", b3["replies"] == b2["replies"] + 2, (b2["replies"], b3["replies"]))
+    check("report flow: leads (NZ question and the pay question) are counted", b3["leads"] == b2["leads"] + 2, (b2["leads"], b3["leads"]))
+    s, d, _ = call("/api/ready/mark", {"kind": "post", "slug": pslug, "platform": "x", "posted": True})
+    check("report flow: marking the X post as posted worked", s == 200, d)
+    b4 = call("/api/report")[1]
+    check("report flow: what a person marks as posted is counted", b4["posted"] == b3["posted"] + 1 and "posted by you" in b4["text"], b4)
+    check("report flow: nothing else changed by reading the report", call("/api/report")[1] == b4)
+    call("/api/ready/mark", {"kind": "post", "slug": pslug, "platform": "x", "posted": False})
+    for r in call("/api/replies")[1]["batches"]:
+        call(f"/api/replies/{r['id']}/delete", {})
+    shutil.rmtree(WORK / "public" / "images" / "zz-report-short", ignore_errors=True)
+
+
 def phone_tests():
     import http.client, io, zipfile
     print("\n== K. Mobile access over the home Wi-Fi (access code)")
@@ -1220,6 +1324,7 @@ if __name__ == "__main__":
         settings_tests()
         voice_tests()
         schedule_tests()
+        report_tests()
         phone_tests()
     finally:
         proc.terminate()

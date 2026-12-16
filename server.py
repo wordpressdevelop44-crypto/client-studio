@@ -20,6 +20,7 @@ import phone
 import pictures
 import publish
 import replies
+import report
 import rules
 import schedule
 import secretbox
@@ -1473,8 +1474,8 @@ def reply_check(platform, text):
     problems, warnings = text_rules("This reply", text)
     if URL_RE.search(text):
         problems.append("This reply has a link. Replies never have links.")
-    for m in replies.PROMISE_RE.finditer(text):
-        problems.append(f"This reply says “{m.group(0)}”. Never promise a job or an outcome.")
+    for said in replies.promises(text):
+        problems.append(f"This reply says “{said}”. Never promise a job or an outcome.")
     limit = replies.LIMITS[platform]
     count = x_weight(text) if platform == "x" else len(text)
     if count > limit:
@@ -2261,6 +2262,35 @@ def ready_items():
     return sorted(items, key=lambda x: (x["done"], -x["updated"]))
 
 
+# ------------------------------------------------------------- run report ----
+def run_report(now=None):
+    """Counts of the last 7 days for the one-line report on the Dashboard. Only reads; nothing here starts or posts anything."""
+    now = now or datetime.datetime.now()
+    start = report.since(now)
+    made = {}                                         # (kind, slug) -> made in the window (the approval is in the history)
+    lines = 0
+    for slug in list_slugs():
+        hist = get_state(slug).get("history") or []
+        if any(h.get("at", "") >= start and h.get("text", "").startswith("Video approved") for h in hist):
+            made[("short", slug)] = True
+        lines += sum(report.voice_lines(h.get("text")) for h in hist if h.get("at", "") >= start)
+    for slug in list_posts():
+        hist = post_meta(slug).get("history") or []
+        if any(h.get("at", "") >= start and h.get("text", "").startswith("Post approved") for h in hist):
+            made[("post", slug)] = True
+        lines += sum(report.voice_lines(h.get("text")) for h in hist if h.get("at", "") >= start)
+    ready = {(x["kind"], x["slug"]): x for x in ready_items()}
+    items = [ready[k] for k in made if k in ready]
+    batches = [b for b in reply_batches() if b.get("status") == "ready" and b.get("at", "") >= start]
+    posted = sum(1 for rec in (read_json(POSTED_PATH, {}) or {}).values() for at in rec.values() if (at or "") >= start)
+    c = {"shorts": sum(1 for x in items if x["kind"] == "short"), "posts": sum(1 for x in items if x["kind"] == "post"),
+         "platform_posts": sum(len(x["platforms"]) for x in items),
+         "replies": sum(1 for b in batches for it in b["items"]                 # only replies that can be copied (no link, promise, pay...)
+                        if (it.get("reply") or "").strip() and not reply_check(b["platform"], it["reply"])[0]),
+         "leads": sum(1 for b in batches for it in b["items"] if it.get("lead")), "lines": lines, "posted": posted}
+    return {**c, "text": report.sentence(c)[0], "since": start}
+
+
 # ------------------------------------------------------- posting schedule ----
 # data/_schedule.json = {"slots": [{kind, slug, platform, at "YYYY-MM-DD HH:MM"}]}: one slot per ready item and platform.
 # Only a plan: the person still clicks Publish or posts by hand (schedule.py).
@@ -2541,6 +2571,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[:2] == ["api", "post"] and SLUG_RE.match(parts[2]):
             d = post_detail(parts[2])
             return self.send_json(d) if d else self.fail("Post not found", 404)
+        if parts == ["api", "report"]:
+            return self.send_json(run_report())
         if parts == ["api", "schedule"]:
             return self.send_json(schedule_view())
         if parts == ["api", "ready"]:

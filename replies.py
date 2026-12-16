@@ -23,6 +23,20 @@ RULES = {
 MAX_COMMENTS, MAX_COMMENT, MAX_POST, MAX_BATCHES = 30, 1000, 3000, 30
 PROMISE_RE = re.compile(r"\bguarantee[sd]?\b|\byou(?:'|’)?ll (?:definitely |certainly )?(?:get|land) (?:the|a) (?:job|role|offer)\b"
                         r"|\byou(?:'|’)?re (?:hired|in|sure to)\b|\bdefinitely (?:get|hire)\b|\b100% (?:sure|certain)\b", re.I)
+NEGATION_RE = re.compile(r"^(?:not|no|never|cannot|without|nobody|none)$|n(?:'|’)t$|^cannot$", re.I)
+
+
+def promises(text):
+    """Job promises in a reply. "does not guarantee", "no guarantee" or "can't promise" is the opposite of a promise, so a
+    negation in the 4 words before it (same sentence or clause) clears it: "We cannot guarantee a job, but you'll get the job" still stops."""
+    found = []
+    for m in PROMISE_RE.finditer(text or ""):
+        before = re.split(r"[.!?;:,\n]", text[:m.start()])[-1].split()[-4:]
+        if not any(NEGATION_RE.search(w.strip("\"'“”()")) for w in before):
+            found.append(m.group(0))
+    return found
+
+
 FALLBACK_NOTE = "No reply was written for this comment. Write it yourself, or skip it."
 PAY_NOTE = "This comment is about pay. Client Studio never writes about pay: answer it yourself, or leave it."
 

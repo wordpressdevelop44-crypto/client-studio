@@ -986,3 +986,6 @@ a.step:hover .step-l { color: var(--ink); text-decoration: underline; }
 .slot-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 4px; }
 .slot-row input { width: auto; min-width: 0; }
 @media (max-width: 820px) { .ps-row { grid-template-columns: 48px 1fr auto; } .ps-pf b, .ps-row > a.small { display: none; } .ps-title { grid-column: 1 / -1; } }
+
+/* one-line run report */
+.run-report { margin: 0 0 14px; padding: 9px 14px; border: 1px solid var(--line); border-left: 3px solid var(--accent-strong, var(--orange)); border-radius: 10px; font-size: 13.5px; color: var(--ink); }
