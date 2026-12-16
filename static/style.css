@@ -1005,3 +1005,6 @@ a.step:hover .step-l { color: var(--ink); text-decoration: underline; }
 .cal-slot.slot-held{border-style:dotted;opacity:.8}
 .cal-slot.slot-overdue,.cal-slot.slot-due{border-style:solid}
 .cal-key i.ty-slot{background:transparent;border:1px dashed var(--orange-d)}
+
+.slot-chip.slot-auto{background:var(--orange-d);color:#fff;border-color:var(--orange-d)}
+.slot-chip.slot-autoend{border-color:var(--bad);color:var(--bad)}

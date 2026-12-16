@@ -539,7 +539,7 @@ function postingSchedule() {
   const row = (x) => `<li class="ps-row ${esc(x.status)}"><span class="ps-time">${esc(x.at.slice(11))}</span>
       <a class="ps-pf" href="#/social/${esc(x.platform)}">${pfIcon(x.platform)}<b>${esc(PF_NAME[x.platform])}</b></a>
       <a class="ps-title" href="#/${esc(x.route)}">${esc(x.title)}</a>
-      <span class="slot-chip slot-${esc(x.status)}">${esc(SLOT_LABEL[x.status])}</span>
+      <span class="slot-chip slot-${esc(x.status)}">${esc(SLOT_LABEL[x.status])}</span>${autoChip(x)}
       ${x.status === "posted" ? "" : x.status === "held" ? `<a class="small" href="#/${esc(x.route)}">Release →</a>` : `<a class="small" href="#/social/${esc(x.platform)}">Publish →</a>`}</li>`;
   const left = sched.unscheduled.length;
   return `<section class="card posting-sched"><div class="card-top"><h2>When to post${sched.due ? ` <span class="slot-chip slot-due">${sched.due} due</span>` : ""}</h2>
@@ -554,6 +554,12 @@ function postingSchedule() {
   </section>`;
 }
 
+const AUTO_TEXT = { starting: "Publishing now…", started: "Sent for publishing", stopped: "Not posted by itself", missed: "Missed, not posted", changed: "Changed, not posted" };
+function autoChip(x) {
+  if (x.status === "posted" || x.status === "held") return "";
+  if (x.auto) return `<span class="slot-chip slot-autoend" title="${esc(x.auto.reason || "")}">${esc(AUTO_TEXT[x.auto.state] || x.auto.state)}</span>`;
+  return x.confirmed ? `<span class="slot-chip slot-auto" title="Confirmed by you. It is posted at this time if nothing has changed.">Posts by itself</span>` : "";
+}
 function slotRow(it, pf) {
   const sl = slotOf(it, pf), id = `${it.kind}:${it.slug}`;
   const tomorrow = iso(new Date(Date.now() + 86400000));
@@ -561,7 +567,10 @@ function slotRow(it, pf) {
   return `<div class="slot-row"><span class="slot-chip slot-${sl ? esc(sl.status) : "none"}">${sl ? `${esc(SLOT_LABEL[sl.status])} · ${slotWhen(sl.at)}` : "No time yet"}</span>
     <input type="datetime-local" data-slot-at step="60" value="${esc(val)}" aria-label="Time to post on ${esc(PF_NAME[pf])}">
     <button class="btn small" data-sact="set" data-id="${esc(id)}" data-pf="${pf}">${sl ? "Move" : "Set time"}</button>
-    ${sl ? `<button class="btn small ghost" data-sact="clear" data-id="${esc(id)}" data-pf="${pf}">Clear</button>` : ""}</div>`;
+    ${sl ? `<button class="btn small ghost" data-sact="clear" data-id="${esc(id)}" data-pf="${pf}">Clear</button>` : ""}
+    ${sl && !["posted", "held"].includes(sl.status) ? `${autoChip(sl)}${sl.confirmed && !sl.auto
+      ? `<button class="btn small" data-sact="auto-cancel" data-id="${esc(id)}" data-pf="${pf}">Cancel automatic post</button>`
+      : pubState(pf, it).off ? "" : `<button class="btn small" data-sact="auto" data-id="${esc(id)}" data-pf="${pf}">${sl.auto ? "Confirm again" : "Post automatically…"}</button>`}` : ""}</div>`;
 }
 
 document.addEventListener("click", async (e) => {
@@ -581,6 +590,18 @@ document.addEventListener("click", async (e) => {
       return act(() => post("/api/schedule/set", { kind, slug, platform: pf, at }), "Time saved");
     }
     case "clear": return act(() => post("/api/schedule/clear", { kind, slug, platform: pf }), "Time removed");
+    case "auto-cancel": return act(() => post("/api/publish/slot-cancel", { kind, slug, platform: pf }), "Automatic post cancelled");
+    case "auto": {
+      let p;
+      toast("Checking what would be posted…");
+      try { p = await post("/api/publish/slot-preview", { kind, slug, platform: pf }); } catch (err) { return toast(err.message, true); }
+      const sl = slotOf({ kind, slug }, pf), late = sl && sl.status !== "scheduled";
+      const text = [p.postTitle && `Title: ${p.postTitle}`, p.caption, p.reply && `First reply: ${p.reply}`].filter(Boolean).join("\n\n");
+      const warn = p.warnings && p.warnings.length ? `\n\nPlease note: ${p.warnings.join(" ")}` : "";
+      if (!(await ask(`Post this automatically on ${PF_NAME[pf]}?\n\n${p.title}\nAccount: ${p.account}\n${late ? "The time has come: it is posted within a minute." : `It is posted by itself on ${slotWhen(p.at)}.`}\n\n${text}${warn}\n\nIf the video, the text, the account or the time changes, or you put it on hold, it is NOT posted. If Client Studio is not running at that time, it is posted when you start it within 3 hours; later than that it is not posted.`,
+        { ok: late ? "Post now" : "Confirm automatic post" }))) return;
+      return act(() => post("/api/publish/slot-confirm", { kind, slug, platform: pf, fp: p.fp }), late ? "Confirmed: posting now" : "Confirmed: it posts by itself at that time");
+    }
   }
 });
 

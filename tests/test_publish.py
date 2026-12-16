@@ -22,7 +22,7 @@ VIDEO = WORK / "out" / f"{SLUG}.mp4"
 ENV = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(PORT), "CLIENT_STUDIO_TEST": "1",
        "PYTHONIOENCODING": "utf-8", "CLIENT_STUDIO_OFFLINE": "1", "CLIENT_STUDIO_META_URL": M,
        "CLIENT_STUDIO_FAKE_RENDER": str(Path(__file__).resolve().parent / "fake_render.py"),
-       "CLIENT_STUDIO_PHONE_HOST": "127.0.0.1", "CLIENT_STUDIO_PHONE_PORT": str(PORT + 1)}
+       "CLIENT_STUDIO_TICK": "1", "CLIENT_STUDIO_PHONE_HOST": "127.0.0.1", "CLIENT_STUDIO_PHONE_PORT": str(PORT + 1)}
 IG, FB = "Check these first. #sales #hoian", "Check these first. Applying is free."
 OK, FAIL = [], []
 
@@ -190,6 +190,141 @@ def hold_tests():
     check("hold: a confirmation made before the hold cannot be used", s == 409 and not posts(), (s, r))
     call("/api/hold", {"kind": "short", "slug": SLUG, "hold": False})
     check("hold: nothing was published in the whole test", not posts() and not records())
+
+
+def at(minutes=0):
+    import datetime
+    return (datetime.datetime.now() + datetime.timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M")
+
+
+def slot_of(pf="instagram"):
+    return next((x for x in call("/api/schedule")[1]["slots"] if x["slug"] == SLUG and x["platform"] == pf), None)
+
+
+def edit_slot(pf, **values):
+    """Change a slot in the file, like the clock moving on."""
+    f = DATA / "_schedule.json"
+    doc = json.loads(steady(lambda: f.read_text(encoding="utf-8")))
+    for x in doc["slots"]:
+        if x["slug"] == SLUG and x["platform"] == pf:
+            x.update(values)
+    steady(lambda: f.write_text(json.dumps(doc), encoding="utf-8"))
+
+
+def new_slot(minutes, pf="instagram"):
+    steady(lambda: (DATA / "_schedule.json").unlink(missing_ok=True))
+    return call("/api/schedule/set", {"kind": "short", "slug": SLUG, "platform": pf, "at": at(minutes)})
+
+
+def auto_tests():
+    print("\n== A3. Automatic posting: one confirmation per slot, posted at its time only if nothing changed")
+    pack = WORK / "out" / f"{SLUG}-posting.md"
+    original = pack.read_text(encoding="utf-8")
+    ask = lambda what, **b: call(f"/api/publish/{what}", {"kind": "short", "slug": SLUG, "platform": "instagram", **b})
+    fresh()
+    steady(lambda: (DATA / "_schedule.json").unlink(missing_ok=True))
+    s, d = ask("slot-preview")
+    check("auto: a slot without a time cannot be confirmed", s == 409 and "time" in d["error"].lower(), (s, d))
+    new_slot(60)
+    s, d = ask("slot-preview")
+    check("auto: preview shows account, caption and time, saves nothing", s == 200 and d["caption"] == IG and d["account"] and d["at"] and d["fp"]
+          and not slot_of()["confirmed"] and not posts(), (s, d))
+    check("auto: foreign request without Origin refused", call("/api/publish/slot-confirm", {"kind": "short", "slug": SLUG, "platform": "instagram", "fp": d["fp"]}, origin=None)[0] == 403)
+    check("auto: wrong fingerprint refused", ask("slot-confirm", fp="nope")[0] == 409 and not slot_of()["confirmed"])
+    s, r = ask("slot-confirm", fp=d["fp"])
+    check("auto: confirmed", s == 200 and slot_of()["confirmed"] and not slot_of().get("auto"), (s, r))
+    check("auto: the fingerprint is not shown", "fp" not in json.dumps(call("/api/schedule")[1]["slots"]))
+    time.sleep(3)
+    check("auto: nothing is posted before its time", not posts() and not records())
+    s, r = call("/api/schedule/set", {"kind": "short", "slug": SLUG, "platform": "instagram", "at": at(90)})
+    check("auto: moving the time takes the confirmation back", s == 200 and not slot_of()["confirmed"], slot_of())
+    ask("slot-cancel")
+
+    # its time comes: posted once, by itself
+    fresh()
+    new_slot(0)
+    s, d = ask("slot-preview")
+    check("auto: a slot whose time has come is still previewed", s == 200, (s, d))
+    check("auto: confirm", ask("slot-confirm", fp=d["fp"])[0] == 200)
+    a = wait("instagram", 30)
+    end = time.time() + 20
+    while time.time() < end and not posts("instagram"):
+        time.sleep(0.2)
+    a = wait("instagram", 30)
+    check("auto: posted by itself at its time", a.get("status") == "published" and len(posts("instagram")) == 1, (a, posts()))
+    check("auto: the caption is the one that was confirmed", posts("instagram")[0]["caption"] == IG, posts())
+    check("auto: nothing went to the other platform", not posts("facebook"))
+    time.sleep(0.4)
+    check("auto: slot shows posted and started", slot_of()["status"] == "posted" and (slot_of().get("auto") or {}).get("state") == "started", slot_of())
+    time.sleep(3.5)
+    check("auto: never posted twice", len(posts()) == 1, posts())
+
+    # the text changed after confirming
+    fresh()
+    new_slot(60)
+    d = ask("slot-preview")[1]
+    ask("slot-confirm", fp=d["fp"])
+    steady(lambda: pack.write_text(original.replace(IG, "Changed after I confirmed. #sales"), encoding="utf-8"))
+    edit_slot("instagram", at=at(0))
+    end = time.time() + 15
+    while time.time() < end and not (slot_of().get("auto") or {}).get("state"):
+        time.sleep(0.3)
+    sl = slot_of()
+    check("auto: a changed text is NOT posted", not posts() and (sl.get("auto") or {}).get("state") == "changed" and not sl["confirmed"], sl)
+    steady(lambda: pack.write_text(original, encoding="utf-8"))
+
+    # a hold takes the confirmation back
+    fresh()
+    new_slot(60)
+    d = ask("slot-preview")[1]
+    ask("slot-confirm", fp=d["fp"])
+    call("/api/hold", {"kind": "short", "slug": SLUG, "hold": True})
+    check("auto: a hold takes the confirmation back", slot_of()["status"] == "held" and not slot_of()["confirmed"], slot_of())
+    edit_slot("instagram", at=at(0))
+    time.sleep(3)
+    check("auto: a held Short is not posted", not posts())
+    call("/api/hold", {"kind": "short", "slug": SLUG, "hold": False})
+    check("auto: after release it still needs a new confirmation", ask("slot-preview")[0] == 200 and not slot_of()["confirmed"] and not posts())
+
+    # held between confirming and the time (hold set by hand in the file, so the confirmation stays): stopped, not posted
+    fresh()
+    new_slot(60)
+    d = ask("slot-preview")[1]
+    ask("slot-confirm", fp=d["fp"])
+    st = DATA / f"{SLUG}.json"
+    doc = json.loads(steady(lambda: st.read_text(encoding="utf-8")))
+    doc["hold"] = {"at": "2026-12-16 10:00", "note": ""}
+    steady(lambda: st.write_text(json.dumps(doc), encoding="utf-8"))
+    edit_slot("instagram", at=at(0))
+    end = time.time() + 15
+    while time.time() < end and not (slot_of().get("auto") or {}).get("state"):
+        time.sleep(0.3)
+    check("auto: a hold set after confirming also stops it", not posts() and (slot_of().get("auto") or {}).get("state") == "stopped", slot_of())
+    doc.pop("hold")
+    steady(lambda: st.write_text(json.dumps(doc), encoding="utf-8"))
+
+    # the dashboard was off for too long
+    fresh()
+    new_slot(60)
+    d = ask("slot-preview")[1]
+    ask("slot-confirm", fp=d["fp"])
+    edit_slot("instagram", at=at(-4 * 60))
+    end = time.time() + 15
+    while time.time() < end and not (slot_of().get("auto") or {}).get("state"):
+        time.sleep(0.3)
+    check("auto: more than 3 hours late is NOT posted", not posts() and (slot_of().get("auto") or {}).get("state") == "missed", slot_of())
+    check("auto: a time that late cannot be confirmed", ask("slot-preview")[0] == 409)
+
+    # cancel
+    fresh()
+    new_slot(60)
+    d = ask("slot-preview")[1]
+    ask("slot-confirm", fp=d["fp"])
+    check("auto: cancel", ask("slot-cancel")[0] == 200 and not slot_of()["confirmed"])
+    edit_slot("instagram", at=at(0))
+    time.sleep(3)
+    check("auto: a cancelled slot is not posted", not posts())
+    steady(lambda: (DATA / "_schedule.json").unlink(missing_ok=True))
 
 
 def rule_tests():
@@ -531,6 +666,7 @@ if __name__ == "__main__":
     try:
         happy_tests()
         hold_tests()
+        auto_tests()
         rule_tests()
         failure_tests()
         restart_tests(srv)
