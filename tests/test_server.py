@@ -1234,6 +1234,34 @@ def hold_tests():
     call(f"/api/post/{pslug}/unapprove", {})
 
 
+def calendar_export_tests():
+    sys.path.insert(0, str(STUDIO))
+    import schedule as sc
+    print("\n== R. Calendar export (.ics and a page to send)")
+    ics = sc.to_ics([{"kind": "short", "slug": "a-b", "platform": "x", "title": "Hi, there; ok", "at": "2026-12-17 12:30"}], {"x": "X"}, "20261216T100000")
+    check("export: .ics has the event, local time, escaped text", "DTSTART:20261217T123000" in ics and "SUMMARY:X: Hi\\, there\\; ok" in ics
+          and ics.startswith("BEGIN:VCALENDAR") and ics.rstrip().endswith("END:VCALENDAR") and "\r\n" in ics, ics)
+    long_ics = sc.to_ics([{"kind": "short", "slug": "a-b", "platform": "x", "title": "Long title " * 12 + "caf\u00e9", "at": "2026-12-17 12:30"}], {"x": "X"}, "20261216T100000")
+    check("export: long lines are folded at 75 octets and unfold to the full text", all(len(l.encode("utf-8")) <= 75 for l in long_ics.split("\r\n"))
+          and "caf\u00e9" in long_ics.replace("\r\n ", ""), long_ics)
+    page = sc.to_html([{"kind": "post", "slug": "p", "platform": "x", "title": "<b>x</b>", "at": "2026-12-17 12:30", "status": "held"}], {"x": "X"}, "T", "now")
+    check("export: page escapes text and shows the hold", "&lt;b&gt;" in page and "<b>x</b>" not in page and "On hold for review" in page and "Thursday 17 December 2026" in page)
+    call("/api/schedule/plan", {})
+    base = f"http://127.0.0.1:{PORT}"
+    import urllib.request as ur
+    r = ur.urlopen(base + "/api/schedule.ics")
+    body = r.read().decode("utf-8")
+    check("export: GET /api/schedule.ics is a download with the planned slots", r.status == 200 and "text/calendar" in r.headers["Content-Type"]
+          and "attachment" in r.headers["Content-Disposition"] and body.count("BEGIN:VEVENT") >= 1, r.headers)
+    r = ur.urlopen(base + "/api/schedule.html")
+    check("export: GET /api/schedule.html is a page", r.status == 200 and "text/html" in r.headers["Content-Type"] and "Nothing is posted by itself" in r.read().decode("utf-8"))
+    call("/api/hold", {"kind": "short", "slug": fixtures.READY, "hold": True})
+    body = ur.urlopen(base + "/api/schedule.ics").read().decode("utf-8")
+    check("export: a held item is left out of the .ics", fixtures.READY not in body, body)
+    call("/api/hold", {"kind": "short", "slug": fixtures.READY, "hold": False})
+    (DATA / "_schedule.json").unlink(missing_ok=True)
+
+
 def report_tests():
     import datetime
     sys.path.insert(0, str(STUDIO))
@@ -1412,6 +1440,7 @@ if __name__ == "__main__":
         schedule_tests()
         report_tests()
         british_tests()
+        calendar_export_tests()
         hold_tests()
         phone_tests()
     finally:

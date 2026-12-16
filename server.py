@@ -2634,6 +2634,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(run_report())
         if parts == ["api", "schedule"]:
             return self.send_json(schedule_view())
+        if parts in (["api", "schedule.ics"], ["api", "schedule.html"]):
+            kind = parts[1].split(".")[1]
+            slots = schedule_view()["slots"]
+            names = {k: v for k, v in PLATFORM_NAMES.items()}
+            if kind == "ics":
+                data = schedule.to_ics([x for x in slots if x["status"] not in ("posted", "held")], names, time.strftime("%Y%m%dT%H%M%S")).encode("utf-8")
+                ctype = "text/calendar; charset=utf-8"
+            else:
+                data = schedule.to_html(slots, names, "Dream Sales Jobs: posting plan", time.strftime("%d %B %Y, %H:%M")).encode("utf-8")
+                ctype = "text/html; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Disposition", f'attachment; filename="posting-plan-{time.strftime("%Y%m%d")}.{kind}"')
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if parts == ["api", "ready"]:
             st = PUBLISHER.status()
             if getattr(self.server, "phone", False):          # version 1: publishing only on the computer itself

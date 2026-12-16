@@ -55,3 +55,64 @@ def plan_week(pairs, taken, today, days=7):
             out.append((kind, slug, pf, fmt(at)))
             break
     return out
+
+
+# --------------------------------------------------------------- export ----
+# A file the client can open without the dashboard: .ics (any calendar app) and a plain HTML page.
+# Only reads the slots; it never posts anything.
+def _ics_text(text):
+    return str(text).replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r", "").replace("\n", "\\n")
+
+
+def _fold(line):
+    """RFC 5545: lines are at most 75 octets; the rest continues on the next line after one space."""
+    raw, parts, cur = line, [], ""
+    for ch in raw:
+        limit = 75 if not parts else 74
+        if len((cur + ch).encode("utf-8")) > limit:
+            parts.append(cur)
+            cur = ch
+        else:
+            cur += ch
+    parts.append(cur)
+    return "\r\n ".join(parts)
+
+
+def to_ics(slots, names, stamp):
+    """slots: [{platform, title, at, status, slug, kind}] (not posted, not held). Events last 15 minutes, local time (floating)."""
+    out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Client Studio//Posting plan//EN", "CALSCALE:GREGORIAN",
+           "X-WR-CALNAME:Dream Sales Jobs posting plan"]
+    for x in slots:
+        start = parse_at(x["at"])
+        end = start + datetime.timedelta(minutes=15)
+        out += ["BEGIN:VEVENT", f"UID:{x['kind']}-{x['slug']}-{x['platform']}@client-studio", f"DTSTAMP:{stamp}",
+                f"DTSTART:{start:%Y%m%dT%H%M%S}", f"DTEND:{end:%Y%m%dT%H%M%S}",
+                f"SUMMARY:{_ics_text(names.get(x['platform'], x['platform']) + ': ' + x['title'])}",
+                f"DESCRIPTION:{_ics_text('Planned post. Nothing is posted by itself: a person publishes it.')}", "END:VEVENT"]
+    out.append("END:VCALENDAR")
+    return "\r\n".join(_fold(l) for l in out) + "\r\n"
+
+
+def to_html(slots, names, title, generated):
+    """One self-contained page, grouped per day. slots: as above, any status."""
+    import html
+    days = {}
+    for x in sorted(slots, key=lambda s: s["at"]):
+        days.setdefault(x["at"][:10], []).append(x)
+    label = {"scheduled": "Scheduled", "due": "Due now", "overdue": "Overdue", "posted": "Posted", "held": "On hold for review"}
+    rows = ""
+    for d, items in days.items():
+        nice = datetime.datetime.strptime(d, "%Y-%m-%d").strftime("%A %d %B %Y")
+        rows += f"<h2>{html.escape(nice)}</h2><ul>" + "".join(
+            f'<li class="{html.escape(x["status"])}"><b>{html.escape(x["at"][11:])}</b> '
+            f'{html.escape(names.get(x["platform"], x["platform"]))}: {html.escape(x["title"])} '
+            f'<span>{html.escape(label.get(x["status"], x["status"]))}</span></li>' for x in items) + "</ul>"
+    if not rows:
+        rows = "<p>Nothing is planned yet.</p>"
+    return ('<!DOCTYPE html><html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            f"<title>{html.escape(title)}</title><style>body{{font:16px/1.5 system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;color:#16242F}}"
+            "h1{font-size:1.4rem}h2{font-size:1rem;margin:1.6rem 0 .3rem;color:#C94F26}ul{list-style:none;padding:0;margin:0}"
+            "li{padding:.5rem 0;border-bottom:1px solid #e4dccf}li b{display:inline-block;width:3.2rem}"
+            "li span{float:right;font-size:.8rem;border:1px solid #c9bfae;border-radius:999px;padding:0 .6rem}"
+            "li.posted{opacity:.55}li.held span{border-color:#C94F26;color:#C94F26}p.n{color:#555;font-size:.9rem}</style></head><body>"
+            f"<h1>{html.escape(title)}</h1><p class=\"n\">Planned times only. Nothing is posted by itself. Made {html.escape(generated)}.</p>{rows}</body></html>")

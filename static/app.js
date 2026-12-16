@@ -454,7 +454,7 @@ function scheduleView() {
       ${CAL_KEY}</div>
     <div class="cal-grid">${CAL_DAYS}${keys.map((k) => calCell(k, inView.filter((i) => i.date === k), { month: k.endsWith("-01") || k === keys[0] })).join("")}</div>
     ${calAgenda(inView)}
-    ${inView.length ? "" : `<p class="muted small" style="margin:10px 0 0">Nothing planned in these two weeks. Click + on a day to add a topic.</p>`}
+    ${inView.length || sched.slots.some((x) => x.at.slice(0, 10) >= keys[0] && x.at.slice(0, 10) <= keys[13]) ? "" : `<p class="muted small" style="margin:10px 0 0">Nothing planned in these two weeks. Click + on a day to add a topic.</p>`}
     ${hints.length ? `<p class="muted small" style="margin:10px 0 0">Also in the plan: ${hints.join(" · ")}. <a href="#/plan">Look at it</a></p>` : ""}</div></section>`;
 }
 
@@ -543,7 +543,9 @@ function postingSchedule() {
       ${x.status === "posted" ? "" : x.status === "held" ? `<a class="small" href="#/${esc(x.route)}">Release →</a>` : `<a class="small" href="#/social/${esc(x.platform)}">Publish →</a>`}</li>`;
   const left = sched.unscheduled.length;
   return `<section class="card posting-sched"><div class="card-top"><h2>When to post${sched.due ? ` <span class="slot-chip slot-due">${sched.due} due</span>` : ""}</h2>
-      <button class="btn small ${left ? "primary" : ""}" data-sact="plan" ${left ? "" : "disabled"} title="Gives every ready post a day and time in the next 7 days">Plan the week</button></div>
+      <span class="row"><a class="btn small ghost" href="/api/schedule.ics" download title="Open it in Google Calendar, Outlook or Apple Calendar">Calendar file (.ics)</a>
+        <a class="btn small ghost" href="/api/schedule.html" download title="A page anyone can open, no dashboard needed">Page to send (.html)</a>
+        <button class="btn small ${left ? "primary" : ""}" data-sact="plan" ${left ? "" : "disabled"} title="Gives every ready post a day and time in the next 7 days">Plan the week</button></span></div>
     <p class="muted" style="margin-top:0">A plan only: when a post is due, you click Publish (or post by hand and mark it). Nothing is posted by itself.
       ${left ? `<b>${left} ready post${left === 1 ? " has" : "s have"} no time yet.</b>` : ""}</p>
     ${days.length ? days.map((d) => `<div class="ps-day"><div class="ps-dh">${d === tday ? "Today · " : ""}${niceDate(d)}</div>
@@ -638,24 +640,27 @@ function renderPlan(job) {
           <button class="${planView === "calendar" ? "on" : ""}" data-pact="view" data-v="calendar">▦ Calendar</button></div></div>
       ${planView === "calendar" ? calendarView(items) : items.length ? `<table class="plan"><thead><tr><th>Date</th><th>Topic</th><th>Type</th><th>Platforms</th><th>Status</th><th></th></tr></thead>
         <tbody>${rows}</tbody></table>`
-        : `<div class="empty small">${plan.items.length ? "Nothing with this status." : "No topics yet. Click “+ Add topic”, or let ${AGENT} suggest some."}</div>`}
+        : `<div class="empty small">${plan.items.length ? "Nothing with this status." : `No topics yet. Click “+ Add topic”, or let ${AGENT} suggest some.`}</div>`}
     </section>`;
 }
 
 /* Month calendar (Monday first). Each topic sits on its date; click opens its Short/post, or the edit form. */
 const CAL_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((w) => `<div class="cal-w">${w}</div>`).join("");
-const CAL_KEY = `<span class="cal-key"><i class="ty-short"></i>Short <i class="ty-x"></i>X post <i class="ty-text"></i>Text post</span>`;
+const CAL_KEY = `<span class="cal-key"><i class="ty-short"></i>Short <i class="ty-x"></i>X post <i class="ty-text"></i>Text post <i class="ty-slot"></i>Planned post time</span>`;
 function calChip(it) {
   const late = it.status !== "posted" && !!it.date && it.date < today();
   const st = it.link ? it.link.stageLabel : STATUS[it.status] || it.status;
   return `<button class="cal-it ty-${esc(it.type)} ${it.status === "posted" ? "done" : ""} ${late ? "late" : ""}" data-pact="cal-open" data-id="${esc(it.id)}"
     title="${esc(`${TYPES[it.type] || it.type} · ${st}${late ? " · overdue" : ""}\n${it.topic}`)}"><span class="dot"></span><span class="tx">${esc(it.topic)}</span></button>`;
 }
+function slotChip(x) {
+  return `<a class="cal-slot slot-${esc(x.status)}" href="#/social/${esc(x.platform)}" title="${esc(`${PF_NAME[x.platform]} · ${x.at.slice(11)} · ${SLOT_LABEL[x.status]}\n${x.title}`)}">${pfIcon(x.platform)}<span class="tx">${esc(x.at.slice(11))} ${esc(x.title)}</span></a>`;
+}
 function calCell(key, list, { out = false, month = false } = {}) {
-  const t = today(), d = new Date(key + "T12:00");
+  const t = today(), d = new Date(key + "T12:00"), slots = sched.slots.filter((x) => x.at.slice(0, 10) === key);
   return `<div class="cal-day ${out ? "out" : ""} ${key === t ? "today" : ""} ${key < t ? "past" : ""}">
     <div class="cal-n"><span>${d.getDate()}${month ? `<i> ${d.toLocaleDateString("en-GB", { month: "short" })}</i>` : ""}</span><button class="cal-plus" data-pact="cal-add" data-date="${key}" title="Add a topic on ${key}" aria-label="Add a topic on ${key}">+</button></div>
-    ${list.map(calChip).join("")}</div>`;
+    ${list.map(calChip).join("")}${slots.map(slotChip).join("")}</div>`;
 }
 // the list under the grid; only phones show it (the grid has just dots there)
 const calAgenda = (list) => (list.length ? `<div class="cal-agenda">${list.map((it) => calChip(it).replace('<span class="dot">',
