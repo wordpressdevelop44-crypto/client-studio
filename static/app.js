@@ -36,6 +36,7 @@ let posts = [];
 let postDetail = null;
 let plan = { items: [], suggestions: {}, job: null };
 let replies = { batches: [], job: null };
+let sched = { slots: [], unscheduled: [], times: {}, due: 0, now: "" };
 let detail = null;
 let detailSig = "";
 let pageSig = "";
@@ -500,6 +501,8 @@ function renderDashboard(job) {
         : `<a href="#/${posts.some((p) => p.slug === job.slug) ? "posts" : "shorts"}/${esc(job.slug)}">Open ${esc(job.slug)}</a>`}</div>
       <pre class="mini-log">${esc((job.log || []).slice(-6).join("\n")) || "Preparing…"}</pre></section>` : ""}
 
+    ${postingSchedule()}
+
     ${scheduleView()}
 
     <div class="cols even">
@@ -517,6 +520,61 @@ function renderDashboard(job) {
     <section class="card dash-pf"><div class="card-top"><h2>Posting per platform</h2><a class="small" href="#/social">Post to Social Media →</a></div>
       <div class="pf-tiles">${pf}</div></section>`;
 }
+
+/* ----------------------------------------------------- posting schedule */
+const slotOf = (it, pf) => sched.slots.find((x) => x.kind === it.kind && x.slug === it.slug && x.platform === pf);
+const SLOT_LABEL = { scheduled: "Scheduled", due: "Due now", overdue: "Overdue", posted: "Posted" };
+const slotWhen = (at) => `${niceDate(at.slice(0, 10))} · ${at.slice(11)}`;
+
+function postingSchedule() {
+  const open = sched.slots.filter((x) => x.status !== "posted"), tday = today();
+  const posted = sched.slots.filter((x) => x.status === "posted" && x.at.slice(0, 10) === tday);
+  const days = [...new Set([...open, ...posted].map((x) => x.at.slice(0, 10)))].sort();
+  const row = (x) => `<li class="ps-row ${esc(x.status)}"><span class="ps-time">${esc(x.at.slice(11))}</span>
+      <a class="ps-pf" href="#/social/${esc(x.platform)}">${pfIcon(x.platform)}<b>${esc(PF_NAME[x.platform])}</b></a>
+      <a class="ps-title" href="#/${esc(x.route)}">${esc(x.title)}</a>
+      <span class="slot-chip slot-${esc(x.status)}">${esc(SLOT_LABEL[x.status])}</span>
+      ${x.status === "posted" ? "" : `<a class="small" href="#/social/${esc(x.platform)}">Publish →</a>`}</li>`;
+  const left = sched.unscheduled.length;
+  return `<section class="card posting-sched"><div class="card-top"><h2>When to post${sched.due ? ` <span class="slot-chip slot-due">${sched.due} due</span>` : ""}</h2>
+      <button class="btn small ${left ? "primary" : ""}" data-sact="plan" ${left ? "" : "disabled"} title="Gives every ready post a day and time in the next 7 days">Plan the week</button></div>
+    <p class="muted" style="margin-top:0">A plan only: when a post is due, you click Publish (or post by hand and mark it). Nothing is posted by itself.
+      ${left ? `<b>${left} ready post${left === 1 ? " has" : "s have"} no time yet.</b>` : ""}</p>
+    ${days.length ? days.map((d) => `<div class="ps-day"><div class="ps-dh">${d === tday ? "Today · " : ""}${niceDate(d)}</div>
+        <ul class="ps-list">${[...open, ...posted].filter((x) => x.at.slice(0, 10) === d).map(row).join("")}</ul></div>`).join("")
+      : `<div class="empty small">${left ? "Click “Plan the week” to give every ready post a day and time." : "Nothing is scheduled. Approve a Short or a post and it shows up here."}</div>`}
+  </section>`;
+}
+
+function slotRow(it, pf) {
+  const sl = slotOf(it, pf), id = `${it.kind}:${it.slug}`;
+  const tomorrow = iso(new Date(Date.now() + 86400000));
+  const val = (sl ? sl.at : `${tomorrow} ${sched.times[pf] || "12:00"}`).replace(" ", "T");
+  return `<div class="slot-row"><span class="slot-chip slot-${sl ? esc(sl.status) : "none"}">${sl ? `${esc(SLOT_LABEL[sl.status])} · ${slotWhen(sl.at)}` : "No time yet"}</span>
+    <input type="datetime-local" data-slot-at step="60" value="${esc(val)}" aria-label="Time to post on ${esc(PF_NAME[pf])}">
+    <button class="btn small" data-sact="set" data-id="${esc(id)}" data-pf="${pf}">${sl ? "Move" : "Set time"}</button>
+    ${sl ? `<button class="btn small ghost" data-sact="clear" data-id="${esc(id)}" data-pf="${pf}">Clear</button>` : ""}</div>`;
+}
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-sact]"); if (!b || b.disabled) return;
+  const [kind, slug] = (b.dataset.id || ":").split(":"), pf = b.dataset.pf;
+  switch (b.dataset.sact) {
+    case "plan":
+      if (!(await ask(`Plan the week?\n\n${sched.unscheduled.length} ready post${sched.unscheduled.length === 1 ? "" : "s"} get a day and time in the next 7 days (one per platform and day, at each platform's usual time). You can move any of them. Nothing is posted.`, { ok: "Plan the week" }))) return;
+      try {
+        const r = await post("/api/schedule/plan");
+        toast(r.left ? `${r.planned} planned, ${r.left} did not fit in 7 days` : `${r.planned} post${r.planned === 1 ? "" : "s"} planned`);
+        return refresh(true);
+      } catch (err) { return toast(err.message, true); }
+    case "set": {
+      const at = b.closest(".slot-row").querySelector("[data-slot-at]").value;
+      if (!at) return toast("Choose a day and time first.", true);
+      return act(() => post("/api/schedule/set", { kind, slug, platform: pf, at }), "Time saved");
+    }
+    case "clear": return act(() => post("/api/schedule/clear", { kind, slug, platform: pf }), "Time removed");
+  }
+});
 
 /* -------------------------------------------------------- content plan */
 function suggestionsBox(job) {
@@ -680,16 +738,17 @@ async function refresh(force = false) {
   const inForm = route.page === "settings" && ["user", "agent"].includes(route.tab);
   const needSettings = !settings || (force && inForm && !settingsDirty.on);
   const soft = (p) => p.catch(() => null);
-  const [vRes, pRes, rRes, planRes] = await Promise.all([
+  const [vRes, pRes, rRes, planRes, , schRes] = await Promise.all([
     api("/api/videos").catch((e) => ({ error: e })), soft(api("/api/posts")), soft(api("/api/ready")),
     needPlan ? api("/api/plan").catch((e) => { toast(e.message, true); return null; }) : null,
-    needSettings ? soft(loadSettings()) : null]);
+    needSettings ? soft(loadSettings()) : null, soft(api("/api/schedule"))]);
   if (stale(tok)) return;
   if (vRes.error) { $("#main").innerHTML = `<div class="empty">Server unreachable: ${esc(vRes.error.message)}</div>`; return; }
   const data = vRes;
   setAgentName(data.agent);
   videos = data.videos;
   if (pRes) posts = pRes.posts;
+  if (schRes) sched = schRes;
   if (rRes) { ready = rRes.items; pubInfo = rRes.publish || pubInfo; }
   if (planRes) { plan = planRes; refresh.planLoaded = true; }
   if (route.page === "replies") {
@@ -714,7 +773,7 @@ async function refresh(force = false) {
   if (route.page === "settings") { if (force && !settingsDirty.on) renderSettingsPage(); return; }
   if (route.page === "guide") { if (force) renderGuide(); return; }
   const job = route.page === "plan" ? (plan.job || data.job) : route.page === "replies" ? replies.job : data.job;
-  const sig = JSON.stringify([route, planFilter, planView, calMonth, schedWeek, today(), videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions, replySig(),
+  const sig = JSON.stringify([route, planFilter, planView, calMonth, schedWeek, today(), videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions, replySig(), sched,
     job && [job.id, job.running, job.ok, ["plan", "replies"].includes(route.page) ? (job.log || []).length : 0]]);
   if (!force && sig === pageSig) return;
   if (["plan", "replies"].includes(route.page) && job && job.running && !force && pageSig) {   // only the log moved
@@ -1365,6 +1424,7 @@ function readyCard(it, pf) {
       ${it.video ? `<div class="rvid"><video controls preload="metadata" src="${esc(it.video)}"></video>
         <a class="btn small" href="${esc(it.video)}" download="${esc(it.slug)}.mp4">Download video</a></div>` : ""}</div>
     ${pubRow(id, pf, v)}
+    ${v.posted ? "" : slotRow(it, pf)}
     ${(it.images || []).length ? `<div class="slides small">${it.images.map((u, i) => `<a href="${esc(u)}" download="${esc(it.slug)}-slide-${i + 1}.png" title="Download slide ${i + 1}"><img src="${esc(u)}" alt="Slide ${i + 1}" loading="lazy"></a>`).join("")}</div>
       <p class="muted small">Post the 7 slides as one Instagram carousel, in this order. Click a slide to download it.</p>` : it.type === "carousel" ? `<p class="hint muted">The slides are not made yet. Open the post and click “Make the slides”.</p>` : ""}
     <div class="rtexts">${v.texts.map((t, i) => `<div class="rtext"><div class="rtext-h">${esc(t.label)}

@@ -1071,6 +1071,69 @@ def voice_tests():
     (DATA / "_settings.json").unlink(missing_ok=True)
 
 
+def schedule_tests():
+    import datetime
+    sys.path.insert(0, str(STUDIO))
+    import schedule
+    print("\n== N. Posting schedule (a plan only: nothing is posted)")
+    # --- schedule.py without a server
+    today = datetime.date(2030, 1, 7)
+    pairs = [("short", "a", "x"), ("short", "b", "x"), ("short", "c", "x"), ("post", "d", "linkedin")]
+    out = schedule.plan_week(pairs, {("x", "2030-01-07")}, today)
+    check("schedule: one slot per platform and day, taken days skipped",
+          [(p[1], p[3]) for p in out[:3]] == [("a", "2030-01-08 12:30"), ("b", "2030-01-09 12:30"), ("c", "2030-01-10 12:30")], out)
+    check("schedule: each platform has its own usual time", ("post", "d", "linkedin", "2030-01-07 08:15") in out, out)
+    full = schedule.plan_week([("short", str(i), "x") for i in range(9)], set(), today)
+    check("schedule: at most 7 days are planned", len(full) == 7, len(full))
+    now = datetime.datetime(2030, 1, 7, 13, 0)
+    check("schedule: status", [schedule.status_of(a, now, False) for a in ("2030-01-07 12:30", "2030-01-06 12:30", "2030-01-07 18:00")]
+          == ["due", "overdue", "scheduled"] and schedule.status_of("2030-01-01 08:00", now, True) == "posted")
+    for bad in ("tomorrow", "2030-13-01 10:00", "2030-01-01 25:00", ""):
+        try:
+            schedule.parse_at(bad)
+            check(f"schedule: refuses {bad!r}", False)
+        except ValueError:
+            check(f"schedule: refuses {bad!r}", True)
+
+    # --- through the server: the ready Short (and anything else that is ready)
+    s, d, _ = call("/api/schedule")
+    ready = {(x["kind"], x["slug"], x["platform"]) for x in d["unscheduled"]}
+    check("schedule: ready items without a time are listed", s == 200 and ("short", fixtures.READY, "youtube") in ready and not d["slots"], d)
+    check("schedule: foreign Origin refused", call("/api/schedule/plan", {}, origin="http://evil.example")[0] == 403)
+    s, d, _ = call("/api/schedule/plan", {})
+    n = len(ready)
+    check("schedule: plan gives every ready item a time", s == 200 and d["planned"] == n and d["left"] == 0, d)
+    d = call("/api/schedule")[1]
+    keys = [(x["platform"], x["at"][:10]) for x in d["slots"]]
+    check("schedule: one slot per platform and day", len(keys) == len(set(keys)) == n and not d["unscheduled"], keys)
+    check("schedule: no slot is in the past", all(x["status"] == "scheduled" for x in d["slots"]), [(x["at"], x["status"]) for x in d["slots"]])
+    check("schedule: planning again changes nothing", call("/api/schedule/plan", {})[1]["planned"] == 0)
+    yt = next(x for x in d["slots"] if x["platform"] == "youtube" and x["slug"] == fixtures.READY)
+    item = {"kind": "short", "slug": fixtures.READY, "platform": "youtube"}
+    past = (datetime.datetime.now() - datetime.timedelta(days=1)).strftime("%Y-%m-%d 09:00")
+    s, d, _ = call("/api/schedule/set", {**item, "at": past})
+    check("schedule: a time can be moved", s == 200 and d["at"] == past, d)
+    sl = next(x for x in call("/api/schedule")[1]["slots"] if x["platform"] == "youtube" and x["slug"] == fixtures.READY)
+    check("schedule: a late slot is overdue and counted as due", sl["status"] == "overdue" and call("/api/schedule")[1]["due"] >= 1, sl)
+    for bad, why in (({"at": "soon"}, "bad time"), ({"at": past, "platform": "myspace"}, "bad platform"), ({"at": past, "slug": "no-such-short"}, "unknown item"),
+                     ({"at": past, "kind": "video"}, "bad kind")):
+        check(f"schedule: refused, {why}", call("/api/schedule/set", {**item, **bad})[0] == 400)
+    s, d, _ = call("/api/schedule/set", {**item, "at": "2030-01-07T18:30"})
+    check("schedule: the browser's date-time format is accepted", s == 200 and d["at"] == "2030-01-07 18:30", d)
+    call("/api/schedule/set", {**item, "at": past})
+    call("/api/ready/mark", {**item, "posted": True})
+    sl = next(x for x in call("/api/schedule")[1]["slots"] if x["platform"] == "youtube" and x["slug"] == fixtures.READY)
+    check("schedule: a posted slot shows as posted", sl["status"] == "posted", sl)
+    check("schedule: a posted item cannot get a new time", call("/api/schedule/set", {**item, "at": past})[0] == 400)
+    call("/api/ready/mark", {**item, "posted": False})
+    check("schedule: clear removes the slot", call("/api/schedule/clear", item)[0] == 200
+          and not any(x["platform"] == "youtube" and x["slug"] == fixtures.READY for x in call("/api/schedule")[1]["slots"]))
+    check("schedule: the item is unscheduled again", any(x["platform"] == "youtube" and x["slug"] == fixtures.READY for x in call("/api/schedule")[1]["unscheduled"]))
+    check("schedule: clear needs a valid item", call("/api/schedule/clear", {"kind": "short", "slug": "x", "platform": "myspace"})[0] == 400)
+    check("schedule: nothing was published", not (DATA / "_publish.json").exists() or fixtures.READY not in (DATA / "_publish.json").read_text(encoding="utf-8"))
+    (DATA / "_schedule.json").unlink(missing_ok=True)
+
+
 def phone_tests():
     import http.client, io, zipfile
     print("\n== K. Mobile access over the home Wi-Fi (access code)")
@@ -1156,6 +1219,7 @@ if __name__ == "__main__":
         model_tests()
         settings_tests()
         voice_tests()
+        schedule_tests()
         phone_tests()
     finally:
         proc.terminate()

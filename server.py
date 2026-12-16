@@ -9,7 +9,7 @@ Client content (plan, posts, briefs, photos, audio, videos) lives in the work fo
 It uses an AI agent CLI (Antigravity by default, or Claude Code / Codex; see agents.py) for writing.
 Publishing (publish.py, meta.py) happens only after a person confirmed that exact video, caption and account.
 """
-import io, ipaddress, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import datetime, io, ipaddress, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -21,6 +21,7 @@ import pictures
 import publish
 import replies
 import rules
+import schedule
 import secretbox
 import wording
 
@@ -2260,6 +2261,71 @@ def ready_items():
     return sorted(items, key=lambda x: (x["done"], -x["updated"]))
 
 
+# ------------------------------------------------------- posting schedule ----
+# data/_schedule.json = {"slots": [{kind, slug, platform, at "YYYY-MM-DD HH:MM"}]}: one slot per ready item and platform.
+# Only a plan: the person still clicks Publish or posts by hand (schedule.py).
+SCHEDULE_PATH, SCHEDULE_LOCK = DATA / "_schedule.json", threading.Lock()
+
+
+def schedule_slots():
+    return (read_json(SCHEDULE_PATH, {}) or {}).get("slots") or []
+
+
+def schedule_save(slots):
+    cutoff = schedule.fmt(datetime.datetime.now() - datetime.timedelta(days=schedule.KEEP_DAYS))
+    write_json(SCHEDULE_PATH, {"slots": sorted((x for x in slots if x["at"] >= cutoff), key=lambda x: (x["at"], x["platform"]))})
+
+
+def schedule_view():
+    """Slots with their item and status, and the (item, platform) pairs that have no slot yet."""
+    now = datetime.datetime.now()
+    items = {(it["kind"], it["slug"]): it for it in ready_items()}
+    slots, have = [], set()
+    for sl in schedule_slots():
+        it = items.get((sl["kind"], sl["slug"]))
+        v = (it or {}).get("platforms", {}).get(sl["platform"])
+        if v is None:
+            continue                       # no longer ready (approval removed, deleted): the slot is not shown
+        have.add((sl["kind"], sl["slug"], sl["platform"]))
+        slots.append({**sl, "title": it["title"], "type": it["type"], "route": it["route"],
+                      "status": schedule.status_of(sl["at"], now, v["posted"]), "posted": v["posted"]})
+    left = [{"kind": it["kind"], "slug": it["slug"], "platform": pf, "title": it["title"], "type": it["type"], "route": it["route"]}
+            for it in sorted(items.values(), key=lambda x: x["updated"]) for pf, v in it["platforms"].items()
+            if not v["posted"] and (it["kind"], it["slug"], pf) not in have]
+    return {"now": schedule.fmt(now), "slots": slots, "unscheduled": left, "times": schedule.DEFAULT_TIMES,
+            "due": sum(1 for x in slots if x["status"] in ("due", "overdue"))}
+
+
+def schedule_plan_week():
+    """A slot for every ready item and platform that has none: one per platform and day, from today, 7 days."""
+    with SCHEDULE_LOCK:
+        view = schedule_view()
+        slots = schedule_slots()
+        taken = {(x["platform"], x["at"][:10]) for x in slots}
+        pairs = [(x["kind"], x["slug"], x["platform"]) for x in view["unscheduled"]]
+        new = schedule.plan_week(pairs, taken, datetime.date.today())
+        schedule_save(slots + [{"kind": k, "slug": s_, "platform": pf, "at": at} for k, s_, pf, at in new])
+    return len(new), len(pairs) - len(new)
+
+
+def schedule_set(kind, slug, platform, at):
+    item = next((x for x in ready_items() if x["kind"] == kind and x["slug"] == slug), None)
+    if kind not in ("short", "post") or item is None or platform not in item["platforms"]:
+        raise ValueError("This item is not ready for that platform.")
+    if item["platforms"][platform]["posted"]:
+        raise ValueError("This is already posted.")
+    when = schedule.fmt(schedule.parse_at(at))
+    with SCHEDULE_LOCK:
+        slots = [x for x in schedule_slots() if (x["kind"], x["slug"], x["platform"]) != (kind, slug, platform)]
+        schedule_save(slots + [{"kind": kind, "slug": slug, "platform": platform, "at": when}])
+    return when
+
+
+def schedule_clear(kind, slug, platform):
+    with SCHEDULE_LOCK:
+        schedule_save([x for x in schedule_slots() if (x["kind"], x["slug"], x["platform"]) != (kind, slug, platform)])
+
+
 def mark_posted(kind, slug, platform, on, by_dashboard=False):
     """by_dashboard: it was just published, so it is recorded even if the Short is not at "ready" any more."""
     if kind not in ("short", "post") or platform not in PLATFORM_ORDER or not SLUG_RE.match(slug or ""):
@@ -2475,6 +2541,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 3 and parts[:2] == ["api", "post"] and SLUG_RE.match(parts[2]):
             d = post_detail(parts[2])
             return self.send_json(d) if d else self.fail("Post not found", 404)
+        if parts == ["api", "schedule"]:
+            return self.send_json(schedule_view())
         if parts == ["api", "ready"]:
             st = PUBLISHER.status()
             if getattr(self.server, "phone", False):          # version 1: publishing only on the computer itself
@@ -2780,6 +2848,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.fail(str(e))
             write_json(SETTINGS_PATH, st)
             return self.send_json({"ok": True, "settings": st})
+        if parts == ["api", "schedule", "plan"]:
+            made, left = schedule_plan_week()
+            return self.send_json({"ok": True, "planned": made, "left": left})
+        if len(parts) == 3 and parts[:2] == ["api", "schedule"] and parts[2] in ("set", "clear"):
+            b = self.json_body()
+            try:
+                if parts[2] == "set":
+                    return self.send_json({"ok": True, "at": schedule_set(b.get("kind"), b.get("slug"), b.get("platform"), b.get("at"))})
+                if b.get("kind") not in ("short", "post") or b.get("platform") not in PLATFORM_ORDER or not SLUG_RE.match(b.get("slug") or ""):
+                    return self.fail("Unknown item or platform.")
+                schedule_clear(b["kind"], b["slug"], b["platform"])
+                return self.send_json({"ok": True})
+            except ValueError as e:
+                return self.fail(str(e))
         if parts == ["api", "ready", "mark"]:
             b = self.json_body()
             try:
