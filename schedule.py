@@ -78,6 +78,10 @@ def _fold(line):
     return "\r\n ".join(parts)
 
 
+ICS_PLAN = "Planned post. A person publishes it."
+ICS_AUTO = "Confirmed in advance: Client Studio posts it at this time if nothing has changed."
+
+
 def to_ics(slots, names, stamp):
     """slots: [{platform, title, at, status, slug, kind}] (not posted, not held). Events last 15 minutes, local time (floating)."""
     out = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Client Studio//Posting plan//EN", "CALSCALE:GREGORIAN",
@@ -88,7 +92,7 @@ def to_ics(slots, names, stamp):
         out += ["BEGIN:VEVENT", f"UID:{x['kind']}-{x['slug']}-{x['platform']}@client-studio", f"DTSTAMP:{stamp}",
                 f"DTSTART:{start:%Y%m%dT%H%M%S}", f"DTEND:{end:%Y%m%dT%H%M%S}",
                 f"SUMMARY:{_ics_text(names.get(x['platform'], x['platform']) + ': ' + x['title'])}",
-                f"DESCRIPTION:{_ics_text('Planned post. Nothing is posted by itself: a person publishes it.')}", "END:VEVENT"]
+                f"DESCRIPTION:{_ics_text(ICS_AUTO if x.get('confirmed') else ICS_PLAN)}", "END:VEVENT"]
     out.append("END:VCALENDAR")
     return "\r\n".join(_fold(l) for l in out) + "\r\n"
 
@@ -99,7 +103,7 @@ def to_html(slots, names, title, generated):
     days = {}
     for x in sorted(slots, key=lambda s: s["at"]):
         days.setdefault(x["at"][:10], []).append(x)
-    label = {"scheduled": "Scheduled", "due": "Due now", "overdue": "Overdue", "posted": "Posted", "held": "On hold for review"}
+    label = {"scheduled": "Scheduled", "due": "Due now", "overdue": "Overdue", "posted": "Posted", "held": "On hold for review", "notready": "Not ready"}
     rows = ""
     for d, items in days.items():
         nice = datetime.datetime.strptime(d, "%Y-%m-%d").strftime("%A %d %B %Y")
@@ -115,4 +119,4 @@ def to_html(slots, names, title, generated):
             "li{padding:.5rem 0;border-bottom:1px solid #e4dccf}li b{display:inline-block;width:3.2rem}"
             "li span{float:right;font-size:.8rem;border:1px solid #c9bfae;border-radius:999px;padding:0 .6rem}"
             "li.posted{opacity:.55}li.held span{border-color:#C94F26;color:#C94F26}p.n{color:#555;font-size:.9rem}</style></head><body>"
-            f"<h1>{html.escape(title)}</h1><p class=\"n\">Planned times only. Nothing is posted by itself. Made {html.escape(generated)}.</p>{rows}</body></html>")
+            f"<h1>{html.escape(title)}</h1><p class=\"n\">Planned times. Only posts confirmed in advance are published by themselves. Made {html.escape(generated)}.</p>{rows}</body></html>")

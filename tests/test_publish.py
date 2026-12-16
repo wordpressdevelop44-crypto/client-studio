@@ -324,6 +324,46 @@ def auto_tests():
     edit_slot("instagram", at=at(0))
     time.sleep(3)
     check("auto: a cancelled slot is not posted", not posts())
+
+    # a confirmed time whose item is not ready any more stays visible; a changed picture needs a new render
+    fresh()
+    new_slot(60)
+    d = ask("slot-preview")[1]
+    ask("slot-confirm", fp=d["fp"])
+    st = DATA / f"{SLUG}.json"
+    before = steady(lambda: st.read_text(encoding="utf-8")) if st.exists() else None
+    picture = WORK / "public" / "images" / SLUG / "bg-1.jpg"
+    old_picture = picture.read_bytes()
+    req = urllib.request.Request(B + f"/api/photo/{SLUG}?file=bg-1.jpg&mode=upload", data=old_picture,
+                                 headers={"Origin": B, "Content-Type": "image/jpeg"})
+    urllib.request.urlopen(req, timeout=30).read()
+    short = call(f"/api/video/{SLUG}")[1]
+    check("stale: a new picture takes the Short out of 'ready'", short["stage"] == "render" and short["state"].get("videoStale"), short["stage"])
+    s, r = call(f"/api/approve-video/{SLUG}", {})
+    check("stale: the old video cannot be approved", s == 409 and "picture" in r["error"].lower(), (s, r))
+    sl = slot_of()
+    check("notready: the confirmed time stays visible with the reason", sl and sl["status"] == "notready" and "picture" in sl["why"], sl)
+    check("notready: left out of the calendar file", b"BEGIN:VEVENT" not in call("/api/schedule.ics", raw=True)[1])
+    check("stale: cannot be published or confirmed", ask("slot-preview")[0] == 409 and prepare()[0] == 409)
+    edit_slot("instagram", at=at(0))
+    end = time.time() + 15
+    while time.time() < end and not (slot_of().get("auto") or {}).get("state"):
+        time.sleep(0.3)
+    sl = slot_of()
+    check("notready: not posted, and it says so", not posts() and sl["status"] == "notready"
+          and (sl.get("auto") or {}).get("state") == "stopped", sl)
+    s, r = call(f"/api/render/{SLUG}", {})
+    end = time.time() + 20
+    while time.time() < end and call(f"/api/video/{SLUG}")[1]["state"].get("videoStale"):
+        time.sleep(0.3)
+    short = call(f"/api/video/{SLUG}")[1]
+    check("stale: rendering again clears it", s == 200 and not short["state"].get("videoStale") and short["stage"] == "review", (r, short["stage"]))
+    check("stale: the new video can be approved", call(f"/api/approve-video/{SLUG}", {})[0] == 200
+          and call(f"/api/video/{SLUG}")[1]["stage"] == "ready")
+    if before is None:
+        steady(lambda: st.unlink(missing_ok=True))
+    else:
+        steady(lambda: st.write_text(before, encoding="utf-8"))
     steady(lambda: (DATA / "_schedule.json").unlink(missing_ok=True))
 
 

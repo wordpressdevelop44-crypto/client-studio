@@ -401,6 +401,8 @@ const AUTO_STEP = { checking: "checking the script against the client rules", fi
   render: "making the voice, video and quality check" };
 function autoBox(d) {
   const a = d.state.auto;
+  if (d.state.videoStale && d.hasVideo && !d.job?.running)
+    return `<div class="auto-box stop"><b>A picture was changed after this video was made.</b> The video still shows the old one.<br><span class="small">Open Render and make the video again. Until then it cannot be approved or published.</span></div>`;
   if (!a) return "";
   if (a.error) return `<div class="auto-box stop"><b>Automatic run stopped:</b> ${esc(a.error)}<br><span class="small">Fix it in the step marked orange above (or ask ${AGENT} for a revision in Script); the run starts again by itself after a revision.</span></div>`;
   if (a.step === "held" && d.stage === "review") {
@@ -499,7 +501,7 @@ function renderDashboard(job) {
       ${stat(postedWeek, "Posted this week", `${postedOn.length} platform post${postedOn.length === 1 ? "" : "s"} in total`, "#/social")}
     </div>
 
-    ${runReport ? `<p class="run-report" title="Counted from what the dashboard did in the last 7 days. It never posts by itself.">${esc(runReport.text)}</p>` : ""}
+    ${runReport ? `<p class="run-report" title="Counted from what the dashboard did in the last 7 days. Only times you confirmed in advance are posted by themselves.">${esc(runReport.text)}</p>` : ""}
 
     ${running ? `<section class="card"><h2>Running now</h2>
       <div class="running"><span class="dot busy"></span><b>${esc(job.label)}…</b>
@@ -529,7 +531,7 @@ function renderDashboard(job) {
 
 /* ----------------------------------------------------- posting schedule */
 const slotOf = (it, pf) => sched.slots.find((x) => x.kind === it.kind && x.slug === it.slug && x.platform === pf);
-const SLOT_LABEL = { scheduled: "Scheduled", due: "Due now", overdue: "Overdue", posted: "Posted", held: "On hold" };
+const SLOT_LABEL = { scheduled: "Scheduled", due: "Due now", overdue: "Overdue", posted: "Posted", held: "On hold", notready: "Not ready" };
 const slotWhen = (at) => `${niceDate(at.slice(0, 10))} · ${at.slice(11)}`;
 
 function postingSchedule() {
@@ -539,14 +541,14 @@ function postingSchedule() {
   const row = (x) => `<li class="ps-row ${esc(x.status)}"><span class="ps-time">${esc(x.at.slice(11))}</span>
       <a class="ps-pf" href="#/social/${esc(x.platform)}">${pfIcon(x.platform)}<b>${esc(PF_NAME[x.platform])}</b></a>
       <a class="ps-title" href="#/${esc(x.route)}">${esc(x.title)}</a>
-      <span class="slot-chip slot-${esc(x.status)}">${esc(SLOT_LABEL[x.status])}</span>${autoChip(x)}
-      ${x.status === "posted" ? "" : x.status === "held" ? `<a class="small" href="#/${esc(x.route)}">Release →</a>` : `<a class="small" href="#/social/${esc(x.platform)}">Publish →</a>`}</li>`;
+      <span class="slot-chip slot-${esc(x.status)}" title="${esc(x.why || "")}">${esc(SLOT_LABEL[x.status])}</span>${autoChip(x)}
+      ${x.status === "posted" ? "" : x.status === "held" ? `<a class="small" href="#/${esc(x.route)}">Release →</a>` : x.status === "notready" ? `<a class="small" href="#/${esc(x.route)}">Look →</a>` : `<a class="small" href="#/social/${esc(x.platform)}">Publish →</a>`}</li>`;
   const left = sched.unscheduled.length;
   return `<section class="card posting-sched"><div class="card-top"><h2>When to post${sched.due ? ` <span class="slot-chip slot-due">${sched.due} due</span>` : ""}</h2>
       <span class="row"><a class="btn small ghost" href="/api/schedule.ics" download title="Open it in Google Calendar, Outlook or Apple Calendar">Calendar file (.ics)</a>
         <a class="btn small ghost" href="/api/schedule.html" download title="A page anyone can open, no dashboard needed">Page to send (.html)</a>
         <button class="btn small ${left ? "primary" : ""}" data-sact="plan" ${left ? "" : "disabled"} title="Gives every ready post a day and time in the next 7 days">Plan the week</button></span></div>
-    <p class="muted" style="margin-top:0">A plan only: when a post is due, you click Publish (or post by hand and mark it). Nothing is posted by itself.
+    <p class="muted" style="margin-top:0">A time is a plan: when it comes, you click Publish (or post by hand and mark it). A time you confirmed with “Post automatically” posts by itself.
       ${left ? `<b>${left} ready post${left === 1 ? " has" : "s have"} no time yet.</b>` : ""}</p>
     ${days.length ? days.map((d) => `<div class="ps-day"><div class="ps-dh">${d === tday ? "Today · " : ""}${niceDate(d)}</div>
         <ul class="ps-list">${[...open, ...posted].filter((x) => x.at.slice(0, 10) === d).map(row).join("")}</ul></div>`).join("")
@@ -557,6 +559,7 @@ function postingSchedule() {
 const AUTO_TEXT = { starting: "Publishing now…", started: "Sent for publishing", stopped: "Not posted by itself", missed: "Missed, not posted", changed: "Changed, not posted" };
 function autoChip(x) {
   if (x.status === "posted" || x.status === "held") return "";
+  if (x.status === "notready") return `<span class="small ps-why">${esc(x.why)}</span>`;
   if (x.auto) return `<span class="slot-chip slot-autoend" title="${esc(x.auto.reason || "")}">${esc(AUTO_TEXT[x.auto.state] || x.auto.state)}</span>`;
   return x.confirmed ? `<span class="slot-chip slot-auto" title="Confirmed by you. It is posted at this time if nothing has changed.">Posts by itself</span>` : "";
 }
@@ -1670,7 +1673,7 @@ function metaCard() {
       <div><span>Instagram</span><b>${esc(m.instagram)}</b></div>
       ${m.since ? `<div><span>Connected since</span>${esc(m.since)}</div>` : ""}
     </div>
-    <p class="muted small">Nothing is posted by itself. Every Short needs your confirmation in Post to Social Media.</p>
+    <p class="muted small">Nothing is posted without your confirmation: you click Publish, or confirm a time in advance and it posts by itself then.</p>
     <div class="row">${m.problem && m.app ? `<button type="button" class="btn primary" data-meta="connect">Reconnect</button>` : ""}
       <button type="button" class="btn" data-meta="test">Test connection</button>
       <button type="button" class="btn ghost danger" data-meta="disconnect">Disconnect</button></div>`);
@@ -1739,7 +1742,7 @@ function tubeCard() {
       <div><span>Channel</span><b>${esc(m.channel)}</b></div>
       ${m.since ? `<div><span>Connected since</span>${esc(m.since)}</div>` : ""}
     </div>
-    <p class="muted small">Nothing is posted by itself. Every Short needs your confirmation in Post to Social Media.</p>
+    <p class="muted small">Nothing is posted without your confirmation: you click Publish, or confirm a time in advance and it posts by itself then.</p>
     <div class="row">${m.problem && m.app ? `<button type="button" class="btn primary" data-tube="connect">Reconnect</button>` : ""}
       <button type="button" class="btn" data-tube="test">Test connection</button>
       <button type="button" class="btn ghost danger" data-tube="disconnect">Disconnect</button></div>`);
@@ -1807,7 +1810,7 @@ function bufferCard() {
       ? `<select data-bufpick="${a.platform}" aria-label="${esc(PF_NAME[a.platform])} account">${a.id ? "" : `<option value="">Choose the account…</option>`}${a.found.map((f) => `<option value="${esc(f.id)}" ${f.id === a.id ? "selected" : ""}>${esc(f.name)}</option>`).join("")}</select>`
       : a.name ? `<b>${esc(a.name)}</b>` : `<span class="muted">Not connected at Buffer</span>`}</div>`).join("")}
       ${m.since ? `<div><span>Connected since</span>${esc(m.since)}</div>` : ""}</div>
-    <p class="muted small">Nothing is posted by itself. Every post needs your confirmation in Post to Social Media.</p>
+    <p class="muted small">Nothing is posted without your confirmation: you click Publish, or confirm a time in advance and it posts by itself then.</p>
     <div class="row"><button type="button" class="btn" data-buffer="test">Check again</button>
       <a class="btn" href="https://publish.buffer.com/" target="_blank" rel="noopener noreferrer">Open Buffer ↗</a>
       <button type="button" class="btn ghost danger" data-buffer="disconnect">Disconnect</button></div>`);
