@@ -35,6 +35,7 @@ let videos = [];
 let posts = [];
 let postDetail = null;
 let plan = { items: [], suggestions: {}, job: null };
+let replies = { batches: [], job: null };
 let detail = null;
 let detailSig = "";
 let pageSig = "";
@@ -649,6 +650,7 @@ function parseRoute() {
   if (a === "plan") return { page: "plan" };
   if (a === "shorts") return b ? { page: "short", slug: b, step: STEPS.some(([k]) => k === c) ? c : null } : { page: "shorts" };
   if (a === "posts") return b ? { page: "post", slug: b } : { page: "posts" };
+  if (a === "replies") return { page: "replies" };
   if (a === "social" || a === "ready") {
     const pf = PLATFORMS.some(([k]) => k === b) ? b : PLATFORMS[0][0];
     return to("#/social/" + pf, { page: "social", pf });
@@ -690,6 +692,11 @@ async function refresh(force = false) {
   if (pRes) posts = pRes.posts;
   if (rRes) { ready = rRes.items; pubInfo = rRes.publish || pubInfo; }
   if (planRes) { plan = planRes; refresh.planLoaded = true; }
+  if (route.page === "replies") {
+    const rRep = await soft(api("/api/replies"));
+    if (stale(tok)) return;
+    if (rRep) replies = rRep;
+  }
   if (route.page === "shorts" && videos.length) {                       // main menu "Shorts" = the first step
     route = { page: "short", slug: lastShort(), step: STEPS[0][0] };
     history.replaceState(null, "", `#/shorts/${encodeURIComponent(route.slug)}/${route.step}`);
@@ -706,11 +713,11 @@ async function refresh(force = false) {
   if (route.page === "post") return refreshPost(data, force);
   if (route.page === "settings") { if (force && !settingsDirty.on) renderSettingsPage(); return; }
   if (route.page === "guide") { if (force) renderGuide(); return; }
-  const job = route.page === "plan" ? (plan.job || data.job) : data.job;
-  const sig = JSON.stringify([route, planFilter, planView, calMonth, schedWeek, today(), videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions,
-    job && [job.id, job.running, job.ok, route.page === "plan" ? (job.log || []).length : 0]]);
+  const job = route.page === "plan" ? (plan.job || data.job) : route.page === "replies" ? replies.job : data.job;
+  const sig = JSON.stringify([route, planFilter, planView, calMonth, schedWeek, today(), videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions, replySig(),
+    job && [job.id, job.running, job.ok, ["plan", "replies"].includes(route.page) ? (job.log || []).length : 0]]);
   if (!force && sig === pageSig) return;
-  if (route.page === "plan" && job && job.running && !force && pageSig) {   // only the log moved
+  if (["plan", "replies"].includes(route.page) && job && job.running && !force && pageSig) {   // only the log moved
     if (updateJobOnly(job)) return;
   }
   pageSig = sig;
@@ -718,6 +725,7 @@ async function refresh(force = false) {
   else if (route.page === "plan") renderPlan(job);
   else if (route.page === "shorts") renderShortsHome();
   else if (route.page === "posts") renderPostsHome();
+  else if (route.page === "replies") renderReplies(job);
   else if (route.page === "social") renderSocial();
 }
 
@@ -829,6 +837,97 @@ document.addEventListener("click", async (e) => {
       const p = postingBlocks(detail.posting)[+b.dataset.i];
       await navigator.clipboard.writeText(p.text); return copied(b);
     }
+  }
+});
+
+/* ------------------------------------------------------ comment replies */
+// What makes the page draw again: new batches, a batch that changed state, an item marked. Texts the person is typing are not in it.
+const replySig = () => replies.batches.map((b) => [b.id, b.status, b.items.map((i) => [i.id, i.status, i.lead, i.note, !!i.reply])]);
+const REPLY_STATUS_LABEL = { draft: "To reply", done: "Posted", skipped: "Skipped" };
+
+function replyCard(b, it) {
+  const k = `reply:${b.id}:${it.id}`, text = keep[k] ?? it.reply ?? "";
+  const bad = (it.problems || []).length > 0, off = it.status !== "draft";
+  const issues = [...(it.problems || []).map((x) => `<li class="bad-tx">${esc(x)}</li>`), ...(it.warnings || []).map((x) => `<li class="muted">${esc(x)}</li>`)].join("");
+  return `<div class="rp ${it.lead ? "lead" : ""} ${off ? "off" : ""}" data-b="${esc(b.id)}" data-i="${it.id}">
+    <div class="rp-top">${it.lead ? `<span class="pill">Possible candidate</span>` : ""}<span class="muted small">${esc(REPLY_STATUS_LABEL[it.status] || "")}</span></div>
+    <blockquote class="rp-comment">${esc(it.comment)}</blockquote>
+    ${it.why ? `<div class="muted small rp-why">${esc(it.why)}</div>` : ""}
+    ${it.note ? `<div class="rp-note">${esc(it.note)}</div>` : ""}
+    <textarea data-rtext rows="${Math.max(2, Math.min(6, Math.ceil((text.length || 60) / 70)))}" placeholder="Write the reply here, or leave it empty." ${off ? "disabled" : ""}>${esc(text)}</textarea>
+    <ul class="rp-issues">${issues}</ul>
+    <div class="row rp-act"><span class="cnt ${cntState(it.count, it.limit)}" data-rcnt title="${it.count} of ${it.limit} characters">${cntHtml(it.count, it.limit)}</span>
+      <span class="grow"></span>
+      <button class="btn small" data-ract="copy" ${bad || !text.trim() ? "disabled" : ""}>${copyLabel()}</button>
+      ${it.status === "draft"
+        ? `<button class="btn small primary" data-ract="done" ${text.trim() ? "" : "disabled"}>Mark as posted</button><button class="btn small ghost" data-ract="skipped">Skip</button>`
+        : `<button class="btn small ghost" data-ract="draft">Undo</button>`}</div></div>`;
+}
+
+function replyBatch(b) {
+  const items = b.items.slice().sort((x, y) => (y.lead && y.status === "draft") - (x.lead && x.status === "draft") || x.id - y.id);
+  const leads = b.items.filter((i) => i.lead).length, todo = b.items.filter((i) => i.status === "draft" && i.reply).length;
+  const head = `<div class="card-top"><h2>${esc(b.platformName)}<span class="muted small"> · ${esc(b.at)}</span></h2>
+      <button class="btn small ghost" data-ract="delete-batch" data-b="${esc(b.id)}">Remove</button></div>
+    ${b.post ? `<details class="rp-post"><summary class="muted small">The post they commented on</summary><pre>${esc(b.post)}</pre></details>` : ""}`;
+  if (b.status === "writing") return `<section class="card">${head}<p class="muted">${AGENT} is writing ${b.items.length} repl${b.items.length === 1 ? "y" : "ies"}…</p></section>`;
+  if (b.status === "failed") return `<section class="card">${head}<div class="empty small">The replies could not be written. Remove this and try again.</div></section>`;
+  return `<section class="card">${head}
+    <p class="muted" style="margin-top:0">${b.items.length} comment${b.items.length === 1 ? "" : "s"} · ${leads ? `<b>${leads} possible candidate${leads === 1 ? "" : "s"}</b> at the top · ` : ""}${todo} repl${todo === 1 ? "y" : "ies"} to post by hand</p>
+    <div class="rp-list">${items.map((it) => replyCard(b, it)).join("")}</div></section>`;
+}
+
+function renderReplies(job) {
+  const busy = job && job.running;
+  $("#main").innerHTML = `
+    <div class="head"><div><div class="eyebrow">Replies</div><h1>Replies to comments</h1>
+      <div class="sub">Paste real comments. ${AGENT} drafts a reply for each in your voice and marks possible candidates. You post them yourself.</div></div>
+      <button class="btn primary" data-ract="new" ${busy ? "disabled" : ""}>+ Paste comments</button></div>
+    ${job && (job.running || job.ok === false) ? jobBox(job) : ""}
+    ${replies.batches.length ? replies.batches.map(replyBatch).join("")
+      : `<div class="empty">No comments yet. Click “+ Paste comments” and paste the comments of one post.</div>`}`;
+}
+
+$("#replyForm").addEventListener("submit", async (e) => {
+  if (e.submitter?.value !== "ok") return;
+  e.preventDefault();
+  const f = e.target;
+  try {
+    await post("/api/replies/draft", { platform: f.platform.value, post: f.post.value, comments: f.comments.value });
+    $("#replyDlg").close(); f.reset(); toast(`${AGENT} is writing the replies…`); refresh(true);
+  } catch (err) { toast(err.message, true); }
+});
+
+document.addEventListener("input", (e) => {
+  const t = e.target.closest("[data-rtext]"); if (!t) return;
+  const c = t.closest(".rp"); keep[`reply:${c.dataset.b}:${c.dataset.i}`] = t.value;
+  for (const b of c.querySelectorAll('[data-ract="copy"], [data-ract="done"]')) b.disabled = !t.value.trim();
+});
+document.addEventListener("change", async (e) => {      // saved when the person leaves the box; only that card is updated
+  const t = e.target.closest("[data-rtext]"); if (!t) return;
+  const c = t.closest(".rp"), k = `reply:${c.dataset.b}:${c.dataset.i}`;
+  try {
+    const r = await post(`/api/replies/${encodeURIComponent(c.dataset.b)}/item`, { item: +c.dataset.i, reply: t.value });
+    delete keep[k];
+    const it = replies.batches.find((x) => x.id === c.dataset.b)?.items.find((x) => x.id === +c.dataset.i);
+    if (it) Object.assign(it, r.item);
+    c.querySelector(".rp-issues").innerHTML = [...r.item.problems.map((x) => `<li class="bad-tx">${esc(x)}</li>`), ...r.item.warnings.map((x) => `<li class="muted">${esc(x)}</li>`)].join("");
+    const n = c.querySelector("[data-rcnt]"); n.className = `cnt ${cntState(r.item.count, r.item.limit)}`; n.innerHTML = cntHtml(r.item.count, r.item.limit);
+    c.querySelector('[data-ract="copy"]').disabled = r.item.problems.length > 0 || !t.value.trim();
+  } catch (err) { toast(err.message, true); }
+});
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-ract]"); if (!b || b.disabled) return;
+  const c = b.closest(".rp"), bid = c?.dataset.b || b.dataset.b, item = c ? +c.dataset.i : 0;
+  switch (b.dataset.ract) {
+    case "new": { const f = $("#replyForm"); return $("#replyDlg").showModal(), f.comments.focus(); }
+    case "copy": await navigator.clipboard.writeText(c.querySelector("[data-rtext]").value.trim()); return copied(b);
+    case "done": case "skipped": case "draft":
+      return act(() => post(`/api/replies/${encodeURIComponent(bid)}/item`, { item, status: b.dataset.ract }));
+    case "delete-batch":
+      if (!(await ask("Remove these comments and replies?\n\nNothing was posted from here, so nothing else changes.", { ok: "Remove", danger: true }))) return;
+      return act(() => post(`/api/replies/${encodeURIComponent(bid)}/delete`), "Removed");
   }
 });
 

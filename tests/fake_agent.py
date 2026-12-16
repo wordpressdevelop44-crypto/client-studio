@@ -152,6 +152,22 @@ if "[silent]" not in prompt:
             lines = json.loads(prompt[prompt.index("[\n {"):prompt.index("\n]") + 2])
             write(rel, {"lines": [{"id": x["id"], "text": re.sub(r"(?i)unlock(?:s|ed)?", "open", x["text"]).replace("seamless", "easy")
                                    .replace("42", "43")} for x in lines] + [{"id": 99, "text": "INJECTED"}]})
+        elif rel == "data/replies-out.json":    # replies to comments; it also answers things it must not
+            found = re.findall(r'"id": (\d+),\n  "comment": ("(?:[^"\\]|\\.)*")', prompt)
+            out = []
+            for cid, raw in found:
+                c = json.loads(raw)
+                reply, lead = "Thanks for the comment.", "NZ" in c
+                if "link" in c:
+                    reply = "Details here: https://dreamsalesjobs.com/recruitment-facts"
+                elif "pay" in c.lower() or "commission" in c.lower():
+                    reply, lead = "The commission is good.", True      # the server must blank this: the comment is about pay
+                elif "promise" in c:
+                    reply = "You'll get the job, I guarantee it."
+                elif "silent" in c:
+                    reply = ""
+                out.append({"id": int(cid), "reply": reply, "lead": lead, "why": "Asks about the role." if lead else "Just praise.", "note": ""})
+            write(rel, {"replies": out + [{"id": 99, "reply": "INJECTED", "lead": True}]})
         elif rel == "test/hello.json":
             write(rel, {"ok": True, "agent": f"fake {agent}"})
 

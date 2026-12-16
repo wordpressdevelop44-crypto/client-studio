@@ -112,7 +112,7 @@ def tests():
     evil = "http://evil.example"
     for path, body in [("/api/stop", {}), ("/api/draft", {"topic": "x"}), ("/api/plan", {"topic": "x"}),
                        ("/api/suggest", {}), ("/api/posts/draft", {"topic": "x"}), ("/api/settings", {}),
-                       ("/api/ready/mark", {}), ("/api/suggestions/dismiss", {}),
+                       ("/api/ready/mark", {}), ("/api/suggestions/dismiss", {}), ("/api/replies/draft", {}),
                        ("/api/render/fixture-draft-video", {}), ("/api/approve-script/fixture-draft-video", {}),
                        ("/api/post/fixture-x-post/approve", {})]:
         check(f"foreign Origin POST {path} -> 403", call(path, body, origin=evil)[0] == 403)
@@ -335,6 +335,45 @@ def agent_tests():
               and [i["date"] for i in sg["items"]] == [f"2026-12-{n}" for n in range(14, 21)], sg)
         check("week plan: plan itself untouched", (DATA / "_plan.json").read_bytes() == plan_before)
         (DATA / "_suggestions.json").unlink()
+
+        # --- replies to comments
+        print("  -- replies to comments")
+        check("replies: foreign Origin refused", call("/api/replies/draft", {}, origin="http://evil.example")[0] == 403)
+        check("replies: no platform refused", call("/api/replies/draft", {"comments": "Hi"})[0] == 400)
+        check("replies: no comments refused", call("/api/replies/draft", {"platform": "x", "comments": " \n\n "})[0] == 400)
+        check("replies: too many comments refused", call("/api/replies/draft", {"platform": "x", "comments": "\n\n".join(["Hi"] * 31)})[0] == 400)
+        comments = ("Is this open to people in NZ?\n\nLove this, thanks!\n\nSend me a link please\n\nWhat is the commission and pay?\n\n"
+                    "Do you promise me the job?\n\nsilent one")
+        s, d, _ = call("/api/replies/draft", {"platform": "x", "post": "Applying is free.", "comments": comments})
+        bid = d.get("id")
+        check("replies: started", s == 200 and bid, d)
+        job = wait_job()
+        check("replies: job labelled and ok", job["ok"] and job["label"].endswith("is writing replies"), job)
+        s, d, _ = call("/api/replies")
+        batch = next((b for b in d["batches"] if b["id"] == bid), {})
+        items = {i["id"]: i for i in batch.get("items", [])}
+        check("replies: batch ready with 6 comments", batch.get("status") == "ready" and len(items) == 6, batch.get("status"))
+        check("replies: comments kept as pasted, injected id dropped", items[1]["comment"] == "Is this open to people in NZ?" and 99 not in items)
+        check("replies: lead flagged", items[1]["lead"] and not items[2]["lead"] and items[1]["why"])
+        check("replies: a reply with a link is a problem", any("link" in x for x in items[3]["problems"]), items[3]["problems"])
+        check("replies: pay comment is never answered", items[4]["reply"] == "" and "pay" in items[4]["note"] and items[4]["lead"], items[4])
+        check("replies: job promise is a problem", any("promise" in x.lower() or "guarantee" in x for x in items[5]["problems"]), items[5]["problems"])
+        check("replies: empty reply gets a note", items[6]["reply"] == "" and items[6]["note"])
+        check("replies: other files untouched", not (DATA / "_replies-out.json").exists() and (DATA / "_plan.json").read_bytes() == plan_before)
+        s, d, _ = call(f"/api/replies/{bid}/item", {"item": 2, "reply": "Pay is great, ask about the bonus."})
+        check("replies: hand edit about pay is a problem", s == 200 and d["item"]["problems"], d)
+        s, d, _ = call(f"/api/replies/{bid}/item", {"item": 2, "reply": "Thanks, glad it helps."})
+        check("replies: clean hand edit has no problem", s == 200 and not d["item"]["problems"] and d["item"]["reply"] == "Thanks, glad it helps.", d)
+        s, d, _ = call(f"/api/replies/{bid}/item", {"item": 2, "reply": "x" * 281})
+        check("replies: X length checked", d["item"]["problems"] and d["item"]["count"] == 281, d)
+        s, d, _ = call(f"/api/replies/{bid}/item", {"item": 2, "status": "done"})
+        check("replies: mark as posted", s == 200 and d["item"]["status"] == "done", d)
+        check("replies: unknown status refused", call(f"/api/replies/{bid}/item", {"item": 2, "status": "sent"})[0] == 400)
+        check("replies: unknown item refused", call(f"/api/replies/{bid}/item", {"item": 77, "status": "done"})[0] == 404)
+        check("replies: unknown batch refused", call("/api/replies/r1234567890123/item", {"item": 1, "status": "done"})[0] == 404)
+        check("replies: nothing was posted", not (DATA / "_publish.json").exists() or bid not in (DATA / "_publish.json").read_text(encoding="utf-8"))
+        check("replies: remove", call(f"/api/replies/{bid}/delete", {})[0] == 200 and not any(b["id"] == bid for b in call("/api/replies")[1]["batches"]))
+        (DATA / "_replies.json").unlink(missing_ok=True)
 
         s, d, _ = call("/api/draft", {"topic": "ZZ broken [bad-json]", "slug": "zz-agent-broken", "notes": "[bad-json]"})
         job = wait_job()

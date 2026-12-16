@@ -109,6 +109,16 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   changes a number, link, hashtag, "not" or a hedge, or is too long; if the result breaks a rule, all old lines come back. Soft: it never stops
   a run; what is left shows as a warning. Empty `avoid` = off. Hand edits are not rewritten. Old and new lines are in the history.
   Tried with the real Antigravity (3 lines, about 45 s). Examples must be Jeff's real texts: his site has none in his own words.
+- **Replies to comments** (`replies.py`, 2026-12-16, idea 3 of `HANDOFF/video-social-autopilot-context.md`): menu item **Replies** (`#/replies`). The person
+  pastes real comments of one post (platform, optional post text, one comment per paragraph, max 30); `start_replies()` stores a batch in
+  `data/_replies.json` and one agent run (`data/replies-out.json`, sources read like a post) drafts a reply per comment in the Settings voice, with
+  per-platform rules (`replies.RULES`, `LIMITS`) and a `lead` flag + reason for commenters who could become candidates (shown first). The server keeps the
+  comments as pasted (never from the agent) and refuses/flags: pay (`EARN_BLOCK_RE`; a comment about pay gets NO reply, only a note), links, job promises
+  (`PROMISE_RE`), too long (X counted the X way), blocked words; warnings for words to avoid and hashtags. Problems are worked out when shown, so a hand
+  edit is re-checked (`POST /api/replies/<id>/item`); a reply with a problem cannot be copied. Per item: To reply / Posted / Skipped.
+  **Nothing is ever posted from here**; the person copies each reply and posts it by hand. Routes: `GET /api/replies`, `POST /api/replies/draft`
+  `{platform, post, comments}`, `POST /api/replies/<id>/item` `{item, reply?, status?}`, `POST /api/replies/<id>/delete`. Not built: importing comments from a
+  platform, the voice-check rewrite for replies, a second try for a failed batch (remove it and paste again).
 - **Fact sources**: any public http(s) website (`check_source` refuses local and private addresses). `source_hosts()` = sites whose pages may be
   captured, suggested or fetched; `make_video.py` reads the same list from Settings.
 - Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).
@@ -229,7 +239,7 @@ Preview tool config: `.claude/launch.json` in this repo (also `C:\Proyek\agent-o
 Quick checks: `GET /api/videos`; POST with a foreign `Origin` must be 403; `/media/..` traversal must be 404; render of an unapproved brief must be refused.
 Automated tests (sample content from `tests/fixtures.py`, a temp work folder; never real client data):
 ```powershell
-python tests\test_server.py      # 354 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
+python tests\test_server.py      # 378 checks; own server copy on port 3939; AI agents replaced by tests/fake_agent.py (offline, free)
 python tests\test_publish.py     # 114 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
 python tests\test_youtube.py     # 62 checks; the same for YouTube against tests/fake_youtube.py
 python tests\test_buffer.py      # 68 checks; X, LinkedIn and TikTok against tests/fake_buffer.py

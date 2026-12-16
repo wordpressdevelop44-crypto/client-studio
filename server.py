@@ -19,6 +19,7 @@ import maintenance
 import phone
 import pictures
 import publish
+import replies
 import rules
 import secretbox
 import wording
@@ -1281,6 +1282,7 @@ def start_draft(slug, topic, link, notes, compare=None):
 PLAN_PATH, SUGG_PATH = DATA / "_plan.json", DATA / "_suggestions.json"
 PLAN_LOCK = threading.Lock()
 PLAN_ID_RE = re.compile(r"^p[0-9a-z]{6,20}$")
+REPLY_ID_RE = re.compile(r"^r[0-9]{10,16}$")
 SUGGEST_SLUG = "content-plan"
 TYPES = {"short": "Short", "x": "X post", "text": "Text post"}
 PLATFORMS = ["youtube", "tiktok", "instagram", "facebook", "x", "linkedin"]
@@ -1446,6 +1448,133 @@ Write data/_suggestions.json as UTF-8 JSON (no BOM), exactly this shape:
   "url": "<the page the facts come from>", "why": "<one English sentence: why this helps candidates>"}}]}}
 {files_note(["data/_suggestions.json"])}
 End with a 1-line summary in English."""
+
+
+# ------------------------------------------------------- comment replies ----
+# data/_replies.json = {"batches": [{id, platform, post, at, status writing|ready|failed, items: [{id, comment, reply, lead, why, note,
+# status draft|done|skipped}]}]}. Problems and warnings of a reply are worked out when it is shown (rules may change). Nothing is posted.
+REPLIES_PATH, REPLY_OUT = DATA / "_replies.json", DATA / "_replies-out.json"
+REPLIES_SLUG, REPLY_REL = "replies", "data/replies-out.json"
+REPLY_STATUS = ("draft", "done", "skipped")
+
+
+def reply_batches():
+    return (read_json(REPLIES_PATH, {}) or {}).get("batches") or []
+
+
+def reply_check(platform, text):
+    """(problems, warnings) of one reply."""
+    text = text or ""
+    if not text.strip():
+        return [], []
+    problems, warnings = text_rules("This reply", text)
+    if URL_RE.search(text):
+        problems.append("This reply has a link. Replies never have links.")
+    for m in replies.PROMISE_RE.finditer(text):
+        problems.append(f"This reply says “{m.group(0)}”. Never promise a job or an outcome.")
+    limit = replies.LIMITS[platform]
+    count = x_weight(text) if platform == "x" else len(text)
+    if count > limit:
+        problems.append(f"This reply is {count}/{limit} characters.")
+    if "#" in text and platform != "x":
+        warnings.append("This reply has a hashtag.")
+    return problems, warnings
+
+
+def reply_view(batch):
+    j = job_info(REPLIES_SLUG)
+    status = batch.get("status")
+    if status == "writing" and not (j and j.get("running")):
+        status = "failed"
+    items = []
+    for it in batch.get("items", []):
+        problems, warnings = reply_check(batch["platform"], it.get("reply", ""))
+        items.append({**it, "problems": problems, "warnings": warnings,
+                      "count": x_weight(it.get("reply", "")) if batch["platform"] == "x" else len(it.get("reply", "")),
+                      "limit": replies.LIMITS[batch["platform"]]})
+    return {**batch, "status": status, "items": items, "platformName": replies.PLATFORMS[batch["platform"]]}
+
+
+def reply_save(fn):
+    """fn(batches) changes the list in place; the file is written under the lock."""
+    with STATE_LOCK:
+        batches = reply_batches()
+        res = fn(batches)
+        write_json(REPLIES_PATH, {"batches": batches[:replies.MAX_BATCHES]})
+        return res
+
+
+def reply_find(batches, bid):
+    for b in batches:
+        if b.get("id") == bid:
+            return b
+    raise KeyError(bid)
+
+
+def use_reply_answer(bid):
+    """The agent is done: put its replies next to the comments (the comments themselves are never taken from the agent)."""
+    answer = {x["id"]: x for x in (read_json(REPLY_OUT, {}) or {}).get("replies", [])}
+
+    def fill(batches):
+        batch = reply_find(batches, bid)
+        for it in batch["items"]:
+            a = answer.get(it["id"]) or {}
+            text = a.get("reply", "")
+            if EARN_BLOCK_RE.search(it["comment"]) or MONEY_RE.search(it["comment"]):    # a pay question is never answered
+                text, note = "", replies.PAY_NOTE
+            else:
+                note = a.get("note", "") or ("" if text else replies.FALLBACK_NOTE)
+            it.update({"reply": text, "lead": bool(a.get("lead")), "why": a.get("why", ""), "note": note})
+        batch["status"] = "ready"
+    reply_save(fill)
+
+
+def start_replies(platform, post, comments):
+    batch = {"id": "r" + str(int(time.time() * 1000)), "platform": platform, "post": post, "at": time.strftime("%Y-%m-%d %H:%M"),
+             "status": "writing",
+             "items": [{"id": i, "comment": c, "reply": "", "lead": False, "why": "", "note": "", "status": "draft"}
+                       for i, c in enumerate(comments, 1)]}
+
+    def done(ok):
+        try:
+            if ok:
+                use_reply_answer(batch["id"])
+            else:
+                reply_save(lambda bs: reply_find(bs, batch["id"]).update(status="failed"))
+        finally:
+            REPLY_OUT.unlink(missing_ok=True)
+
+    def add(batches):
+        batches.insert(0, batch)
+    reply_save(add)
+    ok, msg = start_agent(REPLIES_SLUG, "replies", "{agent} is writing replies",
+                          lambda: replies.prompt(batch, client_rules(), voice_rules(), REPLY_REL) + "\n" + files_note([REPLY_REL]),
+                          outputs=[(REPLY_REL, lambda o: replies.check_answer(o, need), REPLY_OUT, True)],
+                          urls=get_settings()["sources"], follow_max=8, on_done=done)
+    if not ok:
+        reply_save(lambda bs: bs.remove(batch) if batch in bs else None)
+        return None, msg
+    return batch["id"], None
+
+
+def reply_edit(bid, item_id, body):
+    """A hand edit of one reply and/or its status. Returns the item as it is shown."""
+    def change(batches):
+        batch = reply_find(batches, bid)
+        it = next((x for x in batch["items"] if x["id"] == item_id), None)
+        if it is None:
+            raise KeyError(item_id)
+        if "reply" in body:
+            text = str(body["reply"] or "").replace("\r\n", "\n").strip()
+            if len(text) > replies.MAX_COMMENT:
+                raise ValueError(f"A reply can have at most {replies.MAX_COMMENT} characters.")
+            it["reply"] = text
+        if "status" in body:
+            if body["status"] not in REPLY_STATUS:
+                raise ValueError("Unknown status.")
+            it["status"] = body["status"]
+        return reply_view(batch)["items"][batch["items"].index(it)]
+    return reply_save(change)
 
 
 # ------------------------------------------------------------- settings ----
@@ -2305,6 +2434,8 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "plan"]:
             return self.send_json({"items": plan_view(), "suggestions": read_json(SUGG_PATH, {}) or {},
                                    "job": job_info(SUGGEST_SLUG)})
+        if parts == ["api", "replies"]:
+            return self.send_json({"batches": [reply_view(b) for b in reply_batches()], "job": job_info(REPLIES_SLUG)})
         if len(parts) == 3 and parts[0] == "media" and SLUG_RE.match(parts[1]):
             slug, name = parts[1], parts[2]
             allowed = {f"{slug}.mp4": OUT / f"{slug}.mp4", f"{slug}-qc.jpg": OUT / f"{slug}-qc.jpg"}
@@ -2446,6 +2577,29 @@ class Handler(BaseHTTPRequestHandler):
                                   outputs=[("data/_suggestions.json", lambda o: check_suggestions(o, week), SUGG_PATH, True)],
                                   urls=get_settings()["sources"], follow_max=12)
             return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
+        if parts == ["api", "replies", "draft"]:
+            try:
+                platform, post_text, comments = replies.clean_new(self.json_body())
+            except ValueError as e:
+                return self.fail(str(e))
+            bid, msg = start_replies(platform, post_text, comments)
+            return self.send_json({"ok": bool(bid), "id": bid, "error": msg}, 200 if bid else 409)
+        if len(parts) == 4 and parts[:2] == ["api", "replies"] and REPLY_ID_RE.match(parts[2]) and parts[3] in ("item", "delete"):
+            bid = parts[2]
+            try:
+                if parts[3] == "delete":
+                    if busy() and JOB.get("slug") == REPLIES_SLUG:
+                        return self.fail("Wait until the replies are written (or stop the job).", 409)
+                    reply_save(lambda bs: bs.remove(reply_find(bs, bid)))
+                    return self.send_json({"ok": True})
+                b = self.json_body()
+                if not isinstance(b.get("item"), int):
+                    return self.fail("Unknown reply.")
+                return self.send_json({"ok": True, "item": reply_edit(bid, b["item"], b)})
+            except KeyError:
+                return self.fail("Reply not found", 404)
+            except ValueError as e:
+                return self.fail(str(e))
         if parts == ["api", "suggestions", "dismiss"]:
             topic = (self.json_body().get("topic") or "").strip()
             sg = read_json(SUGG_PATH, {}) or {}
