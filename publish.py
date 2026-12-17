@@ -38,12 +38,12 @@ MAX_BYTES = 300 * 1024 * 1024
 
 
 class Publisher:
-    def __init__(self, data_dir, out_dir, engine, read_json, write_json, ready_item, rule_on, text_rules, post_rules, mark, log, port=3838):
+    def __init__(self, data_dir, out_dir, engine, read_json, write_json, ready_item, rule_on, text_rules, post_rules, mark, log, port=3838, on_fail=None):
         self.file, self.dir = data_dir / "_publish.json", data_dir / "publish"
         self.out, self.engine = out_dir, engine
         self.read_json, self.write_json = read_json, write_json
         self.ready_item, self.rule_on, self.text_rules, self.post_rules = ready_item, rule_on, text_rules, post_rules
-        self.mark, self.log = mark, log
+        self.mark, self.log, self.on_fail = mark, log, on_fail
         self.client = meta.Client(data_dir / "_meta.json", read_json, write_json, port)
         self.youtube = youtube.Client(data_dir / "_youtube.json", read_json, write_json, port)
         self.buffer = buffer.Client(data_dir / "_buffer.json", read_json, write_json, port)
@@ -309,7 +309,7 @@ class Publisher:
                         pass
 
     # --------------------------------------------------------------- start
-    def start(self, cid, platforms, captions, title=None, reply=None):
+    def start(self, cid, platforms, captions, title=None, reply=None, slot_at=None, slot_confirm=None):
         if not isinstance(platforms, list) or not isinstance(captions, dict) or not all(isinstance(p, str) for p in platforms):
             raise ValueError("Choose at least one platform.")
         with self.lock:
@@ -345,6 +345,8 @@ class Publisher:
                           account=c["accounts"][p]["id"], accountName=c["accounts"][p]["name"], caption=texts[p],
                           title=title if p == "youtube" else "", reply=reply if p == "x" else "",
                           file=c["file"], sourceSha=c["sha"], postId=None, id=None, uploaded=False, sent=False, taken=False,
+                          runId=secrets.token_hex(8), fromSlot=bool(slot_at), slotAt=slot_at or None,
+                          slotConfirm=slot_confirm or None, recovered=False,
                           # an earlier publish call that was never clearly refused: looked at once more before a new one
                           earlier=old.get("id") if old.get("sent") and old.get("status") != "published" else old.get("earlier"))
         self.spawn(key, pfs, self.publish_one)
@@ -374,7 +376,8 @@ class Publisher:
             why = self.blocked(key, pf, item)
             if why:
                 raise ValueError(why)
-            self.save(key, pf, "Trying again", status="preparing", error=None)
+            self.save(key, pf, "Trying again", status="preparing", error=None, runId=secrets.token_hex(8),
+                      fromSlot=False, slotAt=None, slotConfirm=None, recovered=False)
         self.spawn(key, [pf], self.publish_one)
 
     def check(self, key, pf):
@@ -410,11 +413,12 @@ class Publisher:
                 if r.get("status") not in ACTIVE:
                     continue
                 if r.get("sent"):
-                    self.save(key, pf, f"Client Studio was restarted: asking {NAMES.get(pf, pf)}", status="processing")
+                    self.save(key, pf, f"Client Studio was restarted: asking {NAMES.get(pf, pf)}", status="processing", recovered=True)
                     self.spawn(key, [pf], self.look_one)
                 else:
-                    self.save(key, pf, "Client Studio was closed before publishing", status="failed",
-                              error="Client Studio was closed before this was posted.")
+                    err = "Client Studio was closed before this was posted."
+                    saved = self.save(key, pf, "Client Studio was closed before publishing", status="failed", error=err, recovered=True)
+                    self._notify_fail(key, pf, saved, "failed", err, recovered=True)
 
     # -------------------------------------------------------------- worker
     def spawn(self, key, pfs, what):
@@ -431,18 +435,27 @@ class Publisher:
                 self.cleanup()
         threading.Thread(target=run, daemon=True).start()
 
+    def _notify_fail(self, key, pf, rec, status, error, recovered=False):
+        if not self.on_fail:
+            return
+        try:
+            self.on_fail(key, pf, rec, status, error, recovered=recovered)
+        except Exception:  # noqa: BLE001
+            pass
+
     def failed(self, key, pf, e):
         r = self.rec(key, pf)
         status = "needs_reconnect" if e.kind == "reconnect" else "failed"
         if r.get("sent"):              # the publish call went out and nobody has said it is off
             status = "unknown"
-        self.save(key, pf, f"Stopped: {e}", status=status, error=str(e))
+        saved = self.save(key, pf, f"Stopped: {e}", status=status, error=str(e))
         self.log(key, f"{NAMES[pf]}: " + ("not certain whether it was posted" if status == "unknown" else f"not posted. {e}"))
+        self._notify_fail(key, pf, saved, status, str(e), recovered=bool(saved.get("recovered")))
 
     def published(self, key, pf, post_id=None):
         r = self.rec(key, pf)
         post_id = post_id or r.get("postId")
-        self.save(key, pf, "Published", status="published", error=None, postId=post_id)      # first of all: no second post
+        self.save(key, pf, "Published", status="published", error=None, postId=post_id, recovered=False)      # first of all: no second post
         try:
             self.mark(key, pf)
         except Exception as e:  # noqa: BLE001      the post is live: a problem in our own list must not look like a failure
@@ -562,9 +575,11 @@ class Publisher:
                 if state != "ready" or calm == TRIES:      # "ready" three times in a row: it was not published
                     break
             if state == "ready":
-                self.save(key, pf, f"{NAMES[pf]}: not published", status="failed",
-                          error=f"{NAMES[pf]} did not publish it. You can try again.")
-                return self.log(key, f"{NAMES[pf]}: not posted")
+                err = f"{NAMES[pf]} did not publish it. You can try again."
+                saved = self.save(key, pf, f"{NAMES[pf]}: not published", status="failed", error=err)
+                self.log(key, f"{NAMES[pf]}: not posted")
+                self._notify_fail(key, pf, saved, "failed", err, recovered=bool(saved.get("recovered")))
+                return
         else:
             state = self.poll(pf, r["id"], ())
         if state == "published":

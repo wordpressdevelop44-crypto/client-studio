@@ -170,6 +170,20 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   the reason it did not. Needs Client Studio to be running at that time (no platform-side scheduling; not built, see the research notes: Buffer free = 10
   scheduled posts per channel, Meta probably cannot). Carousels are still by hand. Tried with the pretend Meta on this computer (tests/test_publish.py section A3
   and `tests/demo_publish.py`); not tried with a real platform yet.
+- **Reliability (Windows first, safe no-ops on macOS)** (`reliability.py`, 2026-12-17):
+  - **Start with Windows**: Settings > Setup & help switch "Start Client Studio when I sign in to Windows" (off by default, hidden on macOS).
+    `POST /api/startup` (`Origin` + `own_host` required, refused from a phone) writes or removes only `Client Studio.vbs` (UTF-16LE with BOM
+    so spaces and non-ASCII paths work) in the user's Windows Startup folder (`CLIENT_STUDIO_STARTUP_DIR` overrides for tests), starting
+    `server.py` hidden without opening a browser. `already_running()` exits a second start of `server.py` quietly (exit 0) if Client Studio is
+    already answering on `HOST:PORT`; `ensure_stdio()` guards `pythonw.exe`.
+  - **Desktop notifications**: built-in PowerShell `NotifyIcon` (`PS_NOTIFY` is a constant; title/body pass only through `CS_NOTIFY_TITLE` /
+    `CS_NOTIFY_BODY` env vars, scrubbed of secrets) notifies once when a confirmed slot ends as `stopped`, `changed` or `missed`, or when a
+    slot-started / recovered publish fails later (`failed` / `needs_reconnect` / `unknown`). Persistent dedup in `WORK/data/_reliability.json`
+    ensures a failure never repeats after a restart. "Send a test notification" (`POST /api/notify/test`, `Origin` + `own_host`, refused from a
+    phone) sits next to the switch. `CLIENT_STUDIO_NOTIFY_LOG` appends JSON lines to a file instead of showing popups (tests).
+  - **Recovery after restart**: on boot, `PUBLISHER.boot()` and `reliability.recover_slots()` never retry an interrupted publish or a slot left
+    in `starting`; they mark it as needing a person (`failed` / `stopped`, `confirm` cleared) and notify once (deduplicated when both match).
+    Posts already `sent` are checked without retrying, and notify only if they end in failure/uncertainty.
 - **Fact sources**: any public http(s) website (`check_source` refuses local and private addresses). `source_hosts()` = sites whose pages may be
   captured, suggested or fetched; `make_video.py` reads the same list from Settings.
 - Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).
@@ -294,6 +308,7 @@ python tests\test_server.py      # 495 checks; own server copy on port 3939; AI 
 python tests\test_publish.py     # 154 checks; publishing and connecting against tests/fake_meta.py (pretend Meta on this computer)
 python tests\test_youtube.py     # 62 checks; the same for YouTube against tests/fake_youtube.py
 python tests\test_buffer.py      # 68 checks; X, LinkedIn and TikTok against tests/fake_buffer.py
+python tests\test_reliability.py # Windows startup, desktop notifications and restart recovery (env overrides, offline)
 python tests\demo_publish.py     # try the Publish window by hand: http://127.0.0.1:3940/#/social, nothing is posted
                                  #   (add --login to try Settings > Connections; stop the demo before test_server.py: both use port 3940)
 python tests\test_update.py      # update mechanism on throw-away git repos

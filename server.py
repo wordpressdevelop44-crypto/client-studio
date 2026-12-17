@@ -9,7 +9,7 @@ Client content (plan, posts, briefs, photos, audio, videos) lives in the work fo
 It uses an AI agent CLI (Antigravity by default, or Claude Code / Codex; see agents.py) for writing.
 Publishing (publish.py, meta.py) happens only after a person confirmed that exact video, caption and account.
 """
-import datetime, io, ipaddress, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
+import datetime, io, ipaddress, json, os, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -19,6 +19,7 @@ import maintenance
 import phone
 import pictures
 import publish
+import reliability
 import replies
 import report
 import rules
@@ -2473,18 +2474,31 @@ def slot_pair(kind, slug, platform):
     return f"{kind}:{slug}", sl
 
 
-def slot_change(sl, **values):
+def item_title(kind, slug):
+    if kind == "short":
+        return (read_json(BRIEFS / f"{slug}.json", {}) or {}).get("title") or slug
+    return ((read_json(post_content_path(slug), {}) or {}).get("title")
+            or (post_meta(slug) or {}).get("title") or slug)
+
+
+def slot_change(sl, only_auto=None, **values):
     """Update one slot (found by item, platform and time) under the lock; None removes a key."""
     with SCHEDULE_LOCK:
         slots = schedule_slots()
+        changed = False
         for x in slots:
             if (x["kind"], x["slug"], x["platform"], x["at"]) == (sl["kind"], sl["slug"], sl["platform"], sl["at"]):
+                if only_auto is not None and (x.get("auto") or {}).get("state") != only_auto:
+                    continue
                 for k, v_ in values.items():
                     if v_ is None:
                         x.pop(k, None)
                     else:
                         x[k] = v_
-        schedule_save(slots)
+                changed = True
+        if changed:
+            schedule_save(slots)
+        return changed
 
 
 def slot_preview(kind, slug, platform):
@@ -2510,7 +2524,7 @@ def slot_confirm(kind, slug, platform, fp):
     _, sl = slot_pair(kind, slug, platform)
     if sl["at"] != plan["at"]:
         raise ValueError("The time was changed. Look at it again.")
-    slot_change(sl, confirm={"at": schedule.fmt(datetime.datetime.now()), "fp": fp}, auto=None)
+    slot_change(sl, confirm={"at": schedule.fmt(datetime.datetime.now()), "fp": fp, "id": secrets.token_hex(6)}, auto=None)
     return plan
 
 
@@ -2532,24 +2546,37 @@ def auto_publish_tick(now=None):
         if when > now:
             continue
         stamp = schedule.fmt(now)
+        confirm_tok = (sl.get("confirm") or {}).get("id") or (sl.get("confirm") or {}).get("at") or ""
+        pf = sl["platform"]
+        pf_name = PLATFORM_NAMES.get(pf, pf)
+        title = item_title(sl["kind"], sl["slug"])
         if now - when > AUTO_LATE:
-            slot_change(sl, auto={"state": "missed", "at": stamp, "reason": "The time passed while Client Studio was not running, so it was not posted late."})
+            reason = "The time passed while Client Studio was not running, so it was not posted late."
+            slot_change(sl, auto={"state": "missed", "at": stamp, "reason": reason})
+            NOTIFIER.notify_slot(sl, "missed", reason, title, pf_name, confirm_token=confirm_tok)
             continue
         slot_change(sl, auto={"state": "starting", "at": stamp})
         key = f"{sl['kind']}:{sl['slug']}"
         try:
-            plan = PUBLISHER.slot_plan(key, sl["platform"], sl["at"])
+            plan = PUBLISHER.slot_plan(key, pf, sl["at"])
             if plan["fp"] != sl["confirm"]["fp"]:
-                slot_change(sl, confirm=None, auto={"state": "changed", "at": stamp, "reason": "It was changed after you confirmed it. Look at it and confirm again."})
+                reason = "It was changed after you confirmed it. Look at it and confirm again."
+                slot_change(sl, confirm=None, auto={"state": "changed", "at": stamp, "reason": reason})
+                NOTIFIER.notify_slot(sl, "changed", reason, title, pf_name, confirm_token=confirm_tok)
                 continue
             if plan["blocked"] or plan["problems"]:
                 raise ValueError(plan["blocked"] or " ".join(plan["problems"]))
-            PUBLISHER.start(plan["cid"], [sl["platform"]], {sl["platform"]: plan["caption"]}, plan["postTitle"], plan["reply"])
-            slot_change(sl, auto={"state": "started", "at": stamp})
+            PUBLISHER.start(plan["cid"], [pf], {pf: plan["caption"]}, plan["postTitle"], plan["reply"],
+                            slot_at=sl["at"], slot_confirm=confirm_tok)
+            slot_change(sl, only_auto="starting", auto={"state": "started", "at": stamp})
         except ValueError as e:
-            slot_change(sl, auto={"state": "stopped", "at": stamp, "reason": str(e)[:300]})
+            reason = str(e)[:300]
+            slot_change(sl, auto={"state": "stopped", "at": stamp, "reason": reason})
+            NOTIFIER.notify_slot(sl, "stopped", reason, title, pf_name, confirm_token=confirm_tok)
         except Exception as e:  # noqa: BLE001      one slot must never stop the others
-            slot_change(sl, auto={"state": "stopped", "at": stamp, "reason": f"Unexpected problem ({type(e).__name__})."})
+            reason = f"Unexpected problem ({type(e).__name__})."
+            slot_change(sl, auto={"state": "stopped", "at": stamp, "reason": reason})
+            NOTIFIER.notify_slot(sl, "stopped", reason, title, pf_name, confirm_token=confirm_tok)
 
 
 def auto_publish_loop():
@@ -2610,6 +2637,29 @@ def publish_log(key, text):
     (log_event if kind == "short" else post_log)(slug, text)
 
 
+NOTIFIER = reliability.Notifier(DATA, read_json, write_json)
+
+
+def on_publish_fail(key, pf, rec, status, error, recovered=False):
+    kind, _, slug = key.partition(":")
+    stamp = schedule.fmt(datetime.datetime.now())
+    dedup = None
+    for sl in schedule_slots():
+        if (sl["kind"], sl["slug"], sl["platform"]) != (kind, slug, pf):
+            continue
+        if (sl.get("auto") or {}).get("state") not in ("starting", "started"):
+            continue
+        if rec.get("slotAt") and sl["at"] != rec["slotAt"]:
+            continue
+        tok = (rec.get("slotConfirm") or (sl.get("confirm") or {}).get("id")
+               or (sl.get("confirm") or {}).get("at") or (sl.get("auto") or {}).get("at") or "")
+        slot_change(sl, confirm=None, auto={"state": "stopped", "at": stamp, "reason": str(error)[:300]})
+        dedup = reliability.slot_key(sl, tok)
+        break
+    if rec.get("fromSlot") or rec.get("recovered") or recovered:
+        NOTIFIER.notify_publish(key, pf, rec, status, error, item_title(kind, slug), PLATFORM_NAMES.get(pf, pf), dedup_key=dedup)
+
+
 PUBLISHER = publish.Publisher(
     DATA, OUT, ENGINE, read_json, write_json,
     ready_item=lambda key: next((x for x in ready_items() if f"{x['kind']}:{x['slug']}" == key), None),
@@ -2617,7 +2667,7 @@ PUBLISHER = publish.Publisher(
     text_rules=text_rules,
     post_rules=lambda key, label, text: block_rules(key, label, text)[:2],
     mark=lambda key, pf: mark_posted(*key.split(":", 1), pf, True, by_dashboard=True),
-    log=publish_log, port=PORT)
+    log=publish_log, port=PORT, on_fail=on_publish_fail)
 
 
 # ------------------------------------------------------------------ http ----
@@ -2719,7 +2769,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_html(phone.login_page())
             return False
-        if path.startswith(("/api/phone", "/api/publish", "/api/meta", "/api/youtube", "/api/buffer", "/api/agents/key", "/auth/")) or "/open-folder/" in path + "/":
+        if path.startswith(("/api/phone", "/api/publish", "/api/meta", "/api/youtube", "/api/buffer", "/api/agents/key", "/api/startup", "/api/notify", "/auth/")) or "/open-folder/" in path + "/":
             self.drain()
             self.fail("This works only on the computer itself.", 403)
             return False
@@ -2830,6 +2880,8 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "setup"]:
             checks = maintenance.setup_checks(ENGINE, WORK, agents.detect(agent_id()))
             return self.send_json({"checks": checks, "update": maintenance.update_status(STUDIO),
+                                   "startup": reliability.startup_status(),
+                                   "notify": {"supported": NOTIFIER.supported()},
                                    "system": {"os": platform_name(), "studio": maintenance.short_path(STUDIO),
                                               "work": maintenance.short_path(WORK)}})
         if parts == ["api", "update"]:
@@ -3083,6 +3135,23 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 return self.fail(str(e))
             return self.send_json({"ok": True, **res})
+        if parts == ["api", "startup"]:
+            b = self.json_body()
+            if not self.headers.get("Origin") or not self.own_host():
+                return self.fail("Forbidden", 403)
+            try:
+                return self.send_json({"ok": True, **reliability.set_startup(bool(b.get("enabled")), STUDIO)})
+            except ValueError as e:
+                return self.fail(str(e), 409)
+        if parts == ["api", "notify", "test"]:
+            self.json_body()
+            if not self.headers.get("Origin") or not self.own_host():
+                return self.fail("Forbidden", 403)
+            try:
+                NOTIFIER.send_test()
+            except ValueError as e:
+                return self.fail(str(e), 409)
+            return self.send_json({"ok": True})
         if parts == ["api", "agents", "key"]:                 # like the Meta secrets: only from the page on this computer
             b = self.json_body()
             if not self.headers.get("Origin") or not self.own_host():
@@ -3336,15 +3405,29 @@ def platform_name():
 
 
 def main():
+    reliability.ensure_stdio()
     if len(sys.argv) == 3 and sys.argv[1] == "--check-post":
         sys.exit(check_post_cli(sys.argv[2]) if SLUG_RE.match(sys.argv[2]) else 2)
     if not (ENGINE / "scripts" / "make_video.py").exists():
         sys.exit(f"Video engine not found at {ENGINE}")
+    if reliability.already_running(HOST, PORT):
+        return
     print(f"Work folder (client content): {WORK}", flush=True)
-    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    try:
+        srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    except OSError as e:
+        time.sleep(0.2)
+        if reliability.already_running(HOST, PORT):
+            return
+        sys.exit(f"Could not start on http://{HOST}:{PORT} ({e.strerror or e}).")
     print(f"Client Studio running at http://{HOST}:{PORT}  (Ctrl+C to stop)", flush=True)
     PHONE.boot()
     PUBLISHER.boot()
+    reliability.recover_slots(
+        schedule_slots, slot_change, PUBLISHER.rec, publish.ACTIVE,
+        schedule.fmt(datetime.datetime.now()), NOTIFIER.notify_slot,
+        item_title, lambda pf: PLATFORM_NAMES.get(pf, pf),
+    )
     threading.Thread(target=auto_publish_loop, daemon=True).start()
     st = PHONE.status()
     if st["running"]:

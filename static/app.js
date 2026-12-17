@@ -2110,12 +2110,14 @@ function markSetupCount() {
 function renderSetup() {
   const d = setupData, u = updateInfo || d.update;
   const bad = d.checks.filter((c) => c.level === "bad").length, warn = d.checks.filter((c) => c.level === "warn").length;
+  const win = !!(d.startup && d.startup.supported);
+  let n = 1;
   $("#main").innerHTML = `
     <div class="head"><div><div class="eyebrow">Settings · Setup &amp; help</div><h1>${bad ? "Some things need fixing" : "Everything is ready"}</h1>
       <div class="sub">${esc(d.system.os)} · code in <code>${esc(d.system.studio)}</code> · your content in <code>${esc(d.system.work)}</code></div></div>
       <div class="row"><button class="btn" data-uact="recheck">Check again</button></div></div>
 
-    <section class="card"><h2><span class="n">1</span>Ready to work?</h2>
+    <section class="card"><h2><span class="n">${n++}</span>Ready to work?</h2>
       <p class="muted" style="margin-top:0">${bad ? `${bad} item(s) must be fixed before everything works.` : warn ? "All required parts work. The notes below are optional." : "All parts are installed and working."}</p>
       <div class="schecks">${d.checks.map((c) => `<div class="scheck ${c.level}">
         <span class="check-ico" aria-hidden="true">${LEVEL_ICON[c.level]}</span>
@@ -2123,7 +2125,18 @@ function renderSetup() {
           ${c.fix ? `<div class="check-fix small">${esc(c.fix)}</div>` : ""}</div></div>`).join("")}</div>
     </section>
 
-    <section class="card"><h2><span class="n">2</span>Updates</h2>
+    ${win ? `<section class="card" id="startupCard"><h2><span class="n">${n++}</span>Start with Windows</h2>
+      ${onPhone() ? `<p class="muted" style="margin-top:0">Starting with Windows and desktop notifications are managed on the computer.</p>` : `
+      <p class="muted" style="margin-top:0">Keep Client Studio running quietly in the background so confirmed scheduled posts go out on time. No browser window opens when you sign in.</p>
+      <div class="row" style="align-items:center;gap:16px">
+        <label class="phone-sw"><span class="switch"><input type="checkbox" data-uact="startup" ${d.startup.enabled ? "checked" : ""}><span></span></span>
+          <b>Start Client Studio when I sign in to Windows</b></label>
+        <button type="button" class="btn small" data-uact="notify-test">Send a test notification</button>
+      </div>
+      <p class="muted small" style="margin:10px 0 0">You get a Windows notification if an automatic post stops, changes, is missed, or fails after a restart.</p>`}
+    </section>` : ""}
+
+    <section class="card"><h2><span class="n">${n++}</span>Updates</h2>
       ${!u.git ? `<p class="muted" style="margin-top:0">${esc(u.note)}</p>` : `
       <div class="sys">
         <div><span>Installed version</span><b>${esc(u.commit)}</b> <span class="muted small">${esc(u.date || "")}</span></div>
@@ -2139,16 +2152,37 @@ function renderSetup() {
       <button class="btn" data-uact="check">Check for updates</button>`}
     </section>
 
-    <section class="card"><h2><span class="n">3</span>Something not working?</h2>
+    <section class="card"><h2><span class="n">${n++}</span>Something not working?</h2>
       <p class="muted" style="margin-top:0">Save a diagnostics file and send it to your developer. It contains the checks above,
         program versions and the last 5 job logs (these can include topic titles and script text).
         It does <b>not</b> contain photos, videos, account handles, passwords or keys. Your home folder name is replaced by “~”.</p>
       <a class="btn" href="/api/diagnostics.zip" download>Save diagnostics file</a>
     </section>`;
 }
+document.addEventListener("change", async (e) => {
+  if (e.target.dataset?.uact !== "startup") return;
+  const input = e.target, on = input.checked;
+  input.disabled = true;
+  try {
+    const r = await post("/api/startup", { enabled: on });
+    if (setupData) setupData.startup = { supported: r.supported, enabled: r.enabled, file: r.file };
+    toast(r.enabled ? "Will start when you sign in to Windows" : "Removed from Windows startup");
+  } catch (err) {
+    input.checked = !on;
+    toast(err.message, true);
+  } finally {
+    input.disabled = false;
+  }
+});
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("[data-uact]"); if (!b) return;
+  const b = e.target.closest("[data-uact]"); if (!b || b.dataset.uact === "startup") return;
   const a = b.dataset.uact;
+  if (a === "notify-test") {
+    b.disabled = true;
+    try { await post("/api/notify/test", {}); toast("Test notification sent"); }
+    catch (err) { toast(err.message, true); }
+    finally { b.disabled = false; }
+  }
   if (a === "recheck") { b.disabled = true; setupData = null; updateInfo = null; await loadSetup(); toast("Checked again"); }
   if (a === "check") {
     b.disabled = true; b.textContent = "Checking…";

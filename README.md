@@ -7,6 +7,7 @@ Optional: Settings > Mobile access opens it to phones on the same home Wi-Fi, af
 
 ## Starting it
 - **Windows:** double-click **`Start Client Studio.bat`**. The black window is the server; close it to stop the dashboard.
+  Optional: in **Settings → Setup & help**, turn on **Start Client Studio when I sign in to Windows** (off by default) to start it quietly in the background without opening a browser. If Client Studio is already running, a second start ends quietly. You also get a Windows notification if a confirmed automatic post stops, changes, is missed, or was interrupted by a restart (test it with **Send a test notification**).
 - **Mac:** the first time, double-click **`Install Client Studio.command`** (right-click → Open). The installer asks before
   every download and only installs into your user folder (no admin password). After that, double-click **`Start Client Studio.command`**.
 

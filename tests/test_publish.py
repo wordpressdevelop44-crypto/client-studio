@@ -22,6 +22,7 @@ VIDEO = WORK / "out" / f"{SLUG}.mp4"
 ENV = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(PORT), "CLIENT_STUDIO_TEST": "1",
        "PYTHONIOENCODING": "utf-8", "CLIENT_STUDIO_OFFLINE": "1", "CLIENT_STUDIO_META_URL": M,
        "CLIENT_STUDIO_FAKE_RENDER": str(Path(__file__).resolve().parent / "fake_render.py"),
+       "CLIENT_STUDIO_STARTUP_DIR": str(WORK / "startup"), "CLIENT_STUDIO_NOTIFY_LOG": str(WORK / "notify.log"),
        "CLIENT_STUDIO_TICK": "1", "CLIENT_STUDIO_PHONE_HOST": "127.0.0.1", "CLIENT_STUDIO_PHONE_PORT": str(PORT + 1)}
 IG, FB = "Check these first. #sales #hoian", "Check these first. Applying is free."
 OK, FAIL = [], []
