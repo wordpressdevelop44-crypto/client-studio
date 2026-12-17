@@ -95,6 +95,9 @@ def tests():
         check(f"GET {path}", s == 200, s)
     s, st, _ = call("/api/settings")
     check("settings defaults loaded", st["settings"]["client"]["name"] == "Jeff Goodwin" and st["info"]["address"].startswith("http://127.0.0.1"))
+    check("video voice defaults to Oliver", st["settings"].get("speechVoice") == "en-GB-OliverNeural"
+          and st["info"].get("voice") == "en-GB-OliverNeural"
+          and [x["id"] for x in st.get("speechVoices", [])] == ["en-GB-OliverNeural", "en-GB-HollieNeural"], st)
 
     ready_slug = next((x["slug"] for x in v["videos"] if x["stage"] == "ready"), None)
     if ready_slug:
@@ -148,6 +151,9 @@ def tests():
                       ({"rules": {"own": ["x" * 301]}}, "rule too long"), ({"rules": "none"}, "bad rules"),
                       ({"agentAccess": {"claude": "key"}}, "API key chosen without a saved key"),
                       ({"agentAccess": {"claude": "magic"}}, "unknown way to sign in"),
+                      ({"speechVoice": "en-US-AndrewMultilingualNeural"}, "old US video voice refused"),
+                      ({"speechVoice": ""}, "empty video voice"),
+                      ({"speechVoice": "en-GB-UnknownNeural"}, "unknown video voice"),
                       ({"client": {"name": ""}}, "empty name")]:
         check(f"settings: {why}", call("/api/settings", body)[0] == 400)
     check("settings file not created by failed saves", not (DATA / "_settings.json").exists())
@@ -1085,6 +1091,76 @@ def voice_tests():
     (DATA / "_settings.json").unlink(missing_ok=True)
 
 
+def speech_voice_tests():
+    print("\n== M2. Video voice (British Oliver / Hollie, cache safety, existing videos untouched)")
+    import importlib.util
+    s, d, _ = call("/api/settings", {"speechVoice": "en-GB-HollieNeural"})
+    check("speech voice: switch to Hollie", s == 200 and d["settings"]["speechVoice"] == "en-GB-HollieNeural"
+          and call("/api/settings")[1]["info"]["voice"] == "en-GB-HollieNeural", d)
+    rv = call(f"/api/video/{fixtures.READY}")[1]
+    check("speech voice: Short detail uses the chosen Settings voice", rv.get("voice") == "en-GB-HollieNeural", rv.get("voice"))
+    check("speech voice: existing finished video stays ready and not stale",
+          rv["stage"] == "ready" and not rv["state"].get("videoStale"), (rv["stage"], rv["state"]))
+    s, d, _ = call("/api/settings", {"blockedWords": []})
+    check("speech voice: kept when another setting is saved", s == 200 and d["settings"]["speechVoice"] == "en-GB-HollieNeural", d)
+    (DATA / "_settings.json").write_text(json.dumps({"speechVoice": "en-US-AndrewMultilingualNeural"}), encoding="utf-8")
+    check("speech voice: unknown value in settings file falls back to Oliver",
+          call("/api/settings")[1]["settings"]["speechVoice"] == "en-GB-OliverNeural")
+    (DATA / "_settings.json").unlink(missing_ok=True)
+    check("speech voice: missing settings file defaults to Oliver",
+          call("/api/settings")[1]["settings"]["speechVoice"] == "en-GB-OliverNeural")
+    check("speech voice: template no longer fixes the old US voice",
+          "voice" not in json.loads((STUDIO / "engine" / "briefs" / "_template.json").read_text(encoding="utf-8")))
+
+    spec = importlib.util.spec_from_file_location("make_video_voice_test", STUDIO / "engine" / "scripts" / "make_video.py")
+    mv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mv)
+    tmp = Path(tempfile.mkdtemp(prefix="cs-voice-"))
+    old_work, old_pub = mv.WORK, mv.PUBLIC
+    try:
+        mv.WORK, mv.PUBLIC = tmp, tmp / "public"
+        (tmp / "data").mkdir(parents=True, exist_ok=True)
+        (tmp / "briefs").mkdir(parents=True, exist_ok=True)
+        check("make_video: missing settings -> Oliver", mv.speech_voice() == "en-GB-OliverNeural")
+        (tmp / "data" / "_settings.json").write_text(json.dumps({"speechVoice": "en-US-AndrewMultilingualNeural"}), encoding="utf-8")
+        check("make_video: unknown settings voice -> Oliver", mv.speech_voice() == "en-GB-OliverNeural")
+        (tmp / "data" / "_settings.json").write_text(json.dumps({"speechVoice": "en-GB-HollieNeural"}), encoding="utf-8")
+        check("make_video: Hollie in settings -> Hollie", mv.speech_voice() == "en-GB-HollieNeural")
+        (tmp / "data" / "_settings.json").unlink()
+
+        calls = []
+
+        async def fake_tts(text, voice, rate, out_mp3):
+            calls.append((voice, rate, text))
+            out_mp3.write_bytes(f"{voice}:{text}".encode("utf-8"))
+            words = text.split()
+            caps = [{"text": ("" if i == 0 else " ") + w, "startMs": i * 200, "endMs": (i + 1) * 200,
+                     "timestampMs": i * 200 + 100, "confidence": 1.0} for i, w in enumerate(words)]
+            return caps, len(words) * 200
+
+        mv.tts_scene = fake_tts
+        brief = {"slug": "zz-voice-unit", "status": "approved", "title": "Voice unit",
+                 "voice": "en-US-AndrewMultilingualNeural", "rate": "+0%",
+                 "sourceLine": "Source: test", "sfx": False, "music": False,
+                 "scenes": [{"type": "title", "pill": "Test", "bg": {"color": "navy"},
+                             "voiceover": "Hello from Hoi An.", "headline": [{"text": "Hi"}]}]}
+        mv.step_voice(brief)
+        mp3 = mv.PUBLIC / "audio" / "zz-voice-unit" / "scene-1.mp3"
+        check("make_video: ignores old Andrew brief field, uses Oliver",
+              len(calls) == 1 and calls[0][0] == "en-GB-OliverNeural" and mp3.read_bytes().startswith(b"en-GB-OliverNeural:"), calls)
+        mv.step_voice(brief)
+        check("make_video: same voice reuses cache", len(calls) == 1, calls)
+        (tmp / "data" / "_settings.json").write_text(json.dumps({"speechVoice": "en-GB-HollieNeural"}), encoding="utf-8")
+        mv.step_voice(brief)
+        check("make_video: switching to Hollie regenerates audio (no cross-voice cache reuse)",
+              len(calls) == 2 and calls[1][0] == "en-GB-HollieNeural" and mp3.read_bytes().startswith(b"en-GB-HollieNeural:"), calls)
+        mv.step_voice(brief)
+        check("make_video: Hollie cache reused on repeat", len(calls) == 2, calls)
+    finally:
+        mv.WORK, mv.PUBLIC = old_work, old_pub
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def schedule_tests():
     import datetime
     sys.path.insert(0, str(STUDIO))
@@ -1113,6 +1189,9 @@ def schedule_tests():
     s, d, _ = call("/api/schedule")
     ready = {(x["kind"], x["slug"], x["platform"]) for x in d["unscheduled"]}
     check("schedule: ready items without a time are listed", s == 200 and ("short", fixtures.READY, "youtube") in ready and not d["slots"], d)
+    check("schedule: returns computer time zone with UTC offset",
+          isinstance(d.get("tz"), dict) and d["tz"].get("offset", "").startswith(("UTC+", "UTC-"))
+          and d["tz"]["offset"] in d["tz"].get("label", ""), d.get("tz"))
     check("schedule: foreign Origin refused", call("/api/schedule/plan", {}, origin="http://evil.example")[0] == 403)
     s, d, _ = call("/api/schedule/plan", {})
     n = len(ready)
@@ -1120,6 +1199,9 @@ def schedule_tests():
     d = call("/api/schedule")[1]
     keys = [(x["platform"], x["at"][:10]) for x in d["slots"]]
     check("schedule: one slot per platform and day", len(keys) == len(set(keys)) == n and not d["unscheduled"], keys)
+    check("schedule: each slot carries its date's UTC offset",
+          all(isinstance(x.get("tz"), dict) and x["tz"].get("offset", "").startswith(("UTC+", "UTC-"))
+              and x["tz"]["offset"] in x["tz"].get("label", "") for x in d["slots"]), d["slots"])
     check("schedule: no slot is in the past", all(x["status"] == "scheduled" for x in d["slots"]), [(x["at"], x["status"]) for x in d["slots"]])
     check("schedule: planning again changes nothing", call("/api/schedule/plan", {})[1]["planned"] == 0)
     yt = next(x for x in d["slots"] if x["platform"] == "youtube" and x["slug"] == fixtures.READY)
@@ -1133,7 +1215,8 @@ def schedule_tests():
                      ({"at": past, "kind": "video"}, "bad kind")):
         check(f"schedule: refused, {why}", call("/api/schedule/set", {**item, **bad})[0] == 400)
     s, d, _ = call("/api/schedule/set", {**item, "at": "2030-01-07T18:30"})
-    check("schedule: the browser's date-time format is accepted", s == 200 and d["at"] == "2030-01-07 18:30", d)
+    check("schedule: the browser's date-time format is accepted", s == 200 and d["at"] == "2030-01-07 18:30"
+          and d.get("tz", {}).get("offset", "").startswith(("UTC+", "UTC-")), d)
     call("/api/schedule/set", {**item, "at": past})
     call("/api/ready/mark", {**item, "posted": True})
     sl = next(x for x in call("/api/schedule")[1]["slots"] if x["platform"] == "youtube" and x["slug"] == fixtures.READY)
@@ -1235,26 +1318,91 @@ def hold_tests():
 
 
 def calendar_export_tests():
+    import datetime, re as _re
     sys.path.insert(0, str(STUDIO))
     import schedule as sc
-    print("\n== R. Calendar export (.ics and a page to send)")
-    ics = sc.to_ics([{"kind": "short", "slug": "a-b", "platform": "x", "title": "Hi, there; ok", "at": "2026-12-17 12:30"}], {"x": "X"}, "20261216T100000")
-    check("export: .ics has the event, local time, escaped text", "DTSTART:20261217T123000" in ics and "SUMMARY:X: Hi\\, there\\; ok" in ics
+    print("\n== R. Calendar export (.ics and a page to send) + time zones")
+
+    class FakeDST(datetime.tzinfo):
+        """Machine-independent zone: standard offset in winter, +1h DST in summer (configurable hemisphere)."""
+        def __init__(self, std_h, dst_h, std_name, dst_name, dst_months):
+            self.std_h, self.dst_h, self.std_name, self.dst_name, self.dst_months = std_h, dst_h, std_name, dst_name, dst_months
+
+        def _on(self, dt):
+            return dt is not None and dt.month in self.dst_months
+
+        def utcoffset(self, dt):
+            return datetime.timedelta(hours=self.dst_h if self._on(dt) else self.std_h)
+
+        def dst(self, dt):
+            return datetime.timedelta(hours=self.dst_h - self.std_h) if self._on(dt) else datetime.timedelta(0)
+
+        def tzname(self, dt):
+            return self.dst_name if self._on(dt) else self.std_name
+
+    uk = FakeDST(0, 1, "GMT Standard Time", "GMT Daylight Time", range(4, 11))
+    sydney = FakeDST(10, 11, "AUS Eastern Standard Time", "AUS Eastern Daylight Time", {1, 2, 3, 10, 11, 12})
+
+    ics = sc.to_ics([
+        {"kind": "short", "slug": "a-b", "platform": "x", "title": "Hi, there; ok", "at": "2026-01-15 18:00"},
+        {"kind": "short", "slug": "c-d", "platform": "x", "title": "Summer slot", "at": "2026-07-15 18:00"},
+    ], {"x": "X"}, "20261216T100000Z", tz=uk)
+    check("export: .ics converts winter and summer slots to UTC with each date's DST offset",
+          "DTSTART:20260115T180000Z" in ics and "DTEND:20260115T181500Z" in ics
+          and "DTSTART:20260715T170000Z" in ics and "DTEND:20260715T171500Z" in ics
+          and "DTSTAMP:20261216T100000Z" in ics and "SUMMARY:X: Hi\\, there\\; ok" in ics
           and ics.startswith("BEGIN:VCALENDAR") and ics.rstrip().endswith("END:VCALENDAR") and "\r\n" in ics, ics)
-    long_ics = sc.to_ics([{"kind": "short", "slug": "a-b", "platform": "x", "title": "Long title " * 12 + "caf\u00e9", "at": "2026-12-17 12:30"}], {"x": "X"}, "20261216T100000")
+
+    ics_au = sc.to_ics([
+        {"kind": "short", "slug": "jan", "platform": "linkedin", "title": "Jan AU", "at": "2026-01-15 08:15"},
+        {"kind": "short", "slug": "jul", "platform": "linkedin", "title": "Jul AU", "at": "2026-07-15 08:15"},
+    ], {"linkedin": "LinkedIn"}, "20261216T100000", tz=sydney)
+    check("export: .ics handles southern-hemisphere DST and UTC date rollover",
+          "DTSTART:20260114T211500Z" in ics_au and "DTEND:20260114T213000Z" in ics_au
+          and "DTSTART:20260714T221500Z" in ics_au and "DTEND:20260714T223000Z" in ics_au
+          and "DTSTAMP:20261216T100000Z" in ics_au, ics_au)
+
+    win_tz = datetime.timezone(datetime.timedelta(hours=7), "Waktu Indonesia Barat")
+    num_tz = datetime.timezone(datetime.timedelta(hours=7), "+07")
+    half_tz = datetime.timezone(datetime.timedelta(hours=5, minutes=30), "IST")
+    check("tz: long/localised Windows name always shows UTC offset",
+          sc.tz_info(datetime.datetime(2026, 12, 17, 12, 0), win_tz)
+          == {"name": "Waktu Indonesia Barat", "offset": "UTC+07:00", "label": "Waktu Indonesia Barat (UTC+07:00)"})
+    check("tz: numeric tzname avoids duplication and keeps UTC offset",
+          sc.tz_info(datetime.datetime(2026, 12, 17, 12, 0), num_tz)
+          == {"name": "UTC+07:00", "offset": "UTC+07:00", "label": "UTC+07:00"})
+    check("tz: half-hour offset formatted cleanly",
+          sc.tz_info(datetime.datetime(2026, 12, 17, 12, 0), half_tz)["offset"] == "UTC+05:30")
+    check("tz: per-date DST name and offset",
+          sc.tz_info(datetime.datetime(2026, 1, 15, 18, 0), uk)["label"] == "GMT Standard Time (UTC+00:00)"
+          and sc.tz_info(datetime.datetime(2026, 7, 15, 18, 0), uk)["label"] == "GMT Daylight Time (UTC+01:00)")
+
+    long_ics = sc.to_ics([{"kind": "short", "slug": "a-b", "platform": "x", "title": "Long title " * 12 + "caf\u00e9", "at": "2026-12-17 12:30"}], {"x": "X"}, "20261216T100000Z", tz=uk)
     check("export: long lines are folded at 75 octets and unfold to the full text", all(len(l.encode("utf-8")) <= 75 for l in long_ics.split("\r\n"))
           and "caf\u00e9" in long_ics.replace("\r\n ", ""), long_ics)
-    page = sc.to_html([{"kind": "post", "slug": "p", "platform": "x", "title": "<b>x</b>", "at": "2026-12-17 12:30", "status": "held"}], {"x": "X"}, "T", "now")
-    check("export: page escapes text and shows the hold", "&lt;b&gt;" in page and "<b>x</b>" not in page and "On hold for review" in page and "Thursday 17 December 2026" in page)
+    page = sc.to_html([
+        {"kind": "post", "slug": "p", "platform": "x", "title": "<b>x</b>", "at": "2026-01-15 12:30", "status": "held"},
+        {"kind": "post", "slug": "q", "platform": "x", "title": "Summer", "at": "2026-07-15 12:30", "status": "scheduled"},
+    ], {"x": "X"}, "T", "now", tz=uk)
+    check("export: page escapes text, shows hold and per-date DST offsets",
+          "&lt;b&gt;" in page and "<b>x</b>" not in page and "On hold for review" in page
+          and "Thursday 15 January 2026" in page and "UTC+00:00" in page and "UTC+01:00" in page
+          and "this computer's time zone" in page, page)
     call("/api/schedule/plan", {})
     base = f"http://127.0.0.1:{PORT}"
     import urllib.request as ur
     r = ur.urlopen(base + "/api/schedule.ics")
     body = r.read().decode("utf-8")
-    check("export: GET /api/schedule.ics is a download with the planned slots", r.status == 200 and "text/calendar" in r.headers["Content-Type"]
-          and "attachment" in r.headers["Content-Disposition"] and body.count("BEGIN:VEVENT") >= 1, r.headers)
+    check("export: GET /api/schedule.ics is a download with UTC (Z) timestamps", r.status == 200 and "text/calendar" in r.headers["Content-Type"]
+          and "attachment" in r.headers["Content-Disposition"] and body.count("BEGIN:VEVENT") >= 1
+          and bool(_re.search(r"DTSTART:\d{8}T\d{6}Z\r\n", body))
+          and bool(_re.search(r"DTEND:\d{8}T\d{6}Z\r\n", body))
+          and bool(_re.search(r"DTSTAMP:\d{8}T\d{6}Z\r\n", body)), (r.headers, body[:400]))
     r = ur.urlopen(base + "/api/schedule.html")
-    check("export: GET /api/schedule.html is a page", r.status == 200 and "text/html" in r.headers["Content-Type"] and "Only posts confirmed in advance" in r.read().decode("utf-8"))
+    hbody = r.read().decode("utf-8")
+    check("export: GET /api/schedule.html shows computer time zone and UTC offset",
+          r.status == 200 and "text/html" in r.headers["Content-Type"] and "Only posts confirmed in advance" in hbody
+          and "this computer's time zone" in hbody and bool(_re.search(r"UTC[+-]\d{2}:\d{2}", hbody)), hbody[:400])
     call("/api/hold", {"kind": "short", "slug": fixtures.READY, "hold": True})
     body = ur.urlopen(base + "/api/schedule.ics").read().decode("utf-8")
     check("export: a held item is left out of the .ics", fixtures.READY not in body, body)
@@ -1437,6 +1585,7 @@ if __name__ == "__main__":
         model_tests()
         settings_tests()
         voice_tests()
+        speech_voice_tests()
         schedule_tests()
         report_tests()
         british_tests()

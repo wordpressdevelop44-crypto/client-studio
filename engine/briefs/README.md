@@ -24,7 +24,7 @@ Outputs: `out/<slug>.mp4`, `out/<slug>-qc.jpg` (frames), `out/<slug>-qc.md` (che
 | `slug` | lowercase-with-dashes, same as the file name |
 | `status` | `draft` or `approved` |
 | `title` | internal title |
-| `voice` / `rate` | edge-tts voice (default `en-US-AndrewMultilingualNeural`, `+0%` = normal speed) |
+| `rate` | edge-tts speaking speed (`+0%` = normal speed). The speaking voice itself is chosen in Settings → User & rules (`speechVoice`: default `en-GB-OliverNeural`, alternative `en-GB-HollieNeural`); any `voice` field in an older brief is ignored |
 | `format` | the story format, see `formats/<id>.json`: `price-tour`, `one-question`, `step-by-step`, `myth-or-fact`, `a-or-b`, `check-first` |
 | `opening` / `ending` | how it starts (`question`, `number`, `situation`, `myth`) and ends (`question`, `tip`, `guide`) |
 | `sourceLine` | small line shown on every scene, e.g. `Source: Dream Sales Jobs · Recruitment Facts · updated 1 Dec 2026` |

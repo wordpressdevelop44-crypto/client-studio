@@ -37,7 +37,7 @@ let postDetail = null;
 let plan = { items: [], suggestions: {}, job: null };
 let replies = { batches: [], job: null };
 let runReport = null;
-let sched = { slots: [], unscheduled: [], times: {}, due: 0, now: "" };
+let sched = { slots: [], unscheduled: [], times: {}, due: 0, now: "", tz: null };
 let detail = null;
 let detailSig = "";
 let pageSig = "";
@@ -105,6 +105,11 @@ function xWeight(text) {
 const pad = (n) => String(n).padStart(2, "0");
 const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const today = () => iso(new Date());
+const serverToday = () => (sched.now ? sched.now.slice(0, 10) : today());
+function nextDay(ymd) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  return iso(new Date(y, m - 1, d + 1));
+}
 function weekRange() {
   const d = new Date(); const day = (d.getDay() + 6) % 7;          // Monday = 0
   const mon = new Date(d); mon.setDate(d.getDate() - day);
@@ -230,7 +235,7 @@ function scriptCard(d) {
   return `<section class="card"><h2>Script</h2>
     ${(d.spelling || []).length ? `<div class="hint warn" role="note"><b>British English check:</b> ${d.spelling.map((x) => `“${esc(x.us)}” → “${esc(x.uk)}”`).join(", ")}.
       <span class="muted">A warning only: nothing is changed or stopped. Edit the line or ask for a revision.</span></div>` : ""}
-    <div class="meta">${FORMAT_NAME[b.format] ? `<span class="chip">Format: ${FORMAT_NAME[b.format]}</span>` : ""}<span class="chip">${(b.scenes || []).length} scenes</span><span class="chip">${words(b)} words · ~${Math.round(words(b) / 2.6)} s</span><span class="chip">Voice: ${esc(b.voice)}</span></div>
+    <div class="meta">${FORMAT_NAME[b.format] ? `<span class="chip">Format: ${FORMAT_NAME[b.format]}</span>` : ""}<span class="chip">${(b.scenes || []).length} scenes</span><span class="chip">${words(b)} words · ~${Math.round(words(b) / 2.6)} s</span><span class="chip">Voice for the next render: ${esc(d.voice || settings?.speechVoice || "en-GB-OliverNeural")}</span></div>
     <table><thead><tr><th>#</th><th>Label</th><th>Voiceover</th><th>On-screen text</th></tr></thead><tbody>${scenes}</tbody></table>
     <div class="subh">Facts & sources (must match the source)</div>
     <table class="facts"><thead><tr><th>Claim</th><th>Source</th></tr></thead><tbody>${facts}</tbody></table>
@@ -454,6 +459,7 @@ function scheduleView() {
       <button class="btn small ghost" data-pact="sched-move" data-n="1" aria-label="One week on">›</button>
       ${schedWeek ? `<button class="btn small" data-pact="sched-move" data-n="0">This week</button>` : ""}
       ${CAL_KEY}</div>
+    ${sched.tz?.label ? `<div class="muted small cal-tz">Posting times use this computer's time zone: <b>${esc(sched.tz.label)}</b></div>` : ""}
     <div class="cal-grid">${CAL_DAYS}${keys.map((k) => calCell(k, inView.filter((i) => i.date === k), { month: k.endsWith("-01") || k === keys[0] })).join("")}</div>
     ${calAgenda(inView)}
     ${inView.length || sched.slots.some((x) => x.at.slice(0, 10) >= keys[0] && x.at.slice(0, 10) <= keys[13]) ? "" : `<p class="muted small" style="margin:10px 0 0">Nothing planned in these two weeks. Click + on a day to add a topic.</p>`}
@@ -532,23 +538,26 @@ function renderDashboard(job) {
 /* ----------------------------------------------------- posting schedule */
 const slotOf = (it, pf) => sched.slots.find((x) => x.kind === it.kind && x.slug === it.slug && x.platform === pf);
 const SLOT_LABEL = { scheduled: "Scheduled", due: "Due now", overdue: "Overdue", posted: "Posted", held: "On hold", notready: "Not ready" };
-const slotWhen = (at) => `${niceDate(at.slice(0, 10))} · ${at.slice(11)}`;
+const slotWhen = (at, tz) => `${niceDate(at.slice(0, 10))} · ${at.slice(11)}${tz?.offset ? ` ${tz.offset}` : ""}`;
 
 function postingSchedule() {
-  const open = sched.slots.filter((x) => x.status !== "posted"), tday = today();
+  const open = sched.slots.filter((x) => x.status !== "posted"), tday = serverToday();
   const posted = sched.slots.filter((x) => x.status === "posted" && x.at.slice(0, 10) === tday);
   const days = [...new Set([...open, ...posted].map((x) => x.at.slice(0, 10)))].sort();
-  const row = (x) => `<li class="ps-row ${esc(x.status)}"><span class="ps-time">${esc(x.at.slice(11))}</span>
+  const row = (x) => {
+    const tz = x.tz || sched.tz;
+    return `<li class="ps-row ${esc(x.status)}"><span class="ps-time" title="${esc(tz?.label ? `${tz.label} (this computer's time)` : "")}">${esc(x.at.slice(11))}${tz?.offset ? ` <span class="ps-off">${esc(tz.offset)}</span>` : ""}</span>
       <a class="ps-pf" href="#/social/${esc(x.platform)}">${pfIcon(x.platform)}<b>${esc(PF_NAME[x.platform])}</b></a>
       <a class="ps-title" href="#/${esc(x.route)}">${esc(x.title)}</a>
       <span class="slot-chip slot-${esc(x.status)}" title="${esc(x.why || "")}">${esc(SLOT_LABEL[x.status])}</span>${autoChip(x)}
       ${x.status === "posted" ? "" : x.status === "held" ? `<a class="small" href="#/${esc(x.route)}">Release →</a>` : x.status === "notready" ? `<a class="small" href="#/${esc(x.route)}">Look →</a>` : `<a class="small" href="#/social/${esc(x.platform)}">Publish →</a>`}</li>`;
+  };
   const left = sched.unscheduled.length;
   return `<section class="card posting-sched"><div class="card-top"><h2>When to post${sched.due ? ` <span class="slot-chip slot-due">${sched.due} due</span>` : ""}</h2>
       <span class="row"><a class="btn small ghost" href="/api/schedule.ics" download title="Open it in Google Calendar, Outlook or Apple Calendar">Calendar file (.ics)</a>
         <a class="btn small ghost" href="/api/schedule.html" download title="A page anyone can open, no dashboard needed">Page to send (.html)</a>
         <button class="btn small ${left ? "primary" : ""}" data-sact="plan" ${left ? "" : "disabled"} title="Gives every ready post a day and time in the next 7 days">Plan the week</button></span></div>
-    <p class="muted" style="margin-top:0">A time is a plan: when it comes, you click Publish (or post by hand and mark it). A time you confirmed with “Post automatically” posts by itself.
+    <p class="muted" style="margin-top:0">A time is a plan: when it comes, you click Publish (or post by hand and mark it). A time you confirmed with “Post automatically” posts by itself.${sched.tz?.label ? `<br>Times use this computer's time zone: <b>${esc(sched.tz.label)}</b>.` : ""}
       ${left ? `<b>${left} ready post${left === 1 ? " has" : "s have"} no time yet.</b>` : ""}</p>
     ${days.length ? days.map((d) => `<div class="ps-day"><div class="ps-dh">${d === tday ? "Today · " : ""}${niceDate(d)}</div>
         <ul class="ps-list">${[...open, ...posted].filter((x) => x.at.slice(0, 10) === d).map(row).join("")}</ul></div>`).join("")
@@ -564,11 +573,12 @@ function autoChip(x) {
   return x.confirmed ? `<span class="slot-chip slot-auto" title="Confirmed by you. It is posted at this time if nothing has changed.">Posts by itself</span>` : "";
 }
 function slotRow(it, pf) {
-  const sl = slotOf(it, pf), id = `${it.kind}:${it.slug}`;
-  const tomorrow = iso(new Date(Date.now() + 86400000));
+  const sl = slotOf(it, pf), id = `${it.kind}:${it.slug}`, tz = sl?.tz || sched.tz;
+  const tomorrow = nextDay(serverToday());
   const val = (sl ? sl.at : `${tomorrow} ${sched.times[pf] || "12:00"}`).replace(" ", "T");
-  return `<div class="slot-row"><span class="slot-chip slot-${sl ? esc(sl.status) : "none"}">${sl ? `${esc(SLOT_LABEL[sl.status])} · ${slotWhen(sl.at)}` : "No time yet"}</span>
-    <input type="datetime-local" data-slot-at step="60" value="${esc(val)}" aria-label="Time to post on ${esc(PF_NAME[pf])}">
+  return `<div class="slot-row"><span class="slot-chip slot-${sl ? esc(sl.status) : "none"}" title="${esc(tz?.label ? `${tz.label} (this computer's time)` : "")}">${sl ? `${esc(SLOT_LABEL[sl.status])} · ${slotWhen(sl.at, tz)}` : "No time yet"}</span>
+    <input type="datetime-local" data-slot-at step="60" value="${esc(val)}" aria-label="Time to post on ${esc(PF_NAME[pf])}${tz?.label ? ` (${esc(tz.label)}, this computer's time)` : ""}">
+    ${tz?.label ? `<span class="muted small slot-tz" title="Posting times always use this computer's time zone, not your browser's">${esc(tz.label)} · computer time</span>` : ""}
     <button class="btn small" data-sact="set" data-id="${esc(id)}" data-pf="${pf}">${sl ? "Move" : "Set time"}</button>
     ${sl ? `<button class="btn small ghost" data-sact="clear" data-id="${esc(id)}" data-pf="${pf}">Clear</button>` : ""}
     ${sl && !["posted", "held"].includes(sl.status) ? `${autoChip(sl)}${sl.confirmed && !sl.auto
@@ -580,17 +590,22 @@ document.addEventListener("click", async (e) => {
   const b = e.target.closest("[data-sact]"); if (!b || b.disabled) return;
   const [kind, slug] = (b.dataset.id || ":").split(":"), pf = b.dataset.pf;
   switch (b.dataset.sact) {
-    case "plan":
-      if (!(await ask(`Plan the week?\n\n${sched.unscheduled.length} ready post${sched.unscheduled.length === 1 ? "" : "s"} get a day and time in the next 7 days (one per platform and day, at each platform's usual time). You can move any of them. Nothing is posted.`, { ok: "Plan the week" }))) return;
+    case "plan": {
+      const tzText = sched.tz?.label ? ` Times use this computer's time zone (${sched.tz.label}).` : "";
+      if (!(await ask(`Plan the week?\n\n${sched.unscheduled.length} ready post${sched.unscheduled.length === 1 ? "" : "s"} get a day and time in the next 7 days (one per platform and day, at each platform's usual time).${tzText} You can move any of them. Nothing is posted.`, { ok: "Plan the week" }))) return;
       try {
         const r = await post("/api/schedule/plan");
         toast(r.left ? `${r.planned} planned, ${r.left} did not fit in 7 days` : `${r.planned} post${r.planned === 1 ? "" : "s"} planned`);
         return refresh(true);
       } catch (err) { return toast(err.message, true); }
+    }
     case "set": {
       const at = b.closest(".slot-row").querySelector("[data-slot-at]").value;
       if (!at) return toast("Choose a day and time first.", true);
-      return act(() => post("/api/schedule/set", { kind, slug, platform: pf, at }), "Time saved");
+      return act(async () => {
+        const r = await post("/api/schedule/set", { kind, slug, platform: pf, at });
+        toast(`Time saved (${r.at}${r.tz?.offset ? " " + r.tz.offset : ""})`);
+      });
     }
     case "clear": return act(() => post("/api/schedule/clear", { kind, slug, platform: pf }), "Time removed");
     case "auto-cancel": return act(() => post("/api/publish/slot-cancel", { kind, slug, platform: pf }), "Automatic post cancelled");
@@ -599,9 +614,11 @@ document.addEventListener("click", async (e) => {
       toast("Checking what would be posted…");
       try { p = await post("/api/publish/slot-preview", { kind, slug, platform: pf }); } catch (err) { return toast(err.message, true); }
       const sl = slotOf({ kind, slug }, pf), late = sl && sl.status !== "scheduled";
+      const tz = p.tz || sl?.tz || sched.tz;
+      const tzLine = tz?.label ? `\nTime zone: ${tz.label} (this computer's time)` : "";
       const text = [p.postTitle && `Title: ${p.postTitle}`, p.caption, p.reply && `First reply: ${p.reply}`].filter(Boolean).join("\n\n");
       const warn = p.warnings && p.warnings.length ? `\n\nPlease note: ${p.warnings.join(" ")}` : "";
-      if (!(await ask(`Post this automatically on ${PF_NAME[pf]}?\n\n${p.title}\nAccount: ${p.account}\n${late ? "The time has come: it is posted within a minute." : `It is posted by itself on ${slotWhen(p.at)}.`}\n\n${text}${warn}\n\nIf the video, the text, the account or the time changes, or you put it on hold, it is NOT posted. If Client Studio is not running at that time, it is posted when you start it within 3 hours; later than that it is not posted.`,
+      if (!(await ask(`Post this automatically on ${PF_NAME[pf]}?\n\n${p.title}\nAccount: ${p.account}${tzLine}\n${late ? `Scheduled for ${slotWhen(p.at, tz)}. The time has come: it is posted within a minute.` : `It is posted by itself on ${slotWhen(p.at, tz)}.`}\n\n${text}${warn}\n\nIf the video, the text, the account or the time changes, or you put it on hold, it is NOT posted. If Client Studio is not running at that time, it is posted when you start it within 3 hours; later than that it is not posted.`,
         { ok: late ? "Post now" : "Confirm automatic post" }))) return;
       return act(() => post("/api/publish/slot-confirm", { kind, slug, platform: pf, fp: p.fp }), late ? "Confirmed: posting now" : "Confirmed: it posts by itself at that time");
     }
@@ -678,7 +695,10 @@ function calChip(it) {
     title="${esc(`${TYPES[it.type] || it.type} · ${st}${late ? " · overdue" : ""}\n${it.topic}`)}"><span class="dot"></span><span class="tx">${esc(it.topic)}</span></button>`;
 }
 function slotChip(x) {
-  return `<a class="cal-slot slot-${esc(x.status)}" href="#/social/${esc(x.platform)}" title="${esc(`${PF_NAME[x.platform]} · ${x.at.slice(11)} · ${SLOT_LABEL[x.status]}\n${x.title}`)}">${pfIcon(x.platform)}<span class="tx">${esc(x.at.slice(11))} ${esc(x.title)}</span></a>`;
+  const tz = x.tz || sched.tz;
+  const off = tz?.offset ? ` ${tz.offset}` : "";
+  const tzTip = tz?.label ? ` · ${tz.label} (this computer's time)` : "";
+  return `<a class="cal-slot slot-${esc(x.status)}" href="#/social/${esc(x.platform)}" title="${esc(`${PF_NAME[x.platform]} · ${x.at.slice(11)}${off} · ${SLOT_LABEL[x.status]}${tzTip}\n${x.title}`)}"><span class="cal-slot-top">${pfIcon(x.platform)}<b>${esc(x.at.slice(11))}</b>${tz?.offset ? `<span class="cal-slot-off">${esc(tz.offset)}</span>` : ""}</span><span class="tx">${esc(x.title)}</span></a>`;
 }
 function calCell(key, list, { out = false, month = false } = {}) {
   const t = today(), d = new Date(key + "T12:00"), slots = sched.slots.filter((x) => x.at.slice(0, 10) === key);
@@ -719,6 +739,7 @@ function calendarView(items) {
       <span class="muted small">${inMonth} topic${inMonth === 1 ? "" : "s"} this month</span>
       ${CAL_KEY}
     </div>
+    ${sched.tz?.label ? `<div class="muted small cal-tz">Posting times use this computer's time zone: <b>${esc(sched.tz.label)}</b></div>` : ""}
     <div class="cal-grid">${CAL_DAYS}${cells}</div>
     ${calAgenda(agenda)}
     ${undated.length ? `<div class="cal-undated"><b>No date yet</b> <span class="muted small">(${undated.length})</span><div>${undated.map(calChip).join("")}</div></div>` : ""}
@@ -1538,10 +1559,17 @@ document.addEventListener("click", async (e) => {
 /* ------------------------------------------------------------ settings */
 let settings = null, settingsInfo = {};
 let builtinRules = [];            // [{id, text, auto, locked}] from the server (rules.py)
+const DEFAULT_SPEECH_VOICES = [
+  { id: "en-GB-OliverNeural", label: "Oliver (British, male, default)" },
+  { id: "en-GB-HollieNeural", label: "Hollie (British, female)" },
+];
+let speechVoices = DEFAULT_SPEECH_VOICES;
+const speechVoiceLabel = (id) => speechVoices.find((v) => v.id === id)?.label || id || DEFAULT_SPEECH_VOICES[0].label;
 
 async function loadSettings() {
   const r = await api("/api/settings");
   settings = r.settings; settingsInfo = r.info; builtinRules = r.builtinRules;
+  if (Array.isArray(r.speechVoices) && r.speechVoices.length) speechVoices = r.speechVoices;
   $("#brandSub").textContent = settings.client.brand;
 }
 
@@ -1596,6 +1624,12 @@ function userPage() {
         This never stops a video. For words that must never appear, use “Extra blocked words” below.</p>
     </section>
 
+    <section class="card"><h2>Video voice</h2>
+      <p class="muted" style="margin-top:0">The speaking voice used for newly rendered Shorts. Existing finished videos are not changed or re-rendered.</p>
+      <div class="voice-opts">${speechVoices.map((v) => `<label class="voice-opt"><input type="radio" name="speechVoice" value="${esc(v.id)}" ${(st.speechVoice || "en-GB-OliverNeural") === v.id ? "checked" : ""}>
+        <span><b>${esc(v.label)}</b><span class="muted small"><code>${esc(v.id)}</code></span></span></label>`).join("")}</div>
+    </section>
+
     <section class="card"><h2>Fact sources</h2>
       <p class="muted" style="margin-top:0">The AI starts from these pages when it suggests topics or writes without a link. Any public website works.
         Pages below an address are read too: <code>https://example.com/blog/</code> also covers its articles.</p>
@@ -1615,7 +1649,7 @@ function userPage() {
     <section class="card"><h2>System</h2>
       <div class="sys">
         <div><span>Dashboard</span><b>${esc(settingsInfo.address)}</b> <span class="lock-tag">${phoneInfo?.running ? "this computer + home Wi-Fi" : "local only"}</span></div>
-        <div><span>Voice for Shorts</span><b>${esc(settingsInfo.voice)}</b></div>
+        <div><span>Voice for Shorts</span><b>${esc(speechVoiceLabel(st.speechVoice))}</b> <code>${esc(st.speechVoice || settingsInfo.voice)}</code></div>
         <div><span>Video engine</span><code>${esc(settingsInfo.engine)}</code></div>
         <div><span>Data folder</span><code>${esc(settingsInfo.data)}</code></div>
       </div>
@@ -2073,6 +2107,7 @@ document.addEventListener("submit", async (e) => {
   const lines = (field) => field.value.split("\n").map((w) => w.trim()).filter(Boolean);
   const body = route.tab === "user" ? {
     client: { name: f.cname.value, brand: f.cbrand.value, about: f.cabout.value },
+    speechVoice: f.querySelector("input[name=speechVoice]:checked")?.value || settings.speechVoice,
     sources: list("input[name=src]").map((i) => i.value.trim()).filter(Boolean),
     blockedWords: lines(f.blocked), voice: { audience: f.vaudience.value, beliefs: f.vbeliefs.value, examples: f.vexamples.value, use: lines(f.vuse), avoid: lines(f.vavoid) },
     rules: { removed: list(".rule.off").map((x) => x.dataset.rule), own: list(".rule[data-own]").map((x) => x.dataset.own) },
@@ -2086,7 +2121,7 @@ document.addEventListener("submit", async (e) => {
   if (extra) body.rules.own.push(extra);              // typed but "Add rule" was not clicked
   try {
     const r = await post("/api/settings", body);
-    settings = r.settings; settingsDirty.on = false; toast("Settings saved");
+    settings = r.settings; settingsInfo.voice = settings.speechVoice; settingsDirty.on = false; toast("Settings saved");
     if (route.tab === "agent") { modelsCache = {}; loadModels(); }       // an API key offers other models than the account
     $("#brandSub").textContent = settings.client.brand; refresh(true);
   } catch (err) { toast(err.message, true); }

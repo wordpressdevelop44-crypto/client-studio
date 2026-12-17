@@ -230,6 +230,12 @@ def auto_tests():
     s, d = ask("slot-preview")
     check("auto: preview shows account, caption and time, saves nothing", s == 200 and d["caption"] == IG and d["account"] and d["at"] and d["fp"]
           and not slot_of()["confirmed"] and not posts(), (s, d))
+    import hashlib
+    expected_fp = hashlib.sha256(json.dumps([KEY, "instagram", d["at"], hashlib.sha256(VIDEO.read_bytes()).hexdigest(), "1784", IG, "", ""],
+                                            ensure_ascii=False).encode("utf-8")).hexdigest()
+    check("auto: preview carries server time zone and keeps the confirmation fingerprint unchanged",
+          isinstance(d.get("tz"), dict) and d["tz"].get("offset", "").startswith(("UTC+", "UTC-"))
+          and d["tz"]["offset"] in d["tz"].get("label", "") and d["fp"] == expected_fp, (d.get("tz"), d["fp"], expected_fp))
     check("auto: foreign request without Origin refused", call("/api/publish/slot-confirm", {"kind": "short", "slug": SLUG, "platform": "instagram", "fp": d["fp"]}, origin=None)[0] == 403)
     check("auto: wrong fingerprint refused", ask("slot-confirm", fp="nope")[0] == 409 and not slot_of()["confirmed"])
     s, r = ask("slot-confirm", fp=d["fp"])

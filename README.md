@@ -38,7 +38,7 @@ An approved video is never overwritten: before a re-render, a copy is saved as `
 Text posts (**X & text posts**) work the same way: AI draft → automatic client-rule check → edit or revise → approve.
 Everything approved is collected under **Post to Social Media**, with one page per platform. **Publish** works on platforms that are
 connected in Settings → Connections (Instagram, Facebook and YouTube directly; X, LinkedIn and TikTok through Buffer's free plan); on the others it is switched off and you copy the text, post by hand and
-click **Mark as posted**.
+click **Mark as posted**. Scheduled posting times always use this computer's time zone (shown with its UTC offset everywhere a time is shown or entered), and the downloadable `.ics` calendar file stores times in UTC so any calendar app converts them for any country.
 
 ## Where the files are
 Code and content are kept apart: updating the code never touches the content.
@@ -79,6 +79,8 @@ it. *Told to the AI* = the AI gets the instruction, so read the result. For word
 
 *Writing voice* on the same page says who reads the texts, what the user stands for, which words to use and which to avoid, with examples
 of the user's own writing. A line that uses a word to avoid is rewritten once by itself; this never stops a video.
+
+*Video voice* on the same page chooses the British speaking voice for newly rendered Shorts: **Oliver** (`en-GB-OliverNeural`, male, default) or **Hollie** (`en-GB-HollieNeural`, female). Existing finished videos are not changed or re-rendered.
 
 ## Not built yet
 - Scheduled publishing: every post is confirmed and sent by a person.

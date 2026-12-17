@@ -3,7 +3,6 @@
   "status": "draft",
   "title": "Working title of the Short",
   "client": "Jeff Goodwin · Dream Sales Jobs",
-  "voice": "en-US-AndrewMultilingualNeural",
   "rate": "+0%",
   "sourceLine": "Source: <Name> · <Page> · <date>",
   "sources": [{ "name": "<Page name>", "url": "https://...", "checked": "YYYY-MM-DD" }],

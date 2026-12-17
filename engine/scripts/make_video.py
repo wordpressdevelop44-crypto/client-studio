@@ -74,7 +74,14 @@ def blocked_words(brief):
         hits |= {m.group(0) for m in EARN_BLOCK_RE.finditer(text)}
         hits |= {w for w in extra if re.search(r"\b" + re.escape(str(w)) + r"\b", text, re.I)}
     return sorted({h.lower(): h for h in hits}.values(), key=str.lower)    # one entry per word, any case
-DEFAULT_VOICE, DEFAULT_RATE = "en-US-AndrewMultilingualNeural", "+0%"  # 1.1x was tried 2026-12-11; user kept normal
+DEFAULT_VOICE, DEFAULT_RATE = "en-GB-OliverNeural", "+0%"  # 1.1x was tried 2026-12-11; user kept normal
+ALLOWED_VOICES = {"en-GB-OliverNeural", "en-GB-HollieNeural"}
+
+
+def speech_voice():
+    """The speaking voice chosen in Settings (speechVoice); missing or unknown -> Oliver."""
+    v = settings().get("speechVoice")
+    return v if v in ALLOWED_VOICES else DEFAULT_VOICE
 
 
 class BriefError(Exception):
@@ -339,7 +346,8 @@ def make_music(path, rate=32000, bpm=80, seed=11):
 
 def step_voice(brief, force=False):
     slug = brief["slug"]
-    voice, rate = brief.get("voice", DEFAULT_VOICE), brief.get("rate", DEFAULT_RATE)
+    voice, rate = speech_voice(), brief.get("rate", DEFAULT_RATE)
+    say(f"   voice: {voice} ({rate})")
     audio_dir = PUBLIC / "audio" / slug
     audio_dir.mkdir(parents=True, exist_ok=True)
     cache_path = audio_dir / "voice-cache.json"
@@ -352,25 +360,25 @@ def step_voice(brief, force=False):
         mp3 = audio_dir / f"{sid}.mp3"
         key = hashlib.sha1(f"{voice}|{rate}|{scene['voiceover']}".encode()).hexdigest()
         hit = cache.get(sid)
-        if not force and hit and hit["key"] == key and mp3.exists():
+        if not force and hit and hit.get("key") == key and hit.get("voice", voice) == voice and mp3.exists():
             caps, dur = hit["captions"], hit["durationMs"]
             say(f" - {sid}: reuse voice ({dur} ms)")
         else:
             say(f" - {sid}: generating voice")
             caps, dur = asyncio.run(tts_scene(scene["voiceover"], voice, rate, mp3))
             caps = align_punctuation(scene["voiceover"], caps)
-            cache[sid] = {"key": key, "captions": caps, "durationMs": dur}
+            cache[sid] = {"key": key, "voice": voice, "captions": caps, "durationMs": dur}
         frames = math.ceil(dur / 1000 * FPS) + BUFFER + (LAST_HOLD if i == n - 1 else 0)
         res = {**scene, "audioFile": f"audio/{slug}/{sid}.mp3", "durationInFrames": frames, "captions": caps}
         if (scene.get("bg") or {}).get("page"):   # the composition needs the picture's height to scroll it
             from PIL import Image
             with Image.open(PUBLIC / "images" / slug / scene["bg"]["page"]) as im:
                 res["bg"] = {**scene["bg"], "pageWidth": im.width, "pageHeight": im.height}
-        for key, out_key in (("photo", "light"), ("photoB", "lightB")):  # bright photos get a stronger dark layer behind the text
-            if not (scene.get("bg") or {}).get(key):
+        for bg_key, out_key in (("photo", "light"), ("photoB", "lightB")):  # bright photos get a stronger dark layer behind the text
+            if not (scene.get("bg") or {}).get(bg_key):
                 continue
             from PIL import Image, ImageStat
-            with Image.open(PUBLIC / "images" / slug / scene["bg"][key]) as im:
+            with Image.open(PUBLIC / "images" / slug / scene["bg"][bg_key]) as im:
                 grey = im.convert("L")
                 part = grey.crop((0, int(grey.height * 0.25), grey.width, int(grey.height * 0.7)))
                 res["bg"] = {**res["bg"], out_key: round(ImageStat.Stat(part).mean[0])}

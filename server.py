@@ -217,7 +217,7 @@ def detail(slug):
               "hasVideo": (OUT / f"{slug}.mp4").exists(),
               "hasSheet": (OUT / f"{slug}-qc.jpg").exists(),
               "approvedCopies": sorted(p.name for p in OUT.glob(f"{slug}-approved-v*.mp4")),
-              "shortPosts": short_posts(slug), "spelling": british_notes(brief)})
+              "shortPosts": short_posts(slug), "spelling": british_notes(brief), "voice": engine_voice()})
     return s
 
 
@@ -1623,6 +1623,12 @@ def reply_edit(bid, item_id, body):
 
 # ------------------------------------------------------------- settings ----
 SETTINGS_PATH = DATA / "_settings.json"
+SPEECH_VOICES = [
+    {"id": "en-GB-OliverNeural", "label": "Oliver (British, male, default)"},
+    {"id": "en-GB-HollieNeural", "label": "Hollie (British, female)"},
+]
+DEFAULT_SPEECH_VOICE = "en-GB-OliverNeural"
+ALLOWED_SPEECH_VOICES = {v["id"] for v in SPEECH_VOICES}
 DEFAULT_SETTINGS = {
     "client": {
         "name": "Jeff Goodwin",
@@ -1637,6 +1643,7 @@ DEFAULT_SETTINGS = {
     "agentAccess": {},                    # {agent id: "key"} = use the saved API key; missing = the signed-in account
     "rules": {"removed": [], "own": []},  # see rules.py
     "voice": wording.DEFAULT,             # see wording.py
+    "speechVoice": DEFAULT_SPEECH_VOICE,  # edge-tts speaking voice for newly rendered Shorts
 }
 
 
@@ -1658,6 +1665,8 @@ def get_settings():
     out["agentAccess"] = {a: "key" for a, v in access.items() if v == "key" and a in keys}
     out["rules"] = rules.saved(st)
     out["voice"] = wording.saved(st)
+    if st.get("speechVoice") in ALLOWED_SPEECH_VOICES:
+        out["speechVoice"] = st["speechVoice"]
     return out
 
 
@@ -1714,6 +1723,10 @@ def clean_settings(b):
             m = EARN_BLOCK_RE.search("\n".join(cur["voice"][key]) if key == "use" else cur["voice"][key])
             if m:
                 raise ValueError(f"The writing voice mentions “{m.group(0)}”. Never talk about pay, also not in examples.")
+    if "speechVoice" in b:
+        if b["speechVoice"] not in ALLOWED_SPEECH_VOICES:
+            raise ValueError("Unknown video voice.")
+        cur["speechVoice"] = b["speechVoice"]
     if "agent" in b:
         if b["agent"] not in agents.AGENTS:
             raise ValueError("Unknown AI agent.")
@@ -1747,8 +1760,7 @@ def clean_settings(b):
 
 
 def engine_voice():
-    tpl = read_json(TEMPLATE, {}) or {}
-    return tpl.get("voice") or "en-US-AndrewMultilingualNeural"
+    return get_settings()["speechVoice"]
 
 
 def blocked_word_hits(text):
@@ -2348,6 +2360,13 @@ def schedule_save(slots):
     write_json(SCHEDULE_PATH, {"slots": sorted((x for x in slots if x["at"] >= cutoff), key=lambda x: (x["at"], x["platform"]))})
 
 
+def slot_tz(at):
+    try:
+        return schedule.tz_info(schedule.parse_at(at))
+    except ValueError:
+        return schedule.tz_info()
+
+
 def not_ready_slot(sl):
     """A confirmed (or tried) slot whose item is not ready: shown with the reason. None = not shown."""
     if not sl.get("confirm") and not sl.get("auto"):
@@ -2361,7 +2380,7 @@ def not_ready_slot(sl):
     return {**{k: v for k, v in sl.items() if k != "confirm"}, "confirmed": bool(sl.get("confirm")),
             "title": info["title"], "type": "short" if short else info["type"],
             "route": f"{'shorts' if short else 'posts'}/{sl['slug']}", "status": "notready",
-            "why": why + " It will not be posted as it is.", "posted": None, "hold": info.get("hold")}
+            "why": why + " It will not be posted as it is.", "posted": None, "hold": info.get("hold"), "tz": slot_tz(sl["at"])}
 
 
 def schedule_view():
@@ -2382,11 +2401,11 @@ def schedule_view():
         slots.append({**{k: v_ for k, v_ in sl.items() if k != "confirm"}, "confirmed": bool(sl.get("confirm")),
                       "title": it["title"], "type": it["type"], "route": it["route"],
                       "status": "held" if it.get("hold") and not v["posted"] else schedule.status_of(sl["at"], now, v["posted"]),
-                      "posted": v["posted"], "hold": it.get("hold")})
+                      "posted": v["posted"], "hold": it.get("hold"), "tz": slot_tz(sl["at"])})
     left = [{"kind": it["kind"], "slug": it["slug"], "platform": pf, "title": it["title"], "type": it["type"], "route": it["route"]}
             for it in sorted(items.values(), key=lambda x: x["updated"]) for pf, v in it["platforms"].items()
             if not v["posted"] and not it.get("hold") and (it["kind"], it["slug"], pf) not in have]
-    return {"now": schedule.fmt(now), "slots": slots, "unscheduled": left, "times": schedule.DEFAULT_TIMES,
+    return {"now": schedule.fmt(now), "tz": schedule.tz_info(now), "slots": slots, "unscheduled": left, "times": schedule.DEFAULT_TIMES,
             "due": sum(1 for x in slots if x["status"] in ("due", "overdue"))}
 
 
@@ -2512,6 +2531,7 @@ def slot_preview(kind, slug, platform):
     if plan["blocked"]:
         raise ValueError(plan["blocked"])
     plan.pop("cid", None)
+    plan["tz"] = slot_tz(sl["at"])
     return plan
 
 
@@ -2841,10 +2861,13 @@ class Handler(BaseHTTPRequestHandler):
             slots = schedule_view()["slots"]
             names = {k: v for k, v in PLATFORM_NAMES.items()}
             if kind == "ics":
-                data = schedule.to_ics([x for x in slots if x["status"] not in ("posted", "held", "notready")], names, time.strftime("%Y%m%dT%H%M%S")).encode("utf-8")
+                stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                data = schedule.to_ics([x for x in slots if x["status"] not in ("posted", "held", "notready")], names, stamp).encode("utf-8")
                 ctype = "text/calendar; charset=utf-8"
             else:
-                data = schedule.to_html(slots, names, "Dream Sales Jobs: posting plan", time.strftime("%d %B %Y, %H:%M")).encode("utf-8")
+                now = datetime.datetime.now()
+                generated = f"{now:%d %B %Y, %H:%M} ({schedule.tz_info(now)['offset']})"
+                data = schedule.to_html(slots, names, "Dream Sales Jobs: posting plan", generated).encode("utf-8")
                 ctype = "text/html; charset=utf-8"
             self.send_response(200)
             self.send_header("Content-Type", ctype)
@@ -2922,6 +2945,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "lastTest": read_json(DATA / "_agent-test.json", None), "job": job_info(TEST_SLUG)})
         if parts == ["api", "settings"]:
             return self.send_json({"settings": get_settings(), "builtinRules": [{k: r.get(k, False) for k in ("id", "text", "auto", "locked")} for r in rules.BUILTIN],
+                                   "speechVoices": SPEECH_VOICES,
                                    "info": {"engine": str(ENGINE), "address": f"http://{HOST}:{PORT}",
                                             "voice": engine_voice(), "data": str(DATA)}})
         if parts == ["api", "plan"]:
@@ -3191,7 +3215,8 @@ class Handler(BaseHTTPRequestHandler):
             b = self.json_body()
             try:
                 if parts[2] == "set":
-                    return self.send_json({"ok": True, "at": schedule_set(b.get("kind"), b.get("slug"), b.get("platform"), b.get("at"))})
+                    when = schedule_set(b.get("kind"), b.get("slug"), b.get("platform"), b.get("at"))
+                    return self.send_json({"ok": True, "at": when, "tz": slot_tz(when)})
                 if b.get("kind") not in ("short", "post") or b.get("platform") not in PLATFORM_ORDER or not SLUG_RE.match(b.get("slug") or ""):
                     return self.fail("Unknown item or platform.")
                 schedule_clear(b["kind"], b["slug"], b["platform"])
