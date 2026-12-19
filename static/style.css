@@ -1023,3 +1023,13 @@ a.step:hover .step-l { color: var(--ink); text-decoration: underline; }
 .voice-opt input{width:16px;height:16px;margin:2px 0 0;flex:none;accent-color:var(--accent)}
 .voice-opt span span{display:block;margin-top:2px}
 @media (max-width: 640px){.voice-opts{grid-template-columns:1fr}}
+
+/* Independent check (usher) on the Review page */
+.usher { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.usher td { padding: 8px 10px; border-top: 1px solid var(--line-2); vertical-align: top; }
+.usher tr:first-child td { border-top: 0; }
+.usher .u-mark { width: 34px; text-align: center; font-weight: 700; font-size: 16px; }
+.usher .u-mark.ok { color: var(--ok); }
+.usher .u-mark.bad { color: var(--bad); }
+.usher .u-q { width: 26%; font-weight: 600; }
+@media (max-width: 820px) { .usher .u-q { width: 34%; } }

@@ -338,11 +338,11 @@ function usherCard(d) {
   const again = `<button class="btn small" data-act="usher" ${busyNow ? "disabled" : ""}>Check again</button>`;
   if (!u) return `<section class="card"><h2>Independent check</h2><p class="muted" style="margin-top:0">Not done for this video.</p>${again}</section>`;
   if (u.skipped) return `<section class="card"><h2>Independent check</h2><p class="muted" style="margin-top:0">Skipped: ${esc(u.skipped)}. This never blocks a video.</p>${again}</section>`;
-  const rows = (u.answers || []).map((a) => `<tr><td>${a.pass ? "✓" : "✗"}</td><td>${esc(USHER_Q[a.q] || "")}</td>
+  const rows = (u.answers || []).map((a) => `<tr><td class="u-mark ${a.pass ? "ok" : "bad"}">${a.pass ? "✓" : "✗"}</td><td class="u-q">${esc(USHER_Q[a.q] || "")}</td>
     <td class="small">${esc(a.evidence)}${!a.pass && a.fix ? `<br><b>Fix:</b> ${esc(a.fix)}` : ""}</td></tr>`).join("");
   return `<section class="card"><h2>Independent check <span class="muted small">${esc(u.at || "")}</span></h2>
     ${u.held ? `<div class="notice">A claim is not in the facts table: this video was not approved automatically.</div>` : ""}
-    <table class="facts"><tbody>${rows}</tbody></table>
+    <table class="usher"><tbody>${rows}</tbody></table>
     ${(u.cannotJudge || []).length ? `<p class="hint muted">Not judged: ${esc(u.cannotJudge.join(", "))}. It looks at a few frames only: watch the video with sound before you post.</p>` : ""}
     ${again}</section>`;
 }
@@ -429,7 +429,7 @@ function autoBox(d) {
   if (a.step === "held" && d.stage === "review" && d.state.usher?.held && !Object.keys(d.state.designScenes || {}).length) {
     const bad = (d.state.usher.answers || []).find((x) => x.q === 4 && !x.pass);
     return `<div class="auto-box stop"><b>Video made, but the independent check found a claim that is not in the sources.</b>${bad ? " " + esc(bad.evidence) : ""}<br>
-      <span class="small">${bad && bad.fix ? esc(bad.fix) + ". " : ""}Fix the script in Script (the video is made again by itself), or watch the video and approve it yourself.</span></div>`;
+      <span class="small">${bad && bad.fix ? esc(bad.fix.replace(/[.\s]+$/, "")) + ". " : ""}Fix the script in Script (the video is made again by itself), or watch the video and approve it yourself.</span></div>`;
   }
   if (a.step === "held" && d.stage === "review") {
     const n = Object.keys(d.state.designScenes || {}).length, why = d.state.pictureProblem;
