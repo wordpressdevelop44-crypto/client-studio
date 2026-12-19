@@ -193,6 +193,14 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   History line "Independent check: N of 5 passed" (the run report does not parse it). Built-in rule `usher` (not locked) switches it off in Settings. The agent must NOT run commands
   (a refused command discards the whole answer; found in the real run, so the prompt says so). Real run 2026-12-19: ~130 s for 6 frames, valid answers. Known limit: frame 0 is at 0.3 s, so
   question 1 can fail while the hook text is still arriving. Tests: `CLIENT_STUDIO_FAKE_FRAMES`, fake agent markers `[usherfail] [usherwarn] [usherbad]`.
+- **Make this week** (`batch.py` + `run_batch` in server.py, 2026-12-19, design: `HANDOFF/make-this-week-design.md`): on the Content plan page and the Dashboard, a card lists weeks that have open topics
+  ("Make this week", counts, about N minutes). `POST /api/batch/start {week}` (any day of the week) takes the plan items dated Monday..Sunday with status idea/progress and type short/x/text
+  (an item whose Short/post already exists is listed as `skipped`: no duplicates), in date order, and one thread runs them one at a time through `plan_start` (= the normal automatic run), waiting until
+  each Short's `state.auto.step` is done/held/stopped (or the draft/render job failed) or each post is approved. A failed or held item never stops the batch; its note says why. Record: `data/_batch.json`
+  `{week, status running|done|stopped|interrupted, items[{pid, topic, type, date, slug, state waiting|working|done|held|failed|skipped, note}], summary}`. `POST /api/batch/stop` (also stops the job being made;
+  that item = failed, the rest stay waiting), `POST /api/batch/continue` (only waiting items), `GET /api/batch` (+ `weeks`). The POSTs need `Origin` and are refused from a phone (`/api/batch/`).
+  A restart marks a running batch `interrupted` (`batch_boot`): never resumed by itself. Nothing is posted or scheduled by a batch. Quota used up: the pictures step already takes the closest free photo at once;
+  the batch only adds a note (it does not skip the picture attempt of later Shorts: not built). Tests: section H3 in `tests/test_server.py`.
 - **Fact sources**: any public http(s) website (`check_source` refuses local and private addresses). `source_hosts()` = sites whose pages may be
   captured, suggested or fetched; `make_video.py` reads the same list from Settings.
 - Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).

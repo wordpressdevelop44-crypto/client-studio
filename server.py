@@ -19,6 +19,7 @@ import maintenance
 import phone
 import pictures
 import usher
+import batch as makeweek
 import publish
 import reliability
 import replies
@@ -1580,6 +1581,191 @@ def plan_start(pid):
     return ok, f"{route}/{slug}" if ok else None, msg
 
 
+# ---------------------------------------------------- make this week (batch.py) ----
+# The topics of one week in the plan go through the automatic run one after another. One thread, one item at a time (one JOB).
+# A failed or held item never stops the batch. Nothing is posted. A restart marks a running batch "interrupted"; it is never resumed by itself.
+BATCH_PATH = DATA / "_batch.json"
+BATCH = {"stop": False, "thread": None}
+BATCH_LOCK = threading.RLock()
+BATCH_GAP = 150                                    # seconds with no job running before an item counts as stalled (the picture pause is 45 s)
+BATCH_SETTLE = 2 if agents.TESTING else 8          # seconds a post must be quiet before it counts as finished
+
+
+def batch_load():
+    return read_json(BATCH_PATH, None)
+
+
+def batch_made(it):
+    slug = it.get("slug")
+    if not slug:
+        return False
+    return (BRIEFS / f"{slug}.json").exists() if it.get("type") == "short" else post_meta_path(slug).exists()
+
+
+def batch_running():
+    t = BATCH["thread"]
+    return bool(t and t.is_alive())
+
+
+def batch_save(rec):
+    with BATCH_LOCK:
+        write_json(BATCH_PATH, rec)
+
+
+def batch_wait_short(slug):
+    """Wait until the automatic run of this Short is over. Returns (state, note): done | held | failed | stopped."""
+    idle = None
+    while True:
+        time.sleep(0.3 if agents.TESTING else 1)
+        if BATCH["stop"]:
+            return "stopped", "stopped from the dashboard"
+        st = get_state(slug)
+        a, step = st.get("auto") or {}, (st.get("auto") or {}).get("step")
+        if a.get("error") or step == "stopped":
+            return "failed", (a.get("error") or "stopped")[:200]
+        if step == "done":
+            return "done", ""
+        if step == "held":
+            return "held", ("a claim is not in the facts table" if (st.get("usher") or {}).get("held") else missing_pictures(st))[:200]
+        last = LAST.get(slug) or {}
+        if not busy() and last.get("ok") is False and not last.get("running"):
+            if last.get("kind") in ("draft", "revise") and not step:
+                return "failed", "the script was not written"
+            if last.get("kind") == "render":
+                return "failed", "the video did not pass the quality check"
+        if busy():
+            idle = None
+            continue
+        idle = idle or time.time()
+        if time.time() - idle > BATCH_GAP:
+            return "failed", "stalled: nothing was running"
+
+
+def batch_wait_post(slug):
+    quiet = None
+    while True:
+        time.sleep(0.3 if agents.TESTING else 1)
+        if BATCH["stop"]:
+            return "stopped", "stopped from the dashboard"
+        if busy():
+            quiet = None
+            continue
+        quiet = quiet or time.time()
+        if time.time() - quiet < BATCH_SETTLE:
+            continue
+        if (post_meta(slug) or {}).get("status") == "approved":
+            return "done", ""
+        if read_json(post_content_path(slug), None) is not None:
+            return "held", "not approved automatically: open it to see why"
+        return "failed", "the post was not written"
+
+
+def run_batch(rec):
+    try:
+        for e in rec["items"]:
+            if BATCH["stop"]:
+                break
+            if e["state"] != "waiting":
+                continue
+            e["state"] = "working"
+            batch_save(rec)
+            ok, route, msg = False, None, "another job took too long"
+            for _ in range(30):                    # another job may take the free moment first
+                if not wait_free() or BATCH["stop"]:
+                    break
+                try:
+                    ok, route, msg = plan_start(e["pid"])
+                except KeyError:
+                    ok, route, msg = False, None, "the topic was removed from the plan"
+                    break
+                if ok or not busy():
+                    break
+            if BATCH["stop"] and not ok:
+                e["state"] = "waiting"
+                break
+            if not ok:
+                e["state"], e["note"] = "failed", str(msg)[:200]
+                batch_save(rec)
+                continue
+            e["slug"] = route.split("/")[-1]
+            batch_save(rec)
+            e["state"], e["note"] = (batch_wait_short if e["type"] == "short" else batch_wait_post)(e["slug"])
+            if e["state"] == "stopped":
+                e["state"] = "failed"
+            if e["type"] == "short" and str(get_state(e["slug"]).get("pictureProblem") or "").startswith(pictures.QUOTA_NOTE):
+                rec["quotaOut"] = True
+                e["note"] = (e["note"] + "; " if e["note"] else "") + "picture quota used up, free photos used"
+            batch_save(rec)
+        rec["status"] = "stopped" if BATCH["stop"] else "done"
+    except Exception as ex:  # noqa: BLE001
+        rec["status"], rec["error"] = "stopped", str(ex)[:300]
+    finally:
+        for e in rec["items"]:
+            if e["state"] == "working":
+                e["state"], e["note"] = "failed", e["note"] or "interrupted"
+        rec["finishedAt"] = time.strftime("%Y-%m-%d %H:%M")
+        rec["summary"] = makeweek.summary(rec)
+        batch_save(rec)
+
+
+def batch_launch(rec):
+    BATCH["stop"] = False
+    batch_save(rec)
+    BATCH["thread"] = threading.Thread(target=run_batch, args=(rec,), daemon=True)
+    BATCH["thread"].start()
+
+
+def batch_view():
+    rec = batch_load()
+    if rec:
+        for e in rec["items"]:
+            if e["state"] == "working" and e.get("slug") and e["type"] == "short":
+                e["auto"] = (get_state(e["slug"]).get("auto") or {}).get("step")
+    return {"batch": rec, "running": batch_running(), "weeks": makeweek.weeks(plan_load(), batch_made, time.strftime("%Y-%m-%d"))}
+
+
+def batch_start(week):
+    """(ok, message). Builds the list from the plan and starts the thread."""
+    try:
+        week = makeweek.monday(str(week))
+    except ValueError:
+        return False, "Choose a week."
+    with BATCH_LOCK:
+        if batch_running() or busy():
+            return False, "Another job is already running." if not batch_running() else "A batch is already running."
+        items = makeweek.select(plan_load(), week, batch_made)
+        if not makeweek.todo(items):
+            return False, "Nothing is open to make in that week."
+        batch_launch(makeweek.new_record(week, items))
+    return True, "started"
+
+
+def batch_continue():
+    with BATCH_LOCK:
+        rec = batch_load()
+        if batch_running() or busy():
+            return False, "Another job is already running."
+        if not rec or rec.get("status") not in ("stopped", "interrupted") or not makeweek.todo(rec["items"]):
+            return False, "There is nothing to continue."
+        rec.update({"status": "running", "finishedAt": None, "summary": None})
+        rec.pop("error", None)
+        batch_launch(rec)
+    return True, "started"
+
+
+def batch_boot():
+    """A batch that was running when Client Studio stopped is not resumed by itself."""
+    rec = batch_load()
+    if rec and rec.get("status") == "running":
+        rec["status"] = "interrupted"
+        for e in rec["items"]:
+            if e["state"] == "working":
+                e["state"], e["note"] = "failed", "interrupted when Client Studio stopped"
+        rec["finishedAt"] = time.strftime("%Y-%m-%d %H:%M")
+        rec["summary"] = makeweek.summary(rec)
+        batch_save(rec)
+
+
 def free_slug(text):
     base = make_slug(text) or "item"
     slug, n = base, 2
@@ -2915,7 +3101,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_html(phone.login_page())
             return False
-        if path.startswith(("/api/phone", "/api/publish", "/api/meta", "/api/youtube", "/api/buffer", "/api/agents/key", "/api/startup", "/api/notify", "/auth/")) or "/open-folder/" in path + "/":
+        if path.startswith(("/api/phone", "/api/publish", "/api/meta", "/api/youtube", "/api/buffer", "/api/agents/key", "/api/startup", "/api/notify", "/api/batch/", "/auth/")) or "/open-folder/" in path + "/":
             self.drain()
             self.fail("This works only on the computer itself.", 403)
             return False
@@ -2980,6 +3166,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(d) if d else self.fail("Post not found", 404)
         if parts == ["api", "report"]:
             return self.send_json(run_report())
+        if parts == ["api", "batch"]:
+            return self.send_json(batch_view())
         if parts == ["api", "schedule"]:
             return self.send_json(schedule_view())
         if parts in (["api", "schedule.ics"], ["api", "schedule.html"]):
@@ -3165,6 +3353,18 @@ class Handler(BaseHTTPRequestHandler):
         q = dict(urllib.parse.parse_qsl(url.query))
         if parts == ["api", "stop"]:
             return self.send_json({"ok": stop_job()})
+        if parts == ["api", "batch", "start"]:
+            ok, msg = batch_start(self.json_body().get("week") or "")
+            return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
+        if parts == ["api", "batch", "continue"]:
+            ok, msg = batch_continue()
+            return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
+        if parts == ["api", "batch", "stop"]:
+            if not batch_running():
+                return self.fail("No batch is running.", 409)
+            BATCH["stop"] = True
+            stop_job()
+            return self.send_json({"ok": True})
         if parts == ["api", "phone"]:                         # computer only (phone_gate refuses it from a phone)
             PHONE.set_enabled(bool(self.json_body().get("enabled")))
             return self.send_json({"ok": True, **PHONE.status()})
@@ -3582,6 +3782,7 @@ def main():
     print(f"Client Studio running at http://{HOST}:{PORT}  (Ctrl+C to stop)", flush=True)
     PHONE.boot()
     PUBLISHER.boot()
+    batch_boot()
     reliability.recover_slots(
         schedule_slots, slot_change, PUBLISHER.rec, publish.ACTIVE,
         schedule.fmt(datetime.datetime.now()), NOTIFIER.notify_slot,

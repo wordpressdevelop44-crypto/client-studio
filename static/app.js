@@ -37,6 +37,7 @@ let postDetail = null;
 let plan = { items: [], suggestions: {}, job: null };
 let replies = { batches: [], job: null };
 let runReport = null;
+let batchInfo = { batch: null, running: false, weeks: [] };      // Make this week
 let sched = { slots: [], unscheduled: [], times: {}, due: 0, now: "", tz: null };
 let detail = null;
 let detailSig = "";
@@ -535,6 +536,8 @@ function renderDashboard(job) {
         : `<a href="#/${posts.some((p) => p.slug === job.slug) ? "posts" : "shorts"}/${esc(job.slug)}">Open ${esc(job.slug)}</a>`}</div>
       <pre class="mini-log">${esc((job.log || []).slice(-6).join("\n")) || "Preparing…"}</pre></section>` : ""}
 
+    ${batchCard(running)}
+
     ${postingSchedule()}
 
     ${scheduleView()}
@@ -666,6 +669,27 @@ function suggestionsBox(job) {
   </section>`;
 }
 
+/* Make this week: the open topics of a week go through the automatic run one after another; nothing is posted. */
+const B_STATE = { waiting: "Waiting", working: "Making…", done: "Done", held: "Needs a look", failed: "Stopped", skipped: "Already made" };
+function batchCard(busyNow) {
+  const b = batchInfo.batch, run = batchInfo.running, weeks = batchInfo.weeks || [];
+  if (!b && !weeks.length) return "";
+  const rows = b ? b.items.map((e) => `<tr><td>${niceDate(e.date)}</td><td>${esc(e.topic)}</td><td>${esc(TYPES[e.type] || e.type)}</td>
+      <td><span class="badge ${e.state === "done" ? "ok" : ""}">${esc(B_STATE[e.state] || e.state)}${e.state === "working" && e.auto && AUTO_STEP[e.auto] ? ` · ${esc(AUTO_STEP[e.auto])}` : ""}</span>
+        ${e.note ? `<div class="muted small">${esc(e.note)}</div>` : ""}</td>
+      <td>${e.slug ? `<a class="btn small ghost" href="#/${e.type === "short" ? "shorts" : "posts"}/${esc(e.slug)}">Open</a>` : ""}</td></tr>`).join("") : "";
+  const open = !run && b && ["stopped", "interrupted"].includes(b.status) && b.items.some((e) => e.state === "waiting");
+  return `<section class="card" id="batchCard"><h2>Make this week</h2>
+    ${b ? `<p class="muted" style="margin-top:0">${run ? `<span class="spin"></span> Week of ${niceDate(b.week)}: making the topics one after another. Keep this computer on.` : esc(b.summary || "")}
+      ${b.status === "interrupted" ? " Client Studio was closed while it ran." : ""}</p>
+      <table class="plan"><tbody>${rows}</tbody></table>
+      <div class="row" style="margin-top:10px">${run ? `<button class="btn danger small" data-pact="batch-stop">Stop batch</button>` : ""}
+        ${open ? `<button class="btn primary small" data-pact="batch-continue" ${busyNow ? "disabled" : ""}>Continue with the rest</button>` : ""}</div>` : ""}
+    ${!run ? weeks.map((w) => `<div class="row" style="margin-top:10px;align-items:center"><span><b>${niceDate(w.week)} – ${niceDate(w.end)}</b>: ${esc(w.text)} · about ${w.minutes} minutes</span>
+      <button class="btn primary small" data-pact="batch-start" data-week="${esc(w.week)}" data-text="${esc(w.text)}" data-min="${w.minutes}" ${busyNow ? "disabled" : ""}>Make this week</button></div>`).join("") : ""}
+  </section>`;
+}
+
 function renderPlan(job) {
   const t = today();
   const counts = Object.fromEntries(Object.keys(STATUS).map((k) => [k, plan.items.filter((i) => i.status === k).length]));
@@ -694,6 +718,7 @@ function renderPlan(job) {
       <div class="row"><button class="btn" data-pact="suggest" ${busy ? "disabled" : ""}>✦ Suggest topics</button>
         <button class="btn primary" data-pact="add">+ Add topic</button></div></div>
     ${suggestionsBox(job)}
+    ${batchCard(busy)}
     <section class="card flush">
       <div class="tabs">${tab("all", "All", plan.items.length)}${Object.entries(STATUS).map(([k, l]) => tab(k, l, counts[k])).join("")}
         <div class="view-switch" role="group" aria-label="View">
@@ -814,10 +839,10 @@ async function refresh(force = false) {
   const inForm = route.page === "settings" && ["user", "agent"].includes(route.tab);
   const needSettings = !settings || (force && inForm && !settingsDirty.on);
   const soft = (p) => p.catch(() => null);
-  const [vRes, pRes, rRes, planRes, , schRes, repRes] = await Promise.all([
+  const [vRes, pRes, rRes, planRes, , schRes, repRes, batRes] = await Promise.all([
     api("/api/videos").catch((e) => ({ error: e })), soft(api("/api/posts")), soft(api("/api/ready")),
     needPlan ? api("/api/plan").catch((e) => { toast(e.message, true); return null; }) : null,
-    needSettings ? soft(loadSettings()) : null, soft(api("/api/schedule")), soft(api("/api/report"))]);
+    needSettings ? soft(loadSettings()) : null, soft(api("/api/schedule")), soft(api("/api/report")), soft(api("/api/batch"))]);
   if (stale(tok)) return;
   if (vRes.error) { $("#main").innerHTML = `<div class="empty">Server unreachable: ${esc(vRes.error.message)}</div>`; return; }
   const data = vRes;
@@ -826,6 +851,7 @@ async function refresh(force = false) {
   if (pRes) posts = pRes.posts;
   if (schRes) sched = schRes;
   if (repRes) runReport = repRes;
+  if (batRes) batchInfo = batRes;
   if (rRes) { ready = rRes.items; pubInfo = rRes.publish || pubInfo; }
   if (planRes) { plan = planRes; refresh.planLoaded = true; }
   if (route.page === "replies") {
@@ -850,7 +876,7 @@ async function refresh(force = false) {
   if (route.page === "settings") { if (force && !settingsDirty.on) renderSettingsPage(); return; }
   if (route.page === "guide") { if (force) renderGuide(); return; }
   const job = route.page === "plan" ? (plan.job || data.job) : route.page === "replies" ? replies.job : data.job;
-  const sig = JSON.stringify([route, planFilter, planView, calMonth, schedWeek, today(), videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions, replySig(), sched, runReport && runReport.text,
+  const sig = JSON.stringify([route, planFilter, planView, calMonth, schedWeek, today(), videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions, replySig(), sched, runReport && runReport.text, batchInfo,
     job && [job.id, job.running, job.ok, ["plan", "replies"].includes(route.page) ? (job.log || []).length : 0]]);
   if (!force && sig === pageSig) return;
   if (["plan", "replies"].includes(route.page) && job && job.running && !force && pageSig) {   // only the log moved
@@ -1153,6 +1179,12 @@ document.addEventListener("click", async (e) => {
       } catch (err) { toast(err.message, true); }
       return;
     }
+    case "batch-start": {
+      if (!(await ask(`Make this week (${b.dataset.text})?\n\n${AGENT} writes each one and the dashboard makes the videos, one after another. About ${b.dataset.min} minutes: keep this computer on. Nothing is posted.`, { ok: "Make this week" }))) return;
+      return act(() => post("/api/batch/start", { week: b.dataset.week }), "Making the week");
+    }
+    case "batch-stop": return act(() => post("/api/batch/stop"), "Stopping");
+    case "batch-continue": return act(() => post("/api/batch/continue"), "Continuing");
     case "suggest": {
       const f = $("#suggestForm"); f.reset(); f.week.value = nextMonday(); suggestMode();
       return $("#suggestDlg").showModal();
@@ -1163,7 +1195,7 @@ document.addEventListener("click", async (e) => {
     }
     case "accept-all": {
       const list = (plan.suggestions.items || []).slice();
-      if (!list.length || !(await ask(`Add all ${list.length} topics to the plan, with their dates?\n\nNothing is written or posted yet: each one still waits for you to click Start.`, { ok: `Add ${list.length} topics` }))) return;
+      if (!list.length || !(await ask(`Add all ${list.length} topics to the plan, with their dates?\n\nNothing is written or posted yet: each one waits for you to click Start, or for “Make this week”.`, { ok: `Add ${list.length} topics` }))) return;
       return act(async () => {
         for (const s of list) {
           const type = TYPES[s.type] ? s.type : "short";

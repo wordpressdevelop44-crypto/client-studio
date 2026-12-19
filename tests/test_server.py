@@ -834,6 +834,103 @@ def auto_tests():
             f.unlink(missing_ok=True)
 
 
+def batch_tests():
+    print("\n== H3. Make this week: the open topics of a week, one after another (nothing is posted)")
+    def add(topic, typ, date, notes="[full]", status="idea"):
+        s, d, _ = call("/api/plan", {"topic": topic, "type": typ, "date": date, "notes": notes, "status": status, "platforms": []}, origin=B)
+        return d["item"]["id"]
+    def batch():
+        return call("/api/batch")[1]
+    def wait_done(timeout=400):
+        end = time.time() + timeout
+        while time.time() < end:
+            d = batch()
+            if d["batch"] and not d["running"]:
+                return d["batch"]
+            time.sleep(0.5)
+        return batch()["batch"]
+    wait_job(120)
+    published_before = (DATA / "_publish.json").read_bytes() if (DATA / "_publish.json").exists() else None
+    wk = "2027-01-04"           # a Monday
+    add("ZZ week short ok", "short", "2027-01-04")
+    add("ZZ week short pay", "short", "2027-01-05", "[full] [pay]")
+    add("ZZ week x post", "x", "2027-01-06", "")
+    add("ZZ week short claim", "short", "2027-01-07", "[full] [usherfail]")
+    add("ZZ week other week", "short", "2027-01-12")
+    add("ZZ week already posted", "short", "2027-01-08", status="posted")
+    d = batch()
+    w = next((x for x in d["weeks"] if x["week"] == wk), {})
+    check("batch: the week is offered with its counts and time", w.get("text") == "3 Shorts, 1 X post" and w.get("items") == 4 and w.get("minutes") == 32, d["weeks"])
+    check("batch: another week is offered too, a posted topic is not counted", any(x["week"] == "2027-01-11" and x["items"] == 1 for x in d["weeks"]), d["weeks"])
+    for path in ("start", "stop", "continue"):
+        check(f"batch: {path} refuses a foreign origin", call(f"/api/batch/{path}", {"week": wk}, origin="https://evil.example")[0] == 403)
+    check("batch: a bad week is refused", call("/api/batch/start", {"week": "soon"}, origin=B)[0] == 409)
+    check("batch: stop without a batch is refused", call("/api/batch/stop", {}, origin=B)[0] == 409)
+    s, d, _ = call("/api/batch/start", {"week": "2027-01-06"}, origin=B)       # any day of the week works
+    check("batch: started", s == 200, d)
+    s2, d2, _ = call("/api/batch/start", {"week": wk}, origin=B)
+    check("batch: a second start while it runs is refused", s2 == 409, d2)
+    rec = wait_done()
+    states = [(e["topic"], e["state"]) for e in rec["items"]]
+    check("batch: items in date order", [e["date"] for e in rec["items"]] == ["2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07"], states)
+    got = dict((t_, s_) for t_, s_ in states)
+    check("batch: a good Short is made and approved", got.get("ZZ week short ok") == "done", states)
+    check("batch: a Short that stops (pay word) does not stop the batch", got.get("ZZ week short pay") == "failed" and got.get("ZZ week x post") == "done", states)
+    check("batch: a Short held for a claim is reported as held", got.get("ZZ week short claim") == "held"
+          and "claim" in next(e["note"] for e in rec["items"] if e["topic"] == "ZZ week short claim"), states)
+    check("batch: finished, summary says nothing was posted", rec["status"] == "done" and "Nothing was posted." in rec["summary"]
+          and "3 Shorts: 1 ready, 1 held, 1 failed" in rec["summary"], rec.get("summary"))
+    plan = call("/api/plan")[1]["items"]
+    check("batch: other weeks and posted topics are untouched", all(not i.get("slug") for i in plan if i["topic"] in ("ZZ week other week", "ZZ week already posted")))
+    s, d, _ = call("/api/batch/start", {"week": wk}, origin=B)
+    check("batch: a second click makes no duplicates (everything has its slug)", s == 409 and "Nothing is open" in d.get("error", ""), d)
+    published_after = (DATA / "_publish.json").read_bytes() if (DATA / "_publish.json").exists() else None
+    check("batch: nothing was posted or sent to a platform", published_before == published_after)
+    # stop in the middle, then continue with the rest
+    wk2 = "2027-01-11"
+    add("ZZ week stop one", "short", "2027-01-11")
+    add("ZZ week stop two", "x", "2027-01-12", "")
+    s, d, _ = call("/api/batch/start", {"week": wk2}, origin=B)
+    end = time.time() + 60
+    while time.time() < end and not any(e["state"] == "working" for e in (batch()["batch"] or {"items": []})["items"]):
+        time.sleep(0.1)
+    call("/api/batch/stop", {}, origin=B)
+    rec = wait_done(120)
+    st = {e["topic"]: e["state"] for e in rec["items"]}
+    check("batch: Stop ends the item being made and leaves the rest waiting", rec["status"] == "stopped" and st["ZZ week stop one"] == "failed"
+          and "ZZ week stop two" in st and st["ZZ week stop two"] == "waiting", st)
+    wait_job(60)
+    s, d, _ = call("/api/batch/continue", {}, origin=B)
+    check("batch: Continue starts the waiting ones", s == 200, d)
+    rec = wait_done()
+    st = {e["topic"]: e["state"] for e in rec["items"]}
+    check("batch: Continue makes only the rest", rec["status"] == "done" and st["ZZ week stop one"] == "failed" and st["ZZ week stop two"] == "done", st)
+    s, d, _ = call("/api/batch/continue", {}, origin=B)
+    check("batch: nothing left to continue", s == 409, d)
+    # a restart in the middle: marked interrupted, never resumed by itself
+    import importlib
+    srv = importlib.import_module("server")
+    if str(srv.WORK.resolve()) == str(Path(WORK).resolve()):
+        (DATA / "_batch.json").write_text(json.dumps({"id": "1", "week": wk, "status": "running", "items": [
+            {"pid": "p1", "topic": "x", "type": "short", "date": wk, "slug": "", "state": "working", "note": ""},
+            {"pid": "p2", "topic": "y", "type": "x", "date": wk, "slug": "", "state": "waiting", "note": ""}]}), encoding="utf-8")
+        srv.batch_boot()
+        rec = json.loads((DATA / "_batch.json").read_text(encoding="utf-8"))
+        check("batch: a restart marks it interrupted, the item that was running failed, the rest waits",
+              rec["status"] == "interrupted" and [e["state"] for e in rec["items"]] == ["failed", "waiting"] and "Nothing was posted." in rec["summary"], rec)
+        check("batch: and nothing is started by itself", not call("/api/batch")[1]["running"])
+    else:
+        check("batch: restart test could run in the test work folder", False, srv.WORK)
+    for sl in [e["slug"] for e in rec["items"] if e.get("slug")] + [i.get("slug") for i in call("/api/plan")[1]["items"] if i.get("slug") and i["topic"].startswith("ZZ week")]:
+        shutil.rmtree(WORK / "public" / "images" / sl, ignore_errors=True)
+        for f in (WORK / "briefs" / f"{sl}.json", DATA / f"{sl}.json", DATA / f"{sl}.photos.json", OUT_DIR / f"{sl}.mp4", DATA / "posts" / f"{sl}.json", DATA / "posts" / f"{sl}.content.json"):
+            f.unlink(missing_ok=True)
+    for i in call("/api/plan")[1]["items"]:
+        if i["topic"].startswith("ZZ week"):
+            call(f"/api/plan/{i['id']}/delete", {}, origin=B)
+    (DATA / "_batch.json").unlink(missing_ok=True)
+
+
 def picture_tests():
     print("\n== H2. Background pictures: search, choice and safety (no internet)")
     import io as _io
@@ -1647,6 +1744,7 @@ if __name__ == "__main__":
         page_tests()
         format_tests()
         auto_tests()
+        batch_tests()
         picture_tests()
         pay_word_tests()
         model_tests()
