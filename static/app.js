@@ -335,7 +335,9 @@ const USHER_Q = { 1: "A stranger understands it in one second", 2: "Nothing cut 
   4: "No claim outside the facts table", 5: "Would stop the scroll, works with sound off" };
 function usherCard(d) {
   const u = d.state.usher, busyNow = d.job?.running;
-  const again = `<button class="btn small" data-act="usher" ${busyNow ? "disabled" : ""}>Check again</button>`;
+  const failed = (u?.answers || []).some((a) => !a.pass);
+  const again = `<button class="btn small" data-act="usher" ${busyNow ? "disabled" : ""}>Check again</button>` +
+    (failed ? ` <button class="btn small primary" data-act="usher-fix" ${busyNow ? "disabled" : ""} title="${AGENT} rewrites the script from these notes; the video is then made again by itself">Fix with ${AGENT}</button>` : "");
   if (!u) return `<section class="card"><h2>Independent check</h2><p class="muted" style="margin-top:0">Not done for this video.</p>${again}</section>`;
   if (u.skipped) return `<section class="card"><h2>Independent check</h2><p class="muted" style="margin-top:0">Skipped: ${esc(u.skipped)}. This never blocks a video.</p>${again}</section>`;
   const rows = (u.answers || []).map((a) => `<tr><td class="u-mark ${a.pass ? "ok" : "bad"}">${a.pass ? "✓" : "✗"}</td><td class="u-q">${esc(USHER_Q[a.q] || "")}</td>
@@ -989,6 +991,7 @@ document.addEventListener("click", async (e) => {
       return act(() => post(`/api/render/${s}`), "Render started");
     case "approve-video": return act(() => post(`/api/approve-video/${s}`), "Video approved");
     case "usher": return act(() => post(`/api/usher/${s}`), "Independent check started");
+    case "usher-fix": return act(() => post(`/api/usher-fix/${s}`), "Fix requested: the script is revised and the video is made again");
     case "short-posts":
       try {
         const r = await post(`/api/short-posts/${s}/${b.dataset.kind}`);

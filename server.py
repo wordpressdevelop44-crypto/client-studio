@@ -1706,6 +1706,11 @@ def run_batch(rec):
         rec["finishedAt"] = time.strftime("%Y-%m-%d %H:%M")
         rec["summary"] = makeweek.summary(rec)
         batch_save(rec)
+        try:        # one desktop note when the week is made (Windows; nothing is posted by it)
+            NOTIFIER.send("Client Studio · Week made" if rec["status"] == "done" else "Client Studio · Batch stopped",
+                          rec["summary"], icon="info", dedup_key=f"batch:{rec['id']}")
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def batch_launch(rec):
@@ -3648,10 +3653,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail("Brief not found", 404)
         st = get_state(slug)
 
-        if action == "revise":
-            fb = (self.json_body().get("feedback") or "").strip()
+        if action in ("revise", "usher-fix"):
+            fb = (self.json_body().get("feedback") or "").strip() if action == "revise" else usher.fix_feedback(st.get("usher"))
             if not fb:
-                return self.fail("Describe what should change first.")
+                return (self.fail("Describe what should change first.") if action == "revise"
+                        else self.fail("The independent check found nothing to fix.", 409))
+            if action == "usher-fix" and busy():
+                return self.fail(f"Another job is already running: {JOB['label']} ({JOB['slug']}).", 409)
             if st.get("scriptApproved"):
                 st["scriptApproved"] = False
             st.pop("variety", None)             # what the person asks for wins over the variety check
@@ -3659,7 +3667,7 @@ class Handler(BaseHTTPRequestHandler):
             if brief.get("status") != "draft":
                 brief["status"] = "draft"
                 write_json(brief_path, brief)
-            st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Revision requested: " + fb[:120]})
+            st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": "Revision requested: " + fb[:120] if action == "revise" else "Revision requested from the independent check"})
             save_state(slug, st)
             src = (st.get("request") or {}).get("url") or ""
             ok, msg = brief_job(slug, "revise", "{agent} is revising the script", lambda: revise_prompt(slug, fb), src)

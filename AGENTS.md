@@ -193,6 +193,12 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   History line "Independent check: N of 5 passed" (the run report does not parse it). Built-in rule `usher` (not locked) switches it off in Settings. The agent must NOT run commands
   (a refused command discards the whole answer; found in the real run, so the prompt says so). Real run 2026-12-19: ~130 s for 6 frames, valid answers. Known limit: frame 0 is at 0.3 s, so
   question 1 can fail while the hook text is still arriving. Tests: `CLIENT_STUDIO_FAKE_FRAMES`, fake agent markers `[usherfail] [usherwarn] [usherbad]`.
+- **Fix from the independent check** (2026-12-19): the card "Independent check" shows **Fix with <agent>** when an answer failed. `POST /api/usher-fix/<slug>` (same route family as `usher`) turns the failed answers into feedback
+  (`usher.fix_feedback()`: question, evidence, suggested fix) and runs the normal revision (`brief_job`, history "Revision requested from the independent check"); the automatic run then starts again by itself, the video is made again and
+  checked again. 409 when nothing failed or a job runs. Nothing is posted.
+- **Picture quota in a batch** (2026-12-19): once a picture run ends with "quota used up", `pictures.QUOTA_UNTIL` (in memory, from the reset time in the message, else 3 hours) makes every later picture run say so in its prompt
+  (`NO_AI_NOTE`: never call the image-generator, choice 0 = closest free photo) so a batch no longer waits for a failing picture maker for each Short. A restart forgets it (one failed try, then known again).
+- **Batch note on the desktop** (2026-12-19): when a batch ends (done or stopped) `run_batch` sends one desktop notification with the summary through `NOTIFIER` (Windows; dedup key `batch:<id>`; `CLIENT_STUDIO_NOTIFY_LOG` in tests).
 - **Make this week** (`batch.py` + `run_batch` in server.py, 2026-12-19, design: `HANDOFF/make-this-week-design.md`): on the Content plan page and the Dashboard, a card lists weeks that have open topics
   ("Make this week", counts, about N minutes). `POST /api/batch/start {week}` (any day of the week) takes the plan items dated Monday..Sunday with status idea/progress and type short/x/text
   (an item whose Short/post already exists is listed as `skipped`: no duplicates), in date order, and one thread runs them one at a time through `plan_start` (= the normal automatic run), waiting until

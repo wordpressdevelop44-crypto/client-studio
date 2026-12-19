@@ -95,3 +95,16 @@ def held(result):
 def summary(result):
     n = sum(1 for a in result["answers"] if a["pass"])
     return f"Independent check: {n} of 5 passed"
+
+
+def fix_feedback(u):
+    """Feedback text for a script revision made from the failed answers of an independent check, or "" when nothing failed."""
+    bad = [a for a in (u or {}).get("answers") or [] if not a.get("pass")]
+    if not bad:
+        return ""
+    lines = []
+    for a in bad:
+        lines.append(f"- Question {a['q']} ({QUESTIONS[a['q']]}): {a.get('evidence', '')}"
+                     + (f" Suggested fix: {a['fix']}" if a.get("fix") else ""))
+    return ("An independent checker looked at frames of the finished video and found these problems. Fix each one in the script "
+            "(voice-over, pill, headline, subtext). Change only what is needed, keep the facts and the rules in RULES.md:\n" + "\n".join(lines))

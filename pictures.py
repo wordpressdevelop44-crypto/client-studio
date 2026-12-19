@@ -96,7 +96,7 @@ def sheet(cands):
     return buf.getvalue(), [c for c, _ in good]
 
 
-def prompt(scenes, sheets):
+def prompt(scenes, sheets, no_ai=False):
     """scenes: {file: {"search", "text"}}; sheets: {file: how many candidates are on pictures/<file>}."""
     lines = []
     for name, s in scenes.items():
@@ -124,7 +124,7 @@ For each picture:
    wanted and the photo does not clearly look like it. 0 is a good answer: a person then looks at the scene.
    It is used only when no picture could be made. Never give the same photo for two scenes.
 4. When a picture could not be made, "path" is "" and "problem" is the exact error message; otherwise "problem" is "".
-Do not run commands and do not read or write any other files.
+{NO_AI_NOTE if no_ai else ""}Do not run commands and do not read or write any other files.
 Answer with one entry per picture: "name" (as above), "choice" (the number, or 0) and "path" (the full path of the picture
 you made, or "" when you chose a number), "closest" and "problem"."""
 
@@ -139,10 +139,28 @@ def quota_note(problem):
         return ""
     m = RESET_RE.search(problem)
     wait = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 if m else 0
+    note_quota(problem)
     return QUOTA_NOTE + (f" (free again around {time.strftime('%H:%M', time.localtime(time.time() + wait))})" if 0 < wait < 86400 else "")
 
 
 QUOTA_NOTE = "Antigravity's picture quota is used up"
+NO_AI_NOTE = """IMPORTANT: Antigravity's picture quota is used up right now. Never call the image-generator: it would fail and waste minutes.
+Where no candidate is clearly right, "choice" is 0, "path" is "" and "problem" is "picture quota used up"; "closest" still counts.
+"""
+QUOTA_UNTIL = [0.0]         # until when the quota stays out (from the last time it was seen); in memory, a restart tries once
+
+
+def note_quota(problem):
+    m = RESET_RE.search(problem or "")
+    wait = int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 if m else 0
+    if 0 < wait < 86400:
+        QUOTA_UNTIL[0] = time.time() + wait
+    elif not quota_out():
+        QUOTA_UNTIL[0] = time.time() + 3 * 3600
+
+
+def quota_out():
+    return time.time() < QUOTA_UNTIL[0]
 
 
 def made_folder():
@@ -203,7 +221,9 @@ def find(scenes, job, run, save, log, skip=None, offline=False, settle=True, why
         sheets[name] = len(cands[name])
         log(f"[pictures] {name}: “{s['search']}” · {sheets[name]} free photo(s) to choose from")
     since = time.time()
-    answer = run(prompt(scenes, sheets)) or {}
+    if quota_out():
+        log("[pictures] the picture quota is still used up: only free photos are chosen, nothing is made")
+    answer = run(prompt(scenes, sheets, quota_out())) or {}
     done, closest = {}, {}
 
     def free_photo(name, n, **extra):

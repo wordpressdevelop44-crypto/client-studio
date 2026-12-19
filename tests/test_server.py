@@ -22,7 +22,7 @@ ENV = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(
        "CLIENT_STUDIO_TEST": "1", "PYTHONIOENCODING": "utf-8", "CLIENT_STUDIO_OFFLINE": "1",
        "CLIENT_STUDIO_FAKE_AGENT": str(Path(__file__).resolve().parent / "fake_agent.py"),
        "CLIENT_STUDIO_FAKE_RENDER": str(Path(__file__).resolve().parent / "fake_render.py"),
-       "CLIENT_STUDIO_FAKE_FRAMES": "1",
+       "CLIENT_STUDIO_FAKE_FRAMES": "1", "CLIENT_STUDIO_NOTIFY_LOG": str(WORK / "notify.log"),
        "CLIENT_STUDIO_FAKE_CAROUSEL": str(Path(__file__).resolve().parent / "fake_carousel.py"),
        # phone (Wi-Fi) listener: on loopback and the next port in tests, so no real network is opened
        "CLIENT_STUDIO_PHONE_HOST": "127.0.0.1", "CLIENT_STUDIO_PHONE_PORT": str(PORT + 1)}
@@ -790,6 +790,18 @@ def auto_tests():
     st = call("/api/video/zz-ush-fail")[1]["state"]
     check("usher: Check again runs the check once more and stays held", s == 200 and st["auto"]["step"] == "held" and st["usher"]["held"],
           [s, d, st.get("auto")])
+    check("usher fix: a foreign origin is refused", call("/api/usher-fix/zz-ush-fail", {}, origin="https://evil.example")[0] == 403)
+    wait_job(60)
+    s, d, _ = call("/api/usher-fix/zz-ush-fail", {}, origin=B)
+    end = time.time() + 120
+    while time.time() < end:
+        time.sleep(0.5)
+        st = call("/api/video/zz-ush-fail")[1]["state"]
+        if not (call("/api/videos")[1].get("job") or {}).get("running") and (st.get("auto") or {}).get("step") in ("held", "done", "stopped"):
+            break
+    check("usher fix: the failed answers go to the agent as a revision and the run starts again",
+          s == 200 and any(h["text"] == "Revision requested from the independent check" for h in st.get("history", []))
+          and any(h["text"].startswith("Render started") or "Video made" in h["text"] for h in st["history"][-8:]), [s, d, st.get("auto"), [h["text"] for h in st["history"]][-6:]])
     dt, err = run("zz-ush-warn", "[full] [usherwarn]")
     st = (dt or {}).get("state") or {}
     u = st.get("usher") or {}
@@ -802,6 +814,7 @@ def auto_tests():
           err or st.get("usher"))
     check("usher: rule can be switched off in Settings", call("/api/settings", {"rules": {"removed": ["usher"]}})[0] == 200)
     dt, err = run("zz-ush-off", "[full] [usherfail]")
+    check("usher fix: nothing to fix without a check is refused", call("/api/usher-fix/zz-ush-off", {}, origin=B)[0] == 409)
     st = (dt or {}).get("state") or {}
     check("usher: switched off -> no check, the video is approved as before", dt and dt.get("stage") == "ready" and "usher" not in st, err or st.get("usher"))
     call("/api/settings", {"rules": {"removed": []}})
@@ -809,6 +822,10 @@ def auto_tests():
     sys.path.insert(0, str(STUDIO))
     ush = importlib.import_module("usher")
     good = [{"q": q, "pass": True, "evidence": "x", "fix": ""} for q in range(1, 6)]
+    check("usher fix: no failed answer -> no feedback", ush.fix_feedback({"answers": good}) == "" and ush.fix_feedback(None) == "")
+    fb = ush.fix_feedback({"answers": [dict(good[0]), {"q": 4, "pass": False, "evidence": "Jeff said it", "fix": "Say the page says it"}]})
+    check("usher fix: failed answers become revision feedback (question, evidence, fix)", "Question 4" in fb and "Jeff said it" in fb
+          and "Suggested fix: Say the page says it" in fb and "Question 1" not in fb, fb)
     bad_shapes = {"four answers": {"answers": good[:4]}, "same q twice": {"answers": good[:4] + [good[0]]},
                   "q out of range": {"answers": good[:4] + [{**good[4], "q": 6}]}, "pass not a boolean": {"answers": good[:4] + [{**good[4], "pass": "yes"}]},
                   "q as text": {"answers": good[:4] + [{**good[4], "q": "5"}]}, "not an object": [1, 2], "none": None}
@@ -878,6 +895,8 @@ def batch_tests():
     check("batch: a Short that stops (pay word) does not stop the batch", got.get("ZZ week short pay") == "failed" and got.get("ZZ week x post") == "done", states)
     check("batch: a Short held for a claim is reported as held", got.get("ZZ week short claim") == "held"
           and "claim" in next(e["note"] for e in rec["items"] if e["topic"] == "ZZ week short claim"), states)
+    nlog = (WORK / "notify.log").read_text(encoding="utf-8") if (WORK / "notify.log").exists() else ""
+    check("batch: one desktop note when the week is made", nlog.count("Week made") == 1 and "Nothing was posted." in nlog, nlog[-300:])
     check("batch: finished, summary says nothing was posted", rec["status"] == "done" and "Nothing was posted." in rec["summary"]
           and "3 Shorts: 1 ready, 1 held, 1 failed" in rec["summary"], rec.get("summary"))
     plan = call("/api/plan")[1]["items"]
@@ -897,6 +916,8 @@ def batch_tests():
     call("/api/batch/stop", {}, origin=B)
     rec = wait_done(120)
     st = {e["topic"]: e["state"] for e in rec["items"]}
+    nlog = (WORK / "notify.log").read_text(encoding="utf-8")
+    check("batch: a stopped batch says so in one note", nlog.count("Batch stopped") == 1, nlog[-300:])
     check("batch: Stop ends the item being made and leaves the rest waiting", rec["status"] == "stopped" and st["ZZ week stop one"] == "failed"
           and "ZZ week stop two" in st and st["ZZ week stop two"] == "waiting", st)
     wait_job(60)
@@ -1005,6 +1026,14 @@ def picture_tests():
         note = px.quota_note(full)
         check("pictures: used-up quota in plain words, with the time", note.startswith(px.QUOTA_NOTE + " (free again around ")
               and time.strftime("%H:%M", time.localtime(time.time() + 3 * 3600 + 55 * 60)) in note and px.quota_note("HTTP 503: No capacity available") == "", note)
+        check("pictures: after a used-up quota nothing is made until it is back", px.quota_out()
+              and "Never call the image-generator" in px.prompt(scenes, {n: 1 for n in scenes}, px.quota_out())
+              and "Never call the image-generator" not in px.prompt(scenes, {n: 1 for n in scenes}, False))
+        px.QUOTA_UNTIL[0] = 0
+        check("pictures: quota back -> normal prompt again", not px.quota_out())
+        px.quota_note("quota used up")             # no time given: assume a few hours
+        check("pictures: no reset time given -> out for about 3 hours", px.quota_out() and px.QUOTA_UNTIL[0] - time.time() > 2.9 * 3600)
+        px.QUOTA_UNTIL[0] = 0
         two = {n: scenes[n] for n in ("bg-1.jpg", "bg-2.jpg")}
         def fails(problem, *closest):
             return lambda text: {"pictures": [{"name": n, "choice": 0, "path": "", "closest": c, "problem": problem} for n, c in zip(two, closest)]}
