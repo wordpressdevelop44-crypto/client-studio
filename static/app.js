@@ -328,7 +328,22 @@ function reviewCard(d) {
           <a href="/media/${esc(d.slug)}/${esc(d.slug)}-qc.jpg?v=${v}" target="_blank"><img class="sheet" src="/media/${esc(d.slug)}/${esc(d.slug)}-qc.jpg?v=${v}" alt="QC"></a>` : ""}
         ${d.qc ? `<details class="qc"><summary class="subh">QC report</summary><pre>${esc(d.qc)}</pre></details>` : ""}
       </div>
-    </div></section>`;
+    </div></section>${usherCard(d)}`;
+}
+const USHER_Q = { 1: "A stranger understands it in one second", 2: "Nothing cut off, covered or unreadable", 3: "Pictures match the words",
+  4: "No claim outside the facts table", 5: "Would stop the scroll, works with sound off" };
+function usherCard(d) {
+  const u = d.state.usher, busyNow = d.job?.running;
+  const again = `<button class="btn small" data-act="usher" ${busyNow ? "disabled" : ""}>Check again</button>`;
+  if (!u) return `<section class="card"><h2>Independent check</h2><p class="muted" style="margin-top:0">Not done for this video.</p>${again}</section>`;
+  if (u.skipped) return `<section class="card"><h2>Independent check</h2><p class="muted" style="margin-top:0">Skipped: ${esc(u.skipped)}. This never blocks a video.</p>${again}</section>`;
+  const rows = (u.answers || []).map((a) => `<tr><td>${a.pass ? "✓" : "✗"}</td><td>${esc(USHER_Q[a.q] || "")}</td>
+    <td class="small">${esc(a.evidence)}${!a.pass && a.fix ? `<br><b>Fix:</b> ${esc(a.fix)}` : ""}</td></tr>`).join("");
+  return `<section class="card"><h2>Independent check <span class="muted small">${esc(u.at || "")}</span></h2>
+    ${u.held ? `<div class="notice">A claim is not in the facts table: this video was not approved automatically.</div>` : ""}
+    <table class="facts"><tbody>${rows}</tbody></table>
+    ${(u.cannotJudge || []).length ? `<p class="hint muted">Not judged: ${esc(u.cannotJudge.join(", "))}. It looks at a few frames only: watch the video with sound before you post.</p>` : ""}
+    ${again}</section>`;
 }
 const noVideo = (d) => `<section class="card"><h2>No video yet</h2><p class="muted">This page fills in after the video is made.</p>
   <a class="btn" href="#/shorts/${esc(d.slug)}/render">Go to Render</a></section>`;
@@ -403,13 +418,18 @@ function renderDetail(d) {
 const FORMAT_NAME = { "price-tour": "Price tour", "one-question": "One question", "step-by-step": "Step by step", "check-first": "Check first",
   "myth-or-fact": "Myth or fact", "a-or-b": "A or B" };
 const AUTO_STEP = { checking: "checking the script against the client rules", fixing: "correcting the script, so it does not look like the last Shorts", wording: "rewriting lines that do not sound like the user", pictures: "finding or making the background pictures",
-  render: "making the voice, video and quality check" };
+  render: "making the voice, video and quality check", review: "an independent check of the finished video" };
 function autoBox(d) {
   const a = d.state.auto;
   if (d.state.videoStale && d.hasVideo && !d.job?.running)
     return `<div class="auto-box stop"><b>A picture was changed after this video was made.</b> The video still shows the old one.<br><span class="small">Open Render and make the video again. Until then it cannot be approved or published.</span></div>`;
   if (!a) return "";
   if (a.error) return `<div class="auto-box stop"><b>Automatic run stopped:</b> ${esc(a.error)}<br><span class="small">Fix it in the step marked orange above (or ask ${AGENT} for a revision in Script); the run starts again by itself after a revision.</span></div>`;
+  if (a.step === "held" && d.stage === "review" && d.state.usher?.held && !Object.keys(d.state.designScenes || {}).length) {
+    const bad = (d.state.usher.answers || []).find((x) => x.q === 4 && !x.pass);
+    return `<div class="auto-box stop"><b>Video made, but the independent check found a claim that is not in the sources.</b>${bad ? " " + esc(bad.evidence) : ""}<br>
+      <span class="small">${bad && bad.fix ? esc(bad.fix) + ". " : ""}Fix the script in Script (the video is made again by itself), or watch the video and approve it yourself.</span></div>`;
+  }
   if (a.step === "held" && d.stage === "review") {
     const n = Object.keys(d.state.designScenes || {}).length, why = d.state.pictureProblem;
     return `<div class="auto-box stop"><b>Video made, but ${n === 1 ? "1 scene has" : n + " scenes have"} no picture of ${n === 1 ? "its" : "their"} own.</b>${why ? " " + esc(why) + "." : ""}<br>
@@ -942,6 +962,7 @@ document.addEventListener("click", async (e) => {
       if (!(await ask("Start rendering?\n\nIt takes about 3–5 minutes and runs on this computer.", { ok: "Start render" }))) return;
       return act(() => post(`/api/render/${s}`), "Render started");
     case "approve-video": return act(() => post(`/api/approve-video/${s}`), "Video approved");
+    case "usher": return act(() => post(`/api/usher/${s}`), "Independent check started");
     case "short-posts":
       try {
         const r = await post(`/api/short-posts/${s}/${b.dataset.kind}`);

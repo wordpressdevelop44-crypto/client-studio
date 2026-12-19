@@ -26,6 +26,8 @@ BUILTIN = [
      "ai": "British English throughout, in the script, on-screen text and every caption: British spelling (organise, recognise, colour, "
            "behaviour, centre, programme, travelling, cancelled) and everyday words (holiday not vacation, flat not apartment, "
            "mobile not cell phone, CV not resume, film not movie). Dates as 24 November 2026."},
+    {"id": "usher", "auto": True, "text": "Independent check of every finished video (a claim that is not in the facts table holds it back)",
+     "ai": ""},
     {"id": "tone", "auto": False, "text": "English, plain and honest: no hype, no clickbait",
      "ai": "English. Plain and honest, no hype, no clickbait."},
 ]

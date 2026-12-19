@@ -22,6 +22,7 @@ ENV = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(
        "CLIENT_STUDIO_TEST": "1", "PYTHONIOENCODING": "utf-8", "CLIENT_STUDIO_OFFLINE": "1",
        "CLIENT_STUDIO_FAKE_AGENT": str(Path(__file__).resolve().parent / "fake_agent.py"),
        "CLIENT_STUDIO_FAKE_RENDER": str(Path(__file__).resolve().parent / "fake_render.py"),
+       "CLIENT_STUDIO_FAKE_FRAMES": "1",
        "CLIENT_STUDIO_FAKE_CAROUSEL": str(Path(__file__).resolve().parent / "fake_carousel.py"),
        # phone (Wi-Fi) listener: on loopback and the next port in tests, so no real network is opened
        "CLIENT_STUDIO_PHONE_HOST": "127.0.0.1", "CLIENT_STUDIO_PHONE_PORT": str(PORT + 1)}
@@ -49,6 +50,14 @@ def call(path, body=None, origin=None, raw=False, headers=None, method=None):
 def check(name, cond, info=""):
     (OK if cond else FAIL).append(name)
     print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"   -> {str(info)[:300]}"))
+
+def _raises(fn, *args):
+    try:
+        fn(*args)
+    except ValueError:
+        return True
+    return False
+
 
 def start_server():
     with socket.socket() as s:
@@ -652,7 +661,10 @@ def auto_tests():
             if a.get("error") or a.get("step") == "done" or (job.get("slug") == slug and job.get("kind") == "render"
                                                               and not job.get("running")):
                 time.sleep(0.6)
-                return call(f"/api/video/{slug}")[1], None
+                again = call(f"/api/video/{slug}")[1]
+                if (again["state"].get("auto") or {}).get("step") == "review" and time.time() < end:   # the independent check is still running
+                    continue
+                return again, None
             time.sleep(0.3)
         return call(f"/api/video/{slug}")[1], "timeout"
     dt, err = run("zz-auto-short")
@@ -669,6 +681,15 @@ def auto_tests():
           and not (WORK / "public" / "images" / "zz-auto-ok" / "bg-99.jpg").exists())
     check("auto: video made and approved -> ready to post", dt and dt.get("stage") == "ready" and st.get("videoApproved")
           and (st.get("auto") or {}).get("step") == "done", err or (dt or {}).get("stage"))
+    u = st.get("usher") or {}
+    check("usher: every Short is checked: 5 answers, nothing held, what it cannot judge is listed",
+          [a["q"] for a in u.get("answers", [])] == [1, 2, 3, 4, 5] and all(a["pass"] for a in u["answers"]) and u.get("held") is False
+          and u.get("cannotJudge") == ["sound", "pace"], u)
+    check("usher: the result is written in the history", "Independent check: 5 of 5 passed" in hist, hist)
+    s, d, _ = call("/api/usher/zz-auto-ok", {}, origin="https://evil.example")
+    check("usher: Check again refuses a foreign origin", s == 403, s)
+    s, d, _ = call("/api/usher/zz-nothing", {}, origin=B)
+    check("usher: Check again without a video is refused", s in (400, 404), s)
     s, d, _ = call("/api/pictures/zz-auto-ok?file=bg-99.jpg", {}, origin=B)
     check("pictures: a file no scene uses is refused", s == 409 and not d.get("ok"), d)
     s, d, _ = call("/api/pictures/zz-auto-ok?file=bg-1.jpg", {}, origin="https://evil.example")
@@ -696,8 +717,9 @@ def auto_tests():
     st = call("/api/video/zz-auto-same2")[1]["state"]
     check("variety: a person's own revision is not checked for variety", s == 200 and "variety" not in st, st.get("variety"))
     end = time.time() + 60
-    while time.time() < end and (call("/api/video/zz-auto-same2")[1]["state"].get("auto") or {}).get("step") not in ("done", "stopped"):
-        time.sleep(0.3)
+    while time.time() < end and (call("/api/video/zz-auto-same2")[1]["state"].get("auto") or {}).get("step") != "done":
+        time.sleep(0.3)          # (not "stopped": that is the old state from before the revision, the new run is still going)
+    wait_job(60)
     dt, err = run("zz-auto-nopics", "[full] [nopics]")
     st = (dt or {}).get("state") or {}
     check("auto: no picture -> design background, video made but held for a person", dt and dt.get("stage") == "review"
@@ -752,6 +774,51 @@ def auto_tests():
         dt = call("/api/video/zz-auto-nopics")[1]
     check("auto: pictures found later -> video made again and approved", dt.get("stage") == "ready" and dt["state"]["auto"]["step"] == "done"
           and not dt["state"].get("pictureProblem"), dt["state"].get("auto"))
+    dt, err = run("zz-ush-fail", "[full] [usherfail]")
+    st = (dt or {}).get("state") or {}
+    u = st.get("usher") or {}
+    bad = next((a for a in u.get("answers", []) if a["q"] == 4), {})
+    check("usher: a claim that is not in the facts table holds the video (stage review, held, not approved)",
+          dt and dt.get("stage") == "review" and st["auto"] == {"step": "held", "error": None} and not st.get("videoApproved")
+          and u.get("held") is True and bad.get("pass") is False and len(bad.get("evidence", "")) <= 200,
+          err or [(dt or {}).get("stage"), st.get("auto"), u])
+    check("usher: the hold is written in the history", any("independent check found a claim" in h["text"] for h in st.get("history", [])), st.get("history"))
+    wait_job(60)
+    s, d, _ = call("/api/usher/zz-ush-fail", {}, origin=B)
+    wait_job(60)
+    time.sleep(0.5)
+    st = call("/api/video/zz-ush-fail")[1]["state"]
+    check("usher: Check again runs the check once more and stays held", s == 200 and st["auto"]["step"] == "held" and st["usher"]["held"],
+          [s, d, st.get("auto")])
+    dt, err = run("zz-ush-warn", "[full] [usherwarn]")
+    st = (dt or {}).get("state") or {}
+    u = st.get("usher") or {}
+    check("usher: a problem with anything but the claims only warns, the video is approved", dt and dt.get("stage") == "ready"
+          and st.get("videoApproved") and u.get("held") is False and [a["q"] for a in u["answers"] if not a["pass"]] == [2], err or u)
+    dt, err = run("zz-ush-bad", "[full] [usherbad]")
+    st = (dt or {}).get("state") or {}
+    check("usher: an answer that is not valid is skipped, never blocks", dt and dt.get("stage") == "ready" and st.get("videoApproved")
+          and "no usable answer" in (st.get("usher") or {}).get("skipped", "") and any("Independent check skipped" in h["text"] for h in st["history"]),
+          err or st.get("usher"))
+    check("usher: rule can be switched off in Settings", call("/api/settings", {"rules": {"removed": ["usher"]}})[0] == 200)
+    dt, err = run("zz-ush-off", "[full] [usherfail]")
+    st = (dt or {}).get("state") or {}
+    check("usher: switched off -> no check, the video is approved as before", dt and dt.get("stage") == "ready" and "usher" not in st, err or st.get("usher"))
+    call("/api/settings", {"rules": {"removed": []}})
+    import importlib
+    sys.path.insert(0, str(STUDIO))
+    ush = importlib.import_module("usher")
+    good = [{"q": q, "pass": True, "evidence": "x", "fix": ""} for q in range(1, 6)]
+    bad_shapes = {"four answers": {"answers": good[:4]}, "same q twice": {"answers": good[:4] + [good[0]]},
+                  "q out of range": {"answers": good[:4] + [{**good[4], "q": 6}]}, "pass not a boolean": {"answers": good[:4] + [{**good[4], "pass": "yes"}]},
+                  "q as text": {"answers": good[:4] + [{**good[4], "q": "5"}]}, "not an object": [1, 2], "none": None}
+    refused = [n for n, o in bad_shapes.items() if not _raises(ush.clean, o)]
+    check("usher: answers that are not exactly five valid ones are refused", not refused, refused)
+    long = ush.clean({"answers": [{**a, "evidence": "e" * 500, "fix": "f" * 500} for a in good], "cannot_judge": ["Sound!", "", "x" * 90]})
+    check("usher: texts are shortened and 'cannot judge' is tidied", len(long["answers"][0]["evidence"]) == 200
+          and len(long["answers"][0]["fix"]) == 200 and long["cannotJudge"][0] == "sound" and len(long["cannotJudge"]) == 2, long["cannotJudge"])
+    check("usher: only question 4 can hold a video", ush.held({"answers": [{**a, "pass": a["q"] != 4} for a in good]})
+          and not ush.held({"answers": [{**a, "pass": a["q"] == 4} for a in good]}))
     dt, err = run("zz-auto-qcfail", "[full] QCFAIL")
     st = (dt or {}).get("state") or {}
     check("auto: failed QC is NOT approved, waits for a person", dt and dt.get("stage") == "review" and not st.get("videoApproved"),
@@ -761,7 +828,7 @@ def auto_tests():
     st, last = (dt or {}).get("state") or {}, (((dt or {}).get("brief") or {}).get("scenes") or [{}])[-1].get("voiceover", "")
     check("voice check: Short's line rewritten, then the run goes on by itself", dt and dt.get("stage") == "ready" and last.startswith("open the details")
           and any("Voice check: 1 of 1" in h["text"] for h in st.get("history", [])) and "voiceChecked" not in st, err or (last, st.get("auto"), st.get("history")))
-    for sl in ("zz-auto-short", "zz-auto-ok", "zz-auto-voice", "zz-auto-samey", "zz-auto-same2", "zz-auto-nopics", "zz-auto-qcfail"):
+    for sl in ("zz-auto-short", "zz-auto-ok", "zz-auto-voice", "zz-auto-samey", "zz-auto-same2", "zz-auto-nopics", "zz-auto-qcfail", "zz-ush-fail", "zz-ush-warn", "zz-ush-bad", "zz-ush-off"):
         shutil.rmtree(WORK / "public" / "images" / sl, ignore_errors=True)
         for f in (WORK / "briefs" / f"{sl}.json", DATA / f"{sl}.json", DATA / f"{sl}.photos.json", out / f"{sl}.mp4"):
             f.unlink(missing_ok=True)

@@ -184,6 +184,15 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   - **Recovery after restart**: on boot, `PUBLISHER.boot()` and `reliability.recover_slots()` never retry an interrupted publish or a slot left
     in `starting`; they mark it as needing a person (`failed` / `stopped`, `confirm` cleared) and notify once (deduplicated when both match).
     Posts already `sent` are checked without retrying, and notify only if they end in failure/uncertainty.
+- **Independent check ("usher")** (`usher.py`, 2026-12-19, idea 4 of `HANDOFF/skool-deepseek-ideas-and-usher-design.md`): after an automatic render and all QC checks pass, `render()` sets
+  `auto.step = "review"` and `usher_then_approve()` runs a job `review` (`run_usher`): `make_video.py <slug> --usher-frames <dir>` saves ~7 frames (first frame + one per scene at 70%)
+  and `frames.json` (words heard around each), then one read-only Antigravity run (`agents.picture_command`, schema `usher.SCHEMA`) gets the frames, `facts.md`, `script.json` and
+  answers 5 questions. `usher.clean()` accepts exactly 5 answers (q 1..5, boolean `pass`, texts capped at 200); anything else = **skipped**, never blocks. Result in `state.usher`
+  `{at, answers[{q,pass,evidence,fix}], cannotJudge, held}` or `{at, skipped}` (reset when a new render starts). Only FAIL on question 4 (claim not in the facts table) holds the video
+  (`auto.step = "held"`, stage review, `usher_decide`); other FAILs are warnings on the Review page ("Independent check" card, button "Check again" = `POST /api/usher/<slug>`).
+  History line "Independent check: N of 5 passed" (the run report does not parse it). Built-in rule `usher` (not locked) switches it off in Settings. The agent must NOT run commands
+  (a refused command discards the whole answer; found in the real run, so the prompt says so). Real run 2026-12-19: ~130 s for 6 frames, valid answers. Known limit: frame 0 is at 0.3 s, so
+  question 1 can fail while the hook text is still arriving. Tests: `CLIENT_STUDIO_FAKE_FRAMES`, fake agent markers `[usherfail] [usherwarn] [usherbad]`.
 - **Fact sources**: any public http(s) website (`check_source` refuses local and private addresses). `source_hosts()` = sites whose pages may be
   captured, suggested or fetched; `make_video.py` reads the same list from Settings.
 - Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).

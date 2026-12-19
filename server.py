@@ -18,6 +18,7 @@ import formats
 import maintenance
 import phone
 import pictures
+import usher
 import publish
 import reliability
 import replies
@@ -908,6 +909,7 @@ def render(slug, auto=False):
                 n += 1
             shutil.copy2(video, OUT / f"{slug}-approved-v{n}.mp4")
         st["videoApproved"] = False
+    st.pop("usher", None)               # belonged to the previous video
     if brief.get("status") != "approved":
         brief["status"] = "approved"
         write_json(brief_path, brief)
@@ -932,15 +934,139 @@ def render(slug, auto=False):
         if get_state(slug).get("designScenes"):         # good enough to look at, not to post without a person
             auto_set(slug, "held", note="Video made, but not approved automatically: " + missing_pictures(get_state(slug)))
             return
-        with STATE_LOCK:
-            st = get_state(slug)
-            st["videoApproved"] = True
-            st["auto"] = {"step": "done", "error": None}
-            st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"),
-                                                 "text": "Video approved automatically (render and all QC checks passed)"})
-            save_state(slug, st)
+        if rule_on("usher"):                # an independent look at the finished video, then the approval
+            auto_set(slug, "review")
+            threading.Thread(target=usher_then_approve, args=(slug,), daemon=True).start()
+        else:
+            approve_automatically(slug)
     return start_job(slug, "render", "Making the video automatically" if auto else "Render video", cmd, str(ENGINE),
                      on_done=done)
+
+
+def approve_automatically(slug, why="render and all QC checks passed"):
+    with STATE_LOCK:
+        st = get_state(slug)
+        st["videoApproved"] = True
+        st["auto"] = {"step": "done", "error": None}
+        st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": f"Video approved automatically ({why})"})
+        save_state(slug, st)
+
+
+# ---------------------------------------------------- independent check ("usher", usher.py) ----
+def usher_record(slug, data, note):
+    with STATE_LOCK:
+        st = get_state(slug)
+        st["usher"] = {"at": time.strftime("%Y-%m-%d %H:%M"), **data}
+        st.setdefault("history", []).append({"at": time.strftime("%Y-%m-%d %H:%M"), "text": note})
+        save_state(slug, st)
+
+
+def usher_skip(slug, reason):
+    usher_record(slug, {"skipped": reason[:200]}, f"Independent check skipped: {reason[:200]}")
+    return True                              # a skipped check never blocks
+
+
+def usher_frames(slug, folder, log):
+    """[{file, time, scene, now, first}] with the pictures saved in folder; [] when they could not be made."""
+    folder = Path(folder)
+    if agents.TESTING and os.environ.get("CLIENT_STUDIO_FAKE_FRAMES"):     # tests only: no ffmpeg
+        from PIL import Image
+        folder.mkdir(parents=True, exist_ok=True)
+        out = []
+        for i in range(3):
+            Image.new("RGB", (270, 480), (30 + 60 * i, 40, 60)).save(folder / f"f{i}.jpg")
+            out.append({"file": f"f{i}.jpg", "time": round(0.3 + 4 * i, 1), "scene": i, "now": "words of that moment", "first": i == 0})
+        return out
+    r = subprocess.run([sys.executable, str(ENGINE / "scripts" / "make_video.py"), slug, "--usher-frames", str(folder)],
+                       cwd=str(ENGINE), env=ENV, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        log("[usher] frames failed: " + (r.stdout or r.stderr or "")[-200:].strip())
+        return []
+    return read_json(folder / "frames.json", []) or []
+
+
+def run_usher(slug, on_done=None):
+    """Job: five questions about the finished video, answered by a fresh read-only Antigravity run. Never blocks:
+    whatever goes wrong is stored as "skipped". on_done(ok) gets False when the person pressed Stop."""
+    if not (OUT / f"{slug}.mp4").exists():
+        return False, "There is no video yet."
+    brief = read_json(BRIEFS / f"{slug}.json", {}) or {}
+
+    def work(log):
+        job = Path(tempfile.mkdtemp(prefix="cs-agent-")).resolve()
+        try:
+            try:
+                key = agent_key(pictures.AGENT)
+            except ValueError as e:
+                return usher_skip(slug, str(e))
+            frames = usher_frames(slug, job / "frames", log)
+            if not frames:
+                return usher_skip(slug, "the video frames could not be made")
+            (job / "facts.md").write_text(usher.facts_md(brief.get("facts")), encoding="utf-8")
+            write_json(job / "script.json", usher.script_json(brief))
+            viewer = get_settings()["voice"]["audience"] or "an English-speaking salesperson who is thinking about working abroad"
+            parser = agents.Parser(pictures.AGENT)
+            cmd = agents.picture_command(job, usher.prompt(frames, brief.get("facts"), None, viewer), usher.SCHEMA,
+                                         get_settings()["agentModels"].get(pictures.AGENT, ""), key)
+            if cmd is None:
+                return usher_skip(slug, "Antigravity is not installed")
+            if JOB.get("stopped"):
+                return False
+            run_process({"cmd": cmd, "cwd": str(job), "env": agents.agent_env(pictures.AGENT, {**ENV, "CLIENT_STUDIO_HOME": str(job)}, key),
+                         "parser": parser, "secret": key}, log)
+            if JOB.get("stopped"):
+                return False
+            try:
+                result = usher.clean(parser.structured)
+            except ValueError as e:
+                return usher_skip(slug, "no usable answer: " + str(e))
+            result["held"] = usher.held(result)
+            usher_record(slug, result, usher.summary(result) + ("; a claim is not in the facts table" if result["held"] else ""))
+            return True
+        finally:
+            shutil.rmtree(job, ignore_errors=True)
+    return start_job(slug, "review", "Independent check of the video", None, None, work=work, on_done=on_done)
+
+
+def usher_decide(slug):
+    """After the check: hold the video when a claim is not in the facts table, else approve it (only a run that is
+    waiting for this: a video a person approved, or anything else, stays as it is)."""
+    st = get_state(slug)
+    if st.get("videoApproved") or (st.get("auto") or {}).get("step") not in ("review", "held") or st.get("videoStale"):
+        return
+    if st.get("designScenes"):
+        return auto_set(slug, "held", note="Video made, but not approved automatically: " + missing_pictures(st))
+    u = st.get("usher") or {}
+    if u.get("held"):
+        bad = next((a["evidence"] for a in u["answers"] if a["q"] == 4 and not a["pass"]), "")
+        return auto_set(slug, "held", note="Video made, but not approved automatically: the independent check found a claim that is not "
+                        "in the facts table" + (f" ({bad})" if bad else ""))
+    approve_automatically(slug, "render and all QC checks passed; independent check " + (
+        "skipped" if u.get("skipped") or not u else f"{sum(a['pass'] for a in u['answers'])} of 5"))
+
+
+def usher_then_approve(slug):
+    try:
+        stopped, ok, msg = [], False, "another job took too long"
+        for _ in range(20):                  # another job may take the free moment first
+            if not wait_free():
+                break
+            ok, msg = run_usher(slug, on_done=lambda ok: stopped.append(bool(JOB.get("stopped"))))
+            if ok or not busy():
+                break
+        if not ok:
+            usher_skip(slug, msg)
+        else:
+            wait_free()
+        if any(stopped):
+            return auto_set(slug, "stopped", "stopped from the dashboard during the independent check")
+        usher_decide(slug)
+    except Exception as e:  # noqa: BLE001
+        try:
+            usher_skip(slug, str(e)[:150])
+            usher_decide(slug)
+        except Exception:  # noqa: BLE001
+            auto_set(slug, "stopped", str(e)[:300])
 
 
 def missing_pictures(st):
@@ -3401,6 +3527,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if action == "render":
             ok, msg = render(slug)
+            return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
+
+        if action == "usher":                   # "Check again": the independent check only, nothing is rendered
+            if not (OUT / f"{slug}.mp4").exists():
+                return self.fail("There is no video yet.")
+            if busy():
+                return self.fail("Another job is already running.", 409)
+            ok, msg = run_usher(slug, on_done=lambda ok: ok and usher_decide(slug))
             return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
 
         if action == "approve-video":

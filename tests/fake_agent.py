@@ -69,6 +69,22 @@ def write(rel, obj):
     emit("tool", rel)
 
 
+if "independent checker" in prompt:                  # usher.py: five answers about the finished video
+    listed = re.findall(r"- (frames/f\d+\.jpg):", prompt)
+    seen = bool(listed) and all((job / f).exists() for f in listed) and (job / "facts.md").exists() and (job / "script.json").exists()
+    script = (job / "script.json").read_text(encoding="utf-8") if (job / "script.json").exists() else ""
+    emit("text", f"Looked at {len(listed)} frames")
+    answers = [{"q": q, "pass": True, "evidence": f"frame {q} looks fine", "fix": ""} for q in range(1, 6)]
+    if "USHERFAIL" in script:               # a claim that is not in the facts table
+        answers[3] = {"q": 4, "pass": False, "evidence": "Scene 2 says a number that is not in the facts table. " * 12, "fix": "Remove that number"}
+    if "USHERWARN" in script:               # a problem that only warns
+        answers[1] = {"q": 2, "pass": False, "evidence": "Text is close to the bottom edge at 12 s", "fix": "Move the text up"}
+    result = {"answers": answers, "cannot_judge": ["sound", "pace"]}
+    if "USHERBAD" in script or not seen:    # not valid: only 4 answers (or the frames were not in the folder)
+        result = {"answers": answers[:4]}
+    print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "structured_output": result}}))
+    sys.exit(0)
+
 if "Choose the background pictures" in prompt:      # pictures.py: "makes" one picture per scene in the job folder
     from PIL import Image
     made = [{"name": "bg-99.jpg", "choice": 0, "path": str(job / "x.jpg")}]          # not asked for: must be ignored
@@ -116,6 +132,9 @@ if "[silent]" not in prompt:
                       "title": "Fake agent brief" + (" QCFAIL" if "QCFAIL" in prompt else "")})
             if "[voice]" in prompt:     # a word to avoid in the last scene's voiceover
                 b["scenes"][-1]["voiceover"] = "Unlock the details. " + b["scenes"][-1]["voiceover"]
+            for mark in ("USHERFAIL", "USHERWARN", "USHERBAD"):      # [usherfail] etc.: the usher test words
+                if f"[{mark.lower()}]" in prompt:
+                    b["scenes"][-1]["voiceover"] += f" {mark}"
             if "[pay]" in prompt:       # a script that talks about pay must stop the automatic run
                 b["scenes"][-1]["voiceover"] += " Ask how the commission works."
             if "[full]" in prompt:      # long enough to pass the length check (automatic-run tests)

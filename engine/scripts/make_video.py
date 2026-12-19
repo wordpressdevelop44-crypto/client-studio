@@ -528,6 +528,42 @@ def contact_sheet(video, sheet, duration, slug, cols=6, every=1.5, width=216):
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def usher_frames(brief, outdir, width=540):
+    """Frames for the independent check ("usher"): the first frame plus one per scene at 70% of that scene (its text
+    has landed by then). Saved as <outdir>/f<N>.jpg with <outdir>/frames.json = [{file, time, scene, said}] where
+    "said" is the voice-over of that scene up to that moment and "now" the words spoken around it. Returns the list."""
+    slug = brief["slug"]
+    video = WORK / "out" / f"{slug}.mp4"
+    props = WORK / "briefs" / ".resolved" / f"{slug}.json"
+    if not video.exists() or not props.exists():
+        raise BriefError("Render first.")
+    scenes = json.loads(props.read_text(encoding="utf-8"))["scenes"]
+    info = npx("remotion", "ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(video), capture=True)
+    duration = float(json.loads(info.stdout or "{}").get("format", {}).get("duration", 0))
+    plan, start = [(0, 0.8, 0.8)], 0      # 0.8 s: the hook's text has landed by then (0.3 s was too early)
+    for i, sc in enumerate(scenes):
+        dur = sc["durationInFrames"]
+        plan.append((i, (start + 0.7 * dur) / FPS, 0.7 * dur / FPS))
+        start += dur - TRANSITION
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    out = []
+    for n, (i, t, into) in enumerate(plan):
+        t = max(0.1, min(t, max(duration - 0.2, 0.1)))
+        f = outdir / f"f{n}.jpg"
+        npx("remotion", "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{t:.2f}", "-i", str(video),
+            "-frames:v", "1", "-vf", f"scale={width}:-1", str(f), capture=True)
+        if not f.exists():
+            continue
+        caps = scenes[i].get("captions") or []
+        ms = into * 1000
+        near = [c["text"].strip() for c in caps if c.get("startMs", 0) <= ms + 600 and c.get("endMs", 0) >= ms - 1500]
+        out.append({"file": f.name, "time": round(t, 1), "scene": i + 1, "now": " ".join(near)[:160],
+                    "first": n == 0})
+    (outdir / "frames.json").write_text(json.dumps(out, indent=2, ensure_ascii=False), encoding="utf-8")
+    return out
+
+
 def step_qc(brief):
     slug = brief["slug"]
     video = WORK / "out" / f"{slug}.mp4"
@@ -562,7 +598,7 @@ def step_qc(brief):
     lines = [f"# QC — {brief['title']}", "", "| Check | Result | Value |", "|---|---|---|"]
     lines += [f"| {n} | {'PASS' if ok else 'FAIL'} | {v} |" for n, ok, v in checks]
     lines += ["", "## Still needs a human", "- Watch the full video with sound",
-              "- Every number on screen matches the facts table below",
+              "- Every number on screen matches the facts table below (the independent check looks at this too, but only from a few frames)",
               "- Turn on the AI-generated content label when posting", "", "## Facts used", "| Claim | Source |", "|---|---|"]
     lines += [f"| {f['claim']} | {f['source']} |" for f in brief["facts"]]
     (WORK / "out" / f"{slug}-qc.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -672,9 +708,13 @@ def main():
     ap.add_argument("--check", action="store_true", help="only validate the brief")
     ap.add_argument("--force-voice", action="store_true", help="regenerate all voice files")
     ap.add_argument("--allow-draft", action="store_true", help="render a draft brief (preview only)")
+    ap.add_argument("--usher-frames", metavar="DIR", help="save the frames for the independent check in DIR")
     a = ap.parse_args()
     try:
         brief = load_brief(a.slug)
+        if a.usher_frames:                  # only needs the finished video: the pictures may be gone from the folder
+            say(f"   {len(usher_frames(brief, a.usher_frames))} frame(s) saved")
+            return
         problems, words = validate(brief)
         say(f"Brief: {brief.get('title')} · {len(brief.get('scenes', []))} scenes · {words} words · status={brief.get('status', 'draft')}")
         if problems:
