@@ -16,7 +16,8 @@ BUILTIN = [
      "ai": "Facts only from the source pages, stated as they are, with their dates. Every on-screen fact has a source line. "
            "Keep the source's own strength: \"check X separately\" is not \"X costs extra\", \"listed\" is not \"guaranteed\"."},
     {"id": "invented", "auto": False, "text": "No invented stats, quotes, testimonials or stories",
-     "ai": "Never invent stats, quotes, testimonials or stories."},
+     "ai": "Never invent stats, quotes, testimonials or stories. Never say that a named person (including the client) confirmed, said, told or promised something: "
+           "the source is the page (\"the recruitment facts page says…\")."},
     {"id": "prices", "auto": True, "text": "Prices only as “about / advertised / listed”",
      "ai": "Prices only as \"about / advertised / listed\", and say they vary."},
     {"id": "xlink", "auto": True, "text": "X: the link goes only in the first reply",

@@ -74,6 +74,33 @@ def blocked_words(brief):
         hits |= {m.group(0) for m in EARN_BLOCK_RE.finditer(text)}
         hits |= {w for w in extra if re.search(r"\b" + re.escape(str(w)) + r"\b", text, re.I)}
     return sorted({h.lower(): h for h in hits}.values(), key=str.lower)    # one entry per word, any case
+# Facts come from a page, never from a person. "Jeff Goodwin confirmed no fee" is an invented attribution (seen 2026-12-19:
+# a real draft wrote it and the independent check held the video). Organisations and places are fine ("the page says").
+ATTRIB_VERBS = (r"(?:confirm(?:s|ed)?|said|says|told|tells|explain(?:s|ed)?|stated?|states|promis(?:es|ed)|guarantee[sd]?|"
+                r"assur(?:es|ed)|announced?|announces|reveal(?:s|ed)|admit(?:s|ted)|insists?|insisted)")
+NOT_A_PERSON = {"dream", "sales", "jobs", "recruitment", "facts", "relocation", "checklist", "hoi", "an", "da", "nang", "vietnam",
+                "australia", "new", "zealand", "uk", "au", "nz", "embassy", "government", "immigration", "the", "this", "that",
+                "both", "every", "most", "some", "many", "employer", "employers", "candidates", "applicants", "visa", "work",
+                "permit", "guide", "page", "site", "website", "team", "company", "official", "officials", "ministry", "gov"}
+PERSON_ATTRIB = re.compile(r"\b([A-Z][a-z]+(?: [A-Z][a-z]+)+) " + ATTRIB_VERBS + r"\b")
+
+
+def attributions(brief):
+    """Quotes the script puts in a named person's mouth: ['Jeff Goodwin confirmed', ...]. Only the scenes (what is heard or seen)."""
+    names = [str(n).strip() for n in [(settings().get("client") or {}).get("name")] if n]
+    own = re.compile(r"\b(?:" + "|".join(re.escape(n) + r"|" + re.escape(n.split()[0]) for n in names) + r")\b(?: [A-Z][a-z]+)? " + ATTRIB_VERBS + r"\b"
+                     + r"|\b(?i:according to) (?:" + "|".join(re.escape(n) + r"|" + re.escape(n.split()[0]) for n in names) + r")\b") if names else None
+    hits = set()
+    for sc in brief.get("scenes", []):
+        for text in texts_of({k: v for k, v in sc.items() if k != "bg"}):
+            for m in PERSON_ATTRIB.finditer(text):
+                if not {w.lower() for w in m.group(1).split()} & NOT_A_PERSON:
+                    hits.add(m.group(0))
+            if own:
+                hits |= {m.group(0) for m in own.finditer(text)}
+    return sorted(hits)
+
+
 DEFAULT_VOICE, DEFAULT_RATE = "en-GB-OliverNeural", "+0%"  # 1.1x was tried 2026-12-11; user kept normal
 ALLOWED_VOICES = {"en-GB-OliverNeural", "en-GB-HollieNeural"}
 
@@ -196,6 +223,9 @@ def validate(brief):
         problems.append("scene 1 (the hook) cannot be a website scene: use a photo")
     if words and not 45 <= words <= 110:
         problems.append(f"voiceover is {words} words; aim for ~60-85 (25-35 s)")
+    for a in attributions(brief):
+        problems.append(f"says “{a}…”: facts come from the source page, not from a person. Write what the page says instead "
+                        "(\"the recruitment facts page says…\") and never put words in a named person's mouth")
     for w in blocked_words(brief):
         problems.append(f"mentions “{w}”: never talk about pay (commission, bonus, advance, salary, earnings, income, OTE) "
                         "or use a word blocked in Settings. Rewrite that part without it")

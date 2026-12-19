@@ -54,6 +54,9 @@ The look is fixed (colours, fonts, source line); the story is not. Two Shorts in
   how many people believe it. `a-or-b`: the same number of points for both sides, both fair; the viewer chooses.
 - Write the way a helpful person talks: one idea per scene, concrete things (the café, the street, the document that the source
   names) before general words. Each scene must make people want the next one. Never invent a detail, person or story to get there.
+- **Facts come from the page, never from a person.** Never write that a named person (the client, Jeff Goodwin, a recruiter, anyone)
+  "confirmed", "said", "told", "promised" or "explained" something, in the voice-over or on screen. Say what the source says:
+  "The recruitment facts page says applying is free." The dashboard refuses a script that puts words in a named person's mouth.
 - Do not repeat the same sentence shape in every scene ("X is listed at Y. Z is listed at Y."). Vary length and rhythm.
 - At most one scene that stands out (the biggest number, the one card, a website scene). Creative, never noisy: no jokes about
   the facts, no slang, no exclamation marks.
@@ -66,6 +69,10 @@ The first line decides if people keep watching or reading.
   "Moving abroad for sales? Here's what's actually included."
 - **Secondary hook** (next line): one reason to keep going, e.g. "Most people forget to ask this." / "Here's what the listing says."
 - Then deliver exactly what the hook promised. No filler.
+- **Frame 0 must say what the video is about.** Scene 1's `pill` names the subject or the audience in 2-3 words ("HOI AN SALES",
+  "VISA CHECK", "BEFORE YOU FLY") and its `headline` is at most 3 short words that already make sense alone. The headline lands
+  word by word with the voice, so a headline that only works after the voice has spoken ("FIRST WEEK", "CHECK THE") leaves a
+  stranger guessing in the first second. The independent check judges frame 0 on exactly this.
 - The hook must still be true and backed by the source. No hype, clickbait, fear, "breaking news", or shocking claims.
 - Never use these worn-out hook structures (also with other words): "Stop paying for X", "X just killed Y",
   "You're using X wrong", "Everyone is sleeping on X", "I built X in Y time", "No X. No Y. No Z.".

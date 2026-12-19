@@ -1052,6 +1052,17 @@ def pay_word_tests():
     out = run()
     check("brief check: word blocked in Settings is a PROBLEM", "PROBLEM" in out and "zzforbidden" in out.lower(), out[-400:])
     call("/api/settings", {"blockedWords": []})
+    b["scenes"][-1]["voiceover"] = b["scenes"][-1]["voiceover"].replace(" Zzforbidden here.", " Jeff Goodwin confirmed there is no fee.")
+    (WORK / "briefs" / f"{slug}.json").write_text(json.dumps(b), encoding="utf-8")
+    out = run()
+    check("brief check: a statement put in a named person's mouth is a PROBLEM", "PROBLEM" in out and "Jeff Goodwin confirmed" in out and "source page" in out, out[-400:])
+    b["scenes"][-1]["voiceover"] = b["scenes"][-1]["voiceover"].replace(" Jeff Goodwin confirmed there is no fee.", " The recruitment facts page says there is no fee. Dream Sales Jobs confirms it.")
+    (WORK / "briefs" / f"{slug}.json").write_text(json.dumps(b), encoding="utf-8")
+    out = run()
+    check("brief check: 'the page says' and the company as the source are fine", "confirm" not in out.split("brief OK")[0] and "says “" not in out, out[-400:])
+    rules_md = (STUDIO / "agent" / "RULES.md").read_text(encoding="utf-8")
+    check("agent rules: frame 0 must name the subject, facts never come from a named person",
+          "Frame 0 must say what the video is about" in rules_md and "never from a person" in rules_md)
     (WORK / "briefs" / f"{slug}.json").unlink(missing_ok=True)
     # automatic run stops before render
     wait_job(120)

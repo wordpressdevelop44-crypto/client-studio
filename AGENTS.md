@@ -201,6 +201,12 @@ WORK   = ~/ClientStudio   (all client content; env CLIENT_STUDIO_HOME overrides;
   that item = failed, the rest stay waiting), `POST /api/batch/continue` (only waiting items), `GET /api/batch` (+ `weeks`). The POSTs need `Origin` and are refused from a phone (`/api/batch/`).
   A restart marks a running batch `interrupted` (`batch_boot`): never resumed by itself. Nothing is posted or scheduled by a batch. Quota used up: the pictures step already takes the closest free photo at once;
   the batch only adds a note (it does not skip the picture attempt of later Shorts: not built). Tests: section H3 in `tests/test_server.py`.
+- **No statements in a named person's mouth** (2026-12-19, found by the independent check: a real draft wrote "Jeff Goodwin confirmed no fee for candidates"): `make_video.py validate()` refuses a script whose
+  scenes (voice-over or on-screen text, not captions or facts) say that a named person "confirmed / said / told / promised…" something (`attributions()`: two capitalised words + verb, or the client's name from Settings,
+  also "according to <client>"; organisations, places and "the page says" are fine; 0 hits on the 11 real briefs). It is a PROBLEM, so the automatic run stops like for a pay word. The rule text is in
+  `agent/RULES.md` ("Facts come from the page, never from a person") and in the built-in rule `invented`.
+- **Frame 0 names the subject** (2026-12-19, usher questions 1 and 5 failed on hooks like "FIRST WEEK"): `agent/RULES.md` Hooks asks for a scene 1 `pill` that names the subject or audience in 2-3 words and a
+  `headline` of at most 3 short words that make sense alone (the headline lands word by word with the voice). Prompt rule only, not checked by the server.
 - **Fact sources**: any public http(s) website (`check_source` refuses local and private addresses). `source_hosts()` = sites whose pages may be
   captured, suggested or fetched; `make_video.py` reads the same list from Settings.
 - Brief-writing rules: `agent/RULES.md` (copied from the global `client-short` skill, which is not used by the dashboard any more). Claude path rules via `agents.path_rule()` (`//c/...` on Windows, `//Users/...` on macOS).
