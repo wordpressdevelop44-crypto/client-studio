@@ -1775,6 +1775,71 @@ def phone_tests():
     check("phone: switched off closes the Wi-Fi port", s == 200 and not d["running"] and closed(), d)
 
 
+def autopilot_tests():
+    print("\n== H4. Autopilot: the rules, the refusals and the weekly cycle (nothing is posted)")
+    import importlib, datetime as _dt
+    sys.path.insert(0, str(STUDIO))
+    ap = importlib.import_module("autopilot")
+    conns = {"instagram": {"id": "1", "name": "@acct"}, "x": {"id": "2", "name": "xacct"}}
+    st = ap.blank()
+    check("autopilot: off by default, nothing allowed", ap.allowed(st, "instagram", conns)[0] is False and not ap.cycle_due(st, _dt.datetime(2027, 1, 4, 9)))
+    for bad, why in (([], "at least one"), (["youtube"], "Not connected")):
+        try:
+            ap.enable(st, bad, conns)
+            check(f"autopilot: enable refuses {bad}", False)
+        except ValueError as e:
+            check(f"autopilot: enable refuses {bad}", why in str(e), e)
+    ap.enable(st, ["instagram"], conns)
+    check("autopilot: enabled platform with the connected account is allowed", ap.allowed(st, "instagram", conns)[0] is True and st["consent"]["accounts"]["instagram"]["name"] == "@acct")
+    check("autopilot: a platform that was not named is not allowed", ap.allowed(st, "x", conns)[0] is False)
+    check("autopilot: another account on the platform is not allowed", ap.allowed(st, "instagram", {"instagram": {"id": "9", "name": "other"}})[0] is False)
+    check("autopilot: a disconnected account is not allowed", ap.allowed(st, "instagram", {})[0] is False)
+    st["paused"] = True
+    check("autopilot: paused allows nothing", ap.allowed(st, "instagram", conns)[0] is False)
+    st["paused"] = False
+    ap.block(st, "instagram", "the post ended as failed")
+    check("autopilot: a blocked platform stays blocked until a person switches it on", ap.allowed(st, "instagram", conns)[0] is False and ap.unblock(st, "instagram") and ap.allowed(st, "instagram", conns)[0] is True)
+    check("autopilot: a slot is only acted on once", ap.seen(st, "k") is False and ap.seen(st, "k") is True)
+    check("autopilot: the cycle runs once a day, after 06:00", ap.cycle_due(st, _dt.datetime(2027, 1, 4, 5)) is False and ap.cycle_due(st, _dt.datetime(2027, 1, 4, 7)) is True
+          and not ap.cycle_due({**st, "cycle": {"day": "2027-01-04"}}, _dt.datetime(2027, 1, 4, 7)))
+    check("autopilot: the week to make is this week, from Friday the next one", ap.target_week(_dt.date(2027, 1, 6)) == "2027-01-04" and ap.target_week(_dt.date(2027, 1, 8)) == "2027-01-11"
+          and ap.target_week(_dt.date(2027, 1, 10)) == "2027-01-11")
+    check("autopilot: a damaged file becomes a safe state", ap.clean("junk") == ap.blank() and ap.clean({"on": "yes", "platforms": ["nope", "x"]})["on"] is False)
+    # the API
+    s, d, _ = call("/api/autopilot")
+    check("autopilot: GET shows it off", s == 200 and d["on"] is False and any(r["platform"] == "instagram" for r in d["platforms"]), d)
+    check("autopilot: a foreign origin is refused", all(call(f"/api/autopilot/{p}", {"platforms": ["x"]}, origin="https://evil.example")[0] == 403 for p in ("enable", "disable", "pause", "run", "unblock")))
+    s, d, _ = call("/api/autopilot/enable", {"platforms": ["x"]}, origin=B)
+    check("autopilot: cannot be switched on for a platform that is not connected", s == 400 and "Not connected" in d.get("error", ""), (s, d))
+    check("autopilot: run is refused while it is off", call("/api/autopilot/run", {}, origin=B)[0] == 409)
+    check("autopilot: unblock of a platform that is not blocked is refused", call("/api/autopilot/unblock", {"platform": "x"}, origin=B)[0] == 409)
+    # the weekly cycle (written by hand: nothing here is connected). The tick must not start its own cycle meanwhile.
+    today = _dt.date.today()
+    wk = ap.target_week(today)
+    consent = {"at": "2027-01-01 07:00", "accounts": {"instagram": {"id": "1", "name": "@acct"}}}
+    (DATA / "_autopilot.json").write_text(json.dumps({"on": True, "platforms": ["instagram"], "consent": consent, "cycle": {"day": today.isoformat()}}), encoding="utf-8")
+    wait_job(120)
+    s, d, _ = call("/api/autopilot/run", {}, origin=B)
+    check("autopilot: a cycle can be started", s == 200, d)
+    end = time.time() + 420
+    while time.time() < end:
+        time.sleep(1)
+        v = call("/api/autopilot")[1]
+        if not v["cycleRunning"] and (v["cycle"] or {}).get("step") in ("done", "error"):
+            break
+    v = call("/api/autopilot")[1]
+    b = call("/api/batch")[1].get("batch") or {}
+    topics = [i["topic"] for i in call("/api/plan")[1]["items"]]
+    check("autopilot: the cycle asked for topics and added only the ones inside the week",
+          any(t_.startswith("Week topic") for t_ in topics) and "Off-week topic" not in topics and "Undated topic" not in topics, topics[-12:])
+    check("autopilot: then it made the week and finished", v["cycle"].get("step") == "done" and b.get("week") == wk and b.get("status") == "done", (v["cycle"], b.get("week"), wk, b.get("status")))
+    check("autopilot: nothing was confirmed or posted without a connected account",
+          not any(x.get("confirm") for x in json.loads((DATA / "_schedule.json").read_text(encoding="utf-8")).get("slots", [])) if (DATA / "_schedule.json").exists() else True)
+    check("autopilot: the cycle is written down", any("Cycle finished" in l["text"] for l in v["log"]), v["log"])
+    check("autopilot: pause and turn off work", call("/api/autopilot/pause", {"on": True}, origin=B)[1].get("ok") and call("/api/autopilot")[1]["paused"] is True
+          and call("/api/autopilot/disable", {}, origin=B)[0] == 200 and call("/api/autopilot")[1]["on"] is False)
+
+
 if __name__ == "__main__":
     proc = start_server()
     try:
@@ -1797,6 +1862,7 @@ if __name__ == "__main__":
         calendar_export_tests()
         hold_tests()
         phone_tests()
+        autopilot_tests()
     finally:
         proc.terminate()
         try:

@@ -23,7 +23,7 @@ ENV = {**os.environ, "CLIENT_STUDIO_HOME": str(WORK), "CLIENT_STUDIO_PORT": str(
        "PYTHONIOENCODING": "utf-8", "CLIENT_STUDIO_OFFLINE": "1", "CLIENT_STUDIO_META_URL": M,
        "CLIENT_STUDIO_FAKE_RENDER": str(Path(__file__).resolve().parent / "fake_render.py"),
        "CLIENT_STUDIO_STARTUP_DIR": str(WORK / "startup"), "CLIENT_STUDIO_NOTIFY_LOG": str(WORK / "notify.log"),
-       "CLIENT_STUDIO_TICK": "1", "CLIENT_STUDIO_PHONE_HOST": "127.0.0.1", "CLIENT_STUDIO_PHONE_PORT": str(PORT + 1)}
+       "CLIENT_STUDIO_TICK": "1", "CLIENT_STUDIO_AP_CYCLE": "0", "CLIENT_STUDIO_AP_RETRY": "2", "CLIENT_STUDIO_PHONE_HOST": "127.0.0.1", "CLIENT_STUDIO_PHONE_PORT": str(PORT + 1)}
 IG, FB = "Check these first. #sales #hoian", "Check these first. Applying is free."
 OK, FAIL = [], []
 
@@ -374,6 +374,96 @@ def auto_tests():
     steady(lambda: (DATA / "_schedule.json").unlink(missing_ok=True))
 
 
+def autopilot_tests():
+    print("\n== A4. Autopilot: confirms and posts by itself, only where it was switched on")
+    ap = lambda what, **b: call(f"/api/autopilot/{what}", b)
+    sched_file, ap_file = DATA / "_schedule.json", DATA / "_autopilot.json"
+    def wait_confirmed(want=True, limit=15, pf="instagram"):
+        end = time.time() + limit
+        while time.time() < end:
+            sl = slot_of(pf)
+            if sl and sl["confirmed"] == want:
+                return True
+            time.sleep(0.3)
+        return False
+    def by():
+        doc = json.loads(steady(lambda: sched_file.read_text(encoding="utf-8")))
+        return next((x["confirm"].get("by") for x in doc["slots"] if x["slug"] == SLUG and x["platform"] == "instagram" and x.get("confirm")), None)
+    fresh()
+    steady(lambda: sched_file.unlink(missing_ok=True))
+    steady(lambda: ap_file.unlink(missing_ok=True))
+    # off: nothing is confirmed
+    new_slot(30)
+    time.sleep(3)
+    check("autopilot: while it is off nothing is confirmed", not slot_of()["confirmed"])
+    s, d = ap("enable", platforms=["instagram"])
+    v = call("/api/autopilot")[1]
+    ig = next(r for r in v["platforms"] if r["platform"] == "instagram")
+    check("autopilot: switched on for Instagram, the connected account is written down", s == 200 and v["on"] and ig["on"] and ig["allowed"] and ig["consent"] == ig["account"] != "", (s, d, v))
+    check("autopilot: it confirms the slot itself, marked as Autopilot", wait_confirmed() and by() == "autopilot", (slot_of(), by()))
+    check("autopilot: a platform it was not switched on for is not confirmed", wait_confirmed(False, 4, "facebook") if slot_of("facebook") else True)
+    check("autopilot: a ready item without a slot is planned by itself", slot_of("facebook") is not None, call("/api/schedule")[1]["slots"])
+    time.sleep(2)
+    check("autopilot: nothing is posted before the time", not posts())
+    # pause all takes it back, resume confirms again
+    s, d = ap("pause", on=True)
+    check("autopilot: Pause all takes back the confirmation", s == 200 and d["taken"] >= 1 and wait_confirmed(False, 6), (s, d, slot_of()))
+    time.sleep(4)
+    check("autopilot: while paused nothing is confirmed again", not slot_of()["confirmed"])
+    ap("pause", on=False)
+    check("autopilot: resumed, it confirms again", wait_confirmed(True, 15), slot_of())
+    # a hold wins
+    call("/api/hold", {"kind": "short", "slug": SLUG, "hold": True})
+    check("autopilot: a hold takes the confirmation back", wait_confirmed(False, 6), slot_of())
+    time.sleep(4)
+    check("autopilot: a held Short is not confirmed", not slot_of()["confirmed"])
+    call("/api/hold", {"kind": "short", "slug": SLUG, "hold": False})
+    check("autopilot: after the release it confirms again", wait_confirmed(True, 15), slot_of())
+    # a failed slot blocks that platform, a person switches it on again
+    edit_slot("instagram", auto={"state": "stopped", "at": at(0), "reason": "Boom"})
+    end, row = time.time() + 15, {}
+    while time.time() < end and not row.get("blocked"):
+        time.sleep(0.3)
+        row = next(r for r in call("/api/autopilot")[1]["platforms"] if r["platform"] == "instagram")
+    check("autopilot: a stopped slot blocks the platform, with the reason", row.get("blocked") and "Boom" in row["blocked"]["reason"], row)
+    notes = (WORK / "notify.log").read_text(encoding="utf-8") if (WORK / "notify.log").exists() else ""
+    check("autopilot: the person gets one desktop note", notes.count("Autopilot stopped on Instagram") == 1, notes[-300:])
+    new_slot(30)
+    time.sleep(4)
+    check("autopilot: a blocked platform is not confirmed", not slot_of()["confirmed"])
+    check("autopilot: switched on again by a person", ap("unblock", platform="instagram")[0] == 200 and wait_confirmed(True, 15), slot_of())
+    # another account than the one consented to
+    doc = json.loads(steady(lambda: ap_file.read_text(encoding="utf-8")))
+    good = json.loads(json.dumps(doc))
+    doc["consent"]["accounts"]["instagram"]["id"] = "someone-else"
+    steady(lambda: ap_file.write_text(json.dumps(doc), encoding="utf-8"))
+    new_slot(30)
+    time.sleep(4)
+    check("autopilot: a different connected account is not posted to", not slot_of()["confirmed"] and
+          not next(r for r in call("/api/autopilot")[1]["platforms"] if r["platform"] == "instagram")["allowed"])
+    steady(lambda: ap_file.write_text(json.dumps(good), encoding="utf-8"))
+    check("autopilot: back to the consented account it confirms again", wait_confirmed(True, 15), slot_of())
+    # the whole way: posted by itself at the time, once, nowhere else
+    fresh()
+    new_slot(2)
+    check("autopilot: a slot 2 minutes ahead is confirmed", wait_confirmed(True, 15), slot_of())
+    end = time.time() + 200
+    while time.time() < end and not posts("instagram"):
+        time.sleep(1)
+    a = wait("instagram", 30)
+    check("autopilot: posted by itself at its time, no person involved", a.get("status") == "published" and len(posts("instagram")) == 1, (a, posts()))
+    check("autopilot: nothing went to Facebook", not posts("facebook"))
+    time.sleep(3)
+    check("autopilot: never twice", len(posts()) == 1, posts())
+    # off again: nothing more happens
+    ap("disable")
+    fresh()
+    new_slot(30)
+    time.sleep(4)
+    check("autopilot: turned off, nothing is confirmed", not slot_of()["confirmed"] and call("/api/autopilot")[1]["on"] is False)
+    steady(lambda: sched_file.unlink(missing_ok=True))
+
+
 def rule_tests():
     print("\n== B. What is refused")
     fresh()
@@ -714,6 +804,7 @@ if __name__ == "__main__":
         happy_tests()
         hold_tests()
         auto_tests()
+        autopilot_tests()
         rule_tests()
         failure_tests()
         restart_tests(srv)

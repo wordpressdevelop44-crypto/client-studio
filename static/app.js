@@ -38,6 +38,7 @@ let plan = { items: [], suggestions: {}, job: null };
 let replies = { batches: [], job: null };
 let runReport = null;
 let batchInfo = { batch: null, running: false, weeks: [] };      // Make this week
+let apInfo = null;                                              // Autopilot
 let sched = { slots: [], unscheduled: [], times: {}, due: 0, now: "", tz: null };
 let detail = null;
 let detailSig = "";
@@ -538,6 +539,8 @@ function renderDashboard(job) {
         : `<a href="#/${posts.some((p) => p.slug === job.slug) ? "posts" : "shorts"}/${esc(job.slug)}">Open ${esc(job.slug)}</a>`}</div>
       <pre class="mini-log">${esc((job.log || []).slice(-6).join("\n")) || "Preparing…"}</pre></section>` : ""}
 
+    ${autopilotCard()}
+
     ${batchCard(running)}
 
     ${postingSchedule()}
@@ -673,6 +676,33 @@ function suggestionsBox(job) {
 
 /* Make this week: the open topics of a week go through the automatic run one after another; nothing is posted. */
 const B_STATE = { waiting: "Waiting", working: "Making…", done: "Done", held: "Needs a look", failed: "Stopped", skipped: "Already made" };
+const AP_STEP = { starting: "starting", topics: "asking for topics", making: "making the week", planning: "planning the times", done: "done", error: "stopped by a problem" };
+function autopilotCard() {
+  const a = apInfo;
+  if (!a) return "";
+  const rows = (a.platforms || []).filter((r) => r.connected || r.on).map((r) => {
+    const status = r.blocked ? `<span class="badge">Blocked</span> <span class="muted small">${esc(r.blocked.reason)}</span> <button class="btn small" data-pact="ap-unblock" data-pf="${esc(r.platform)}">Switch on again</button>`
+      : r.on ? (r.allowed ? `<span class="badge ok">Posts by itself</span>` : `<span class="badge">Not posting</span> <span class="muted small">${a.on ? (a.paused ? "paused" : "the connected account changed") : ""}</span>`)
+      : `<span class="muted small">off</span>`;
+    return `<tr>${a.on ? "" : `<td><input type="checkbox" class="ap-pf" value="${esc(r.platform)}" ${r.connected ? "" : "disabled"} aria-label="${esc(PF_NAME[r.platform] || r.platform)}"></td>`}
+      <td><b>${esc(PF_NAME[r.platform] || r.platform)}</b></td><td>${esc(r.account || "not connected")}</td><td>${a.on ? status : ""}</td></tr>`;
+  }).join("");
+  const cy = a.cycle || {}, state = !a.on ? "Off" : a.paused ? "Paused" : "On";
+  return `<section class="card" id="apCard"><h2>Autopilot <span class="badge ${a.on && !a.paused ? "ok" : ""}">${state}</span></h2>
+    ${a.on ? `<p class="muted" style="margin-top:0">Fills the week's plan, makes the Shorts and posts, with no person in between. Switched on ${esc(a.consentAt)}.
+        ${a.cycleRunning ? `<span class="spin"></span> ${esc(AP_STEP[cy.step] || cy.step || "working")}…` : cy.day ? `Last cycle ${esc(cy.day)}: ${esc(AP_STEP[cy.step] || cy.step || "")}${cy.note ? `. ${esc(cy.note)}` : ""}` : "The first cycle runs after 06:00."}</p>`
+      : `<p class="muted" style="margin-top:0">Off. When it is on, Client Studio fills the week's plan, makes the Shorts, schedules and posts by itself, only for the accounts you tick here. Every normal check still applies.</p>`}
+    <table class="plan"><tbody>${rows || `<tr><td class="muted">No platform is connected yet (Settings &gt; Connections).</td></tr>`}</tbody></table>
+    <div class="row" style="margin-top:10px">
+      ${a.on ? `${a.paused ? `<button class="btn primary small" data-pact="ap-resume">Resume</button>` : `<button class="btn danger small" data-pact="ap-pause">Pause all</button>`}
+        <button class="btn small" data-pact="ap-run" ${a.paused || a.cycleRunning ? "disabled" : ""}>Run a cycle now</button>
+        <button class="btn small ghost" data-pact="ap-off">Turn off</button>`
+      : `<button class="btn primary small" data-pact="ap-on">Turn on Autopilot…</button>`}</div>
+    ${(a.log || []).length ? `<details style="margin-top:10px"><summary class="muted small">Recent Autopilot notes</summary>
+      <ul class="small">${a.log.slice().reverse().map((l) => `<li><span class="muted">${esc(l.at)}</span> ${esc(l.text)}</li>`).join("")}</ul></details>` : ""}
+  </section>`;
+}
+
 function batchCard(busyNow) {
   const b = batchInfo.batch, run = batchInfo.running, weeks = batchInfo.weeks || [];
   if (!b && !weeks.length) return "";
@@ -841,10 +871,10 @@ async function refresh(force = false) {
   const inForm = route.page === "settings" && ["user", "agent"].includes(route.tab);
   const needSettings = !settings || (force && inForm && !settingsDirty.on);
   const soft = (p) => p.catch(() => null);
-  const [vRes, pRes, rRes, planRes, , schRes, repRes, batRes] = await Promise.all([
+  const [vRes, pRes, rRes, planRes, , schRes, repRes, batRes, apRes] = await Promise.all([
     api("/api/videos").catch((e) => ({ error: e })), soft(api("/api/posts")), soft(api("/api/ready")),
     needPlan ? api("/api/plan").catch((e) => { toast(e.message, true); return null; }) : null,
-    needSettings ? soft(loadSettings()) : null, soft(api("/api/schedule")), soft(api("/api/report")), soft(api("/api/batch"))]);
+    needSettings ? soft(loadSettings()) : null, soft(api("/api/schedule")), soft(api("/api/report")), soft(api("/api/batch")), soft(api("/api/autopilot"))]);
   if (stale(tok)) return;
   if (vRes.error) { $("#main").innerHTML = `<div class="empty">Server unreachable: ${esc(vRes.error.message)}</div>`; return; }
   const data = vRes;
@@ -854,6 +884,7 @@ async function refresh(force = false) {
   if (schRes) sched = schRes;
   if (repRes) runReport = repRes;
   if (batRes) batchInfo = batRes;
+  if (apRes) apInfo = apRes;
   if (rRes) { ready = rRes.items; pubInfo = rRes.publish || pubInfo; }
   if (planRes) { plan = planRes; refresh.planLoaded = true; }
   if (route.page === "replies") {
@@ -878,7 +909,7 @@ async function refresh(force = false) {
   if (route.page === "settings") { if (force && !settingsDirty.on) renderSettingsPage(); return; }
   if (route.page === "guide") { if (force) renderGuide(); return; }
   const job = route.page === "plan" ? (plan.job || data.job) : route.page === "replies" ? replies.job : data.job;
-  const sig = JSON.stringify([route, planFilter, planView, calMonth, schedWeek, today(), videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions, replySig(), sched, runReport && runReport.text, batchInfo,
+  const sig = JSON.stringify([route, planFilter, planView, calMonth, schedWeek, today(), videos.map((v) => [v.slug, v.stage, v.updated]), posts.map((v) => [v.slug, v.stage, v.updated]), ready, pubInfo, plan.items, plan.suggestions, replySig(), sched, runReport && runReport.text, batchInfo, apInfo,
     job && [job.id, job.running, job.ok, ["plan", "replies"].includes(route.page) ? (job.log || []).length : 0]]);
   if (!force && sig === pageSig) return;
   if (["plan", "replies"].includes(route.page) && job && job.running && !force && pageSig) {   // only the log moved
@@ -1187,6 +1218,21 @@ document.addEventListener("click", async (e) => {
       return act(() => post("/api/batch/start", { week: b.dataset.week }), "Making the week");
     }
     case "batch-stop": return act(() => post("/api/batch/stop"), "Stopping");
+    case "ap-on": {
+      const pfs = [...document.querySelectorAll("#apCard .ap-pf:checked")].map((x) => x.value);
+      if (!pfs.length) return notice("Tick at least one platform first.");
+      const lines = pfs.map((p) => { const r = (apInfo.platforms || []).find((x) => x.platform === p); return `• ${PF_NAME[p] || p}: ${r ? r.account : p}`; }).join("\n");
+      if (!(await ask(`Turn on Autopilot for these accounts?\n\n${lines}\n\nFrom now on Client Studio writes, makes, schedules and posts by itself, with no person in between. Every normal check still applies, a platform that fails is blocked, and “Pause all” takes back everything that has not started. Posts are public on these accounts and cannot be taken back by Client Studio.`, { ok: "Turn on Autopilot" }))) return;
+      return act(() => post("/api/autopilot/enable", { platforms: pfs }), "Autopilot is on");
+    }
+    case "ap-off": {
+      if (!(await ask("Turn Autopilot off?\n\nConfirmed posts that have not started stay as they are. Use “Pause all” to take them back.", { ok: "Turn off" }))) return;
+      return act(() => post("/api/autopilot/disable"), "Autopilot is off");
+    }
+    case "ap-pause": return act(() => post("/api/autopilot/pause", { on: true }), "Paused: confirmations that had not started were taken back");
+    case "ap-resume": return act(() => post("/api/autopilot/pause", { on: false }), "Autopilot is running again");
+    case "ap-run": return act(() => post("/api/autopilot/run"), "Autopilot is filling and making the week");
+    case "ap-unblock": return act(() => post("/api/autopilot/unblock", { platform: b.dataset.pf }), "Switched on again");
     case "batch-continue": return act(() => post("/api/batch/continue"), "Continuing");
     case "suggest": {
       const f = $("#suggestForm"); f.reset(); f.week.value = nextMonday(); suggestMode();

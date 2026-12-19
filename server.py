@@ -14,6 +14,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
 import agents
+import autopilot
 import formats
 import maintenance
 import phone
@@ -2852,7 +2853,7 @@ def slot_preview(kind, slug, platform):
     return plan
 
 
-def slot_confirm(kind, slug, platform, fp):
+def slot_confirm(kind, slug, platform, fp, by=None):
     plan = slot_preview(kind, slug, platform)
     if plan["problems"]:
         raise ValueError("It has problems and cannot be posted: " + " ".join(plan["problems"]))
@@ -2861,7 +2862,7 @@ def slot_confirm(kind, slug, platform, fp):
     _, sl = slot_pair(kind, slug, platform)
     if sl["at"] != plan["at"]:
         raise ValueError("The time was changed. Look at it again.")
-    slot_change(sl, confirm={"at": schedule.fmt(datetime.datetime.now()), "fp": fp, "id": secrets.token_hex(6)}, auto=None)
+    slot_change(sl, confirm={"at": schedule.fmt(datetime.datetime.now()), "fp": fp, "id": secrets.token_hex(6), **({"by": by} if by else {})}, auto=None)
     return plan
 
 
@@ -2921,9 +2922,200 @@ def auto_publish_loop():
     while True:
         time.sleep(every)
         try:
+            autopilot_tick()
+        except Exception as e:  # noqa: BLE001
+            print(f"Autopilot check failed: {type(e).__name__}", flush=True)
+        try:
             auto_publish_tick()
         except Exception as e:  # noqa: BLE001
             print(f"Automatic posting check failed: {type(e).__name__}", flush=True)
+
+
+# --------------------------------------------------------------- autopilot ----
+# autopilot.py has the rules. A person switches it on once (naming platforms; the connected accounts are the consent). Then every
+# 30 s autopilot_tick() plans ready items and confirms each slot itself, only for consented platforms and only when every normal
+# check passes; once a day autopilot_cycle() fills the plan and makes the week. A failure blocks that platform until a person
+# switches it on again. Pause all takes back every confirmation that has not started. Nothing here skips a check.
+AP_PATH, AP_LOCK = DATA / "_autopilot.json", threading.Lock()
+AP_CYCLE = {"running": False}
+AP_TRIED = {}                 # (slot key, time) -> when it was last looked at, so a slot with a problem is not re-checked every 30 s
+AP_RETRY = max(1.0, float(os.environ.get("CLIENT_STUDIO_AP_RETRY") or 600))
+AP_NO_CYCLE = os.environ.get("CLIENT_STUDIO_AP_CYCLE") == "0"      # tests only: the daily cycle never starts by itself
+
+
+def ap_load():
+    return autopilot.clean(read_json(AP_PATH, {}))
+
+
+def ap_edit(fn):
+    with AP_LOCK:
+        st = ap_load()
+        r = fn(st)
+        write_json(AP_PATH, st)
+        return r
+
+
+def ap_watch(conns):
+    """Block a platform after a failure of a slot Autopilot confirmed; let a changed item be confirmed again."""
+    st = ap_load()
+    if not st["on"]:
+        return
+    for sl in schedule_slots():
+        key = f"{sl['kind']}:{sl['slug']}:{sl['platform']}:{sl['at']}"
+        state, pf = (sl.get("auto") or {}).get("state"), sl["platform"]
+        if state == "changed":
+            slot_change(sl, auto=None)            # edited on purpose after the confirmation: look at it again
+            continue
+        by_ap = (sl.get("confirm") or {}).get("by") == "autopilot"
+        reason = ""
+        if by_ap and state in ("stopped", "missed"):
+            reason = (sl.get("auto") or {}).get("reason") or state
+        elif by_ap and state == "started":
+            rec = PUBLISHER.rec(f"{sl['kind']}:{sl['slug']}", pf) or {}
+            if rec.get("status") in ("failed", "needs_reconnect", "unknown"):
+                reason = f"the post ended as {rec['status']}: " + str(rec.get("error") or "check the platform")
+        if not reason:
+            continue
+        def act(st2, key=key, pf=pf, reason=reason):
+            if autopilot.seen(st2, key):
+                return False
+            return autopilot.block(st2, pf, reason)
+        if ap_edit(act):
+            NOTIFIER.send(f"Client Studio · Autopilot stopped on {PLATFORM_NAMES.get(pf, pf)}", f"{item_title(sl['kind'], sl['slug'])}: {reason}",
+                          icon="warning", dedup_key="ap:" + key)
+
+
+def autopilot_tick(now=None):
+    now = now or datetime.datetime.now()
+    st = ap_load()
+    if not st["on"]:
+        return
+    conns = PUBLISHER.connections()
+    ap_watch(conns)
+    st = ap_load()
+    if st["paused"]:
+        return
+    if not AP_NO_CYCLE and autopilot.cycle_due(st, now) and not AP_CYCLE["running"] and not busy() and not batch_running():
+        threading.Thread(target=autopilot_cycle, daemon=True).start()
+    if schedule_view()["unscheduled"]:
+        schedule_plan_week()
+    for sl in schedule_slots():
+        if sl.get("confirm") or (sl.get("auto") or {}).get("state"):
+            continue
+        pf = sl["platform"]
+        if not autopilot.allowed(st, pf, conns)[0]:
+            continue
+        try:
+            when = schedule.parse_at(sl["at"])
+        except ValueError:
+            continue
+        if when <= now + datetime.timedelta(minutes=1):       # the time went by before it could be confirmed: plan it again
+            schedule_clear(sl["kind"], sl["slug"], pf)
+            continue
+        tried = (sl["kind"], sl["slug"], pf, sl["at"])
+        if time.time() - AP_TRIED.get(tried, 0) < AP_RETRY:
+            continue
+        AP_TRIED[tried] = time.time()
+        try:
+            plan = slot_preview(sl["kind"], sl["slug"], pf)
+        except ValueError:
+            continue                                            # held, not connected, carousel...: a person decides
+        if plan["problems"]:
+            ap_edit(lambda s_, t=item_title(sl["kind"], sl["slug"]), p=PLATFORM_NAMES.get(pf, pf), why=" ".join(plan["problems"])[:200]:
+                    None if autopilot.seen(s_, f"problem:{t}:{p}:{why}") else autopilot.note(s_, f"Not confirmed, {t} on {p}: {why}"))
+            continue
+        try:
+            slot_confirm(sl["kind"], sl["slug"], pf, plan["fp"], by="autopilot")
+        except ValueError:
+            continue
+        AP_TRIED.pop(tried, None)
+        ap_edit(lambda s_, t=item_title(sl["kind"], sl["slug"]), p=PLATFORM_NAMES.get(pf, pf), a=sl["at"]:
+                autopilot.note(s_, f"Confirmed: {t} on {p} at {a}"))
+
+
+def start_week_suggestions(week, n=10):
+    return start_agent(SUGGEST_SLUG, "suggest", "{agent} is planning a week", lambda: suggest_prompt(n, "", week),
+                       outputs=[("data/_suggestions.json", lambda o: check_suggestions(o, week), SUGG_PATH, True)],
+                       urls=get_settings()["sources"], follow_max=12)
+
+
+AP_DEFAULT_PLATFORMS = {"short": ["youtube", "tiktok", "instagram", "facebook"], "x": ["x"], "text": ["linkedin", "facebook"]}
+
+
+def autopilot_cycle():
+    """Fill the coming week's plan when it is thin, make the week, plan it. Never posts; the tick confirms the slots."""
+    if AP_CYCLE["running"]:
+        return
+    AP_CYCLE["running"] = True
+    today = datetime.date.today()
+    def step(s, note_text=""):
+        ap_edit(lambda st: st.update(cycle={"day": today.isoformat(), "at": autopilot.stamp(), "step": s, **({"note": note_text} if note_text else {})}))
+    try:
+        week = autopilot.target_week(today)
+        step("starting")
+        days = week_days(week)
+        open_items = [i for i in plan_load() if i.get("date") in days and i.get("status") in ("idea", "progress")]
+        if len(open_items) < 3:
+            step("topics")
+            wait_free()
+            ok, msg = start_week_suggestions(week)
+            if ok:
+                wait_free()
+                sg = read_json(SUGG_PATH, {}) or {}
+                have = {str(i.get("topic", "")).strip().lower() for i in plan_load()}
+                added = 0
+                if sg.get("week") == week:
+                    for s in sg.get("items", []):
+                        if s["topic"].strip().lower() in have:
+                            continue
+                        plan_add({"topic": s["topic"], "type": s["type"], "url": s.get("url", ""), "notes": s.get("why", ""),
+                                  "date": s.get("date", ""), "status": "idea", "platforms": AP_DEFAULT_PLATFORMS.get(s["type"], [])})
+                        added += 1
+                    write_json(SUGG_PATH, {})
+                ap_edit(lambda st: autopilot.note(st, f"Plan for the week of {week}: {added} topic(s) added from the suggestions"))
+            else:
+                ap_edit(lambda st: autopilot.note(st, f"Could not ask for topics: {msg}"))
+        step("making")
+        wait_free()
+        ok, msg = batch_start(week)
+        if ok:
+            while batch_running():
+                time.sleep(3)
+                if ap_load()["paused"] or not ap_load()["on"]:
+                    break
+        else:
+            ap_edit(lambda st: autopilot.note(st, f"Nothing to make: {msg}"))
+        step("planning")
+        schedule_plan_week()
+        rec = batch_load() or {}
+        step("done", rec.get("summary") or "")
+        ap_edit(lambda st: autopilot.note(st, "Cycle finished. " + (rec.get("summary") or "")))
+    except Exception as e:  # noqa: BLE001
+        step("error", f"{type(e).__name__}: {str(e)[:200]}")
+        ap_edit(lambda st: autopilot.note(st, f"Cycle stopped by a problem ({type(e).__name__})"))
+    finally:
+        AP_CYCLE["running"] = False
+
+
+def autopilot_view():
+    return {**autopilot.view(ap_load(), PUBLISHER.connections()), "cycleRunning": AP_CYCLE["running"]}
+
+
+def autopilot_pause(on):
+    """Pause all: nothing new is confirmed, a running batch stops, and every confirmation that has not started is taken back."""
+    AP_TRIED.clear()
+    ap_edit(lambda st: (st.update(paused=bool(on)), autopilot.note(st, "Paused by a person" if on else "Resumed by a person")))
+    taken = 0
+    if on:
+        for sl in schedule_slots():
+            if sl.get("confirm") and (sl.get("auto") or {}).get("state") not in ("starting", "started"):
+                slot_change(sl, confirm=None, auto=None)
+                taken += 1
+        if batch_running():
+            BATCH["stop"] = True
+            stop_job()
+        ap_edit(lambda st: autopilot.note(st, f"{taken} confirmation(s) taken back"))
+    return taken
 
 
 def schedule_clear(kind, slug, platform):
@@ -3106,7 +3298,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_html(phone.login_page())
             return False
-        if path.startswith(("/api/phone", "/api/publish", "/api/meta", "/api/youtube", "/api/buffer", "/api/agents/key", "/api/startup", "/api/notify", "/api/batch/", "/auth/")) or "/open-folder/" in path + "/":
+        if path.startswith(("/api/phone", "/api/publish", "/api/meta", "/api/youtube", "/api/buffer", "/api/agents/key", "/api/startup", "/api/notify", "/api/batch/", "/api/autopilot", "/auth/")) or "/open-folder/" in path + "/":
             self.drain()
             self.fail("This works only on the computer itself.", 403)
             return False
@@ -3173,6 +3365,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(run_report())
         if parts == ["api", "batch"]:
             return self.send_json(batch_view())
+        if parts == ["api", "autopilot"]:
+            return self.send_json(autopilot_view())
         if parts == ["api", "schedule"]:
             return self.send_json(schedule_view())
         if parts in (["api", "schedule.ics"], ["api", "schedule.html"]):
@@ -3364,6 +3558,37 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "batch", "continue"]:
             ok, msg = batch_continue()
             return self.send_json({"ok": ok, "error": None if ok else msg}, 200 if ok else 409)
+        if parts[:2] == ["api", "autopilot"] and len(parts) == 3:
+            b = self.json_body()
+            if parts[2] == "enable":
+                try:
+                    with AP_LOCK:
+                        st = ap_load()
+                        want = autopilot.enable(st, b.get("platforms"), PUBLISHER.connections())
+                        write_json(AP_PATH, st)
+                except ValueError as e:
+                    return self.fail(str(e))
+                return self.send_json({"ok": True, "platforms": want})
+            AP_TRIED.clear()
+            if parts[2] == "disable":
+                ap_edit(lambda st: autopilot.disable(st))
+                return self.send_json({"ok": True})
+            if parts[2] == "pause":
+                return self.send_json({"ok": True, "taken": autopilot_pause(b.get("on") is not False)})
+            if parts[2] == "unblock":
+                pf = str(b.get("platform") or "")
+                if not ap_edit(lambda st: autopilot.unblock(st, pf)):
+                    return self.fail("That platform is not blocked.", 409)
+                return self.send_json({"ok": True})
+            if parts[2] == "run":
+                st = ap_load()
+                if not st["on"] or st["paused"]:
+                    return self.fail("Autopilot is not running.", 409)
+                if AP_CYCLE["running"] or busy() or batch_running():
+                    return self.fail("Another job is already running.", 409)
+                threading.Thread(target=autopilot_cycle, daemon=True).start()
+                return self.send_json({"ok": True})
+            return self.fail("Not found", 404)
         if parts == ["api", "batch", "stop"]:
             if not batch_running():
                 return self.fail("No batch is running.", 409)
